@@ -12,26 +12,27 @@ kernels are distinct. A stage shown for one route may not appear in another.
 
 The pyfront frontend statically parses supported Python syntax and emits PTX;
 it does not run the kernel function as Python. CUDA C/C++ uses nvcc only to
-produce PTX. OpenAssembler owns native instruction selection, register
-allocation, scheduling, and SM80 word encoding.
+produce PTX. OpenAssembler do the heavy native instruction selection, register
+allocation, scheduling, and SM80 word encoding works.
 
-The build uses ptxas to create an ELF/cubin container with required metadata and
-a same-source reference artifact. OA replaces executable sections, updates
+Nvidia's tool ptxas is used for building the container with its metadata, which OpenAssembler will patch afterwards. 
+In addition, it is also used as a same-source reference artifact (for comparison). OpenAssembler (later refered to as "OA") replaces executable sections, updates
 metadata and validates the result. The donor's executable instructions are not
 the production kernel. nvdisasm can list the final cubin. See
 [build.py](../../openassembler/build.py), [cubin.py](../../openassembler/container/cubin.py)
 and [native_ownership.py](../../openassembler/native_ownership.py).
 
 ## Python model graph
-
+```
     Repository/config -> model discovery -> CPU PyTorch FX capture
        -> supported graph and backward lowering -> OA kernel build
        -> saved plan, weights, cubins and ownership ledger
        -> runtime binds saved modules -> optional CPU-reference verification
+```
 
 The model frontend captures a CPU module at declared example shapes and lowers
 admitted nodes to generated OA kernels. It is not arbitrary Python compilation:
-unsupported FX nodes, dtypes, attributes or shapes reject. Replay loads the
+unsupported FX nodes, dtypes, attributes or shapes reject. (we are currently devoted to make the coverage as wide as possible.) Replay loads the
 saved bundle and does not generate GPU code. See [graph capture](../../openassembler/modelfront/graph.py),
 [model frontend](../../openassembler/modelfront/frontend.py), and the
 [native model contract](../research/ideas/native-model-bridge.md).
