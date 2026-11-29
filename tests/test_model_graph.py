@@ -218,20 +218,20 @@ def test_native_mse_backward_and_sgd_match_cpu_reference():
     assert "training" not in base
 
 
-@pytest.mark.parametrize("bad", [torch.nn.SiLU(), torch.nn.Dropout()])
+@pytest.mark.parametrize("bad", [torch.nn.ELU(), torch.nn.Dropout()])
 def test_unsupported_operator_fails_with_fx_node(bad):
     with pytest.raises(ModelGraphError, match="unsupported native model node"):
         capture_model(torch.nn.Sequential(bad), (torch.randn(2, 3),))
 
 
-def test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed():
+def test_broadcast_supported_but_mutation_dtype_and_advanced_indices_fail_closed():
     class Broadcast(torch.nn.Module):
         def forward(self, x, y):
             return x + y
 
     class Slice(torch.nn.Module):
         def forward(self, x):
-            return x[:, 0]
+            return x[:, [0, 1]]
 
     class Inplace(torch.nn.Module):
         def forward(self, x):
@@ -244,7 +244,7 @@ def test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed():
         capture_model(Inplace(), (torch.randn(2, 3),))
     with pytest.raises(ModelGraphError, match="FP32"):
         capture_model(torch.nn.Identity(), (torch.ones(2, 3, dtype=torch.float16),))
-    with pytest.raises(ModelGraphError, match="slicing/indexing"):
+    with pytest.raises(ModelGraphError, match="only static integer"):
         capture_model(Slice(), (torch.randn(2, 3),))
 
 

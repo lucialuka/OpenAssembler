@@ -97,6 +97,10 @@ def _code_identity(ptx,name):
 def select(kernel):
     """Return an independently measured exact-shape kernel or the baseline."""
     if kernel.op not in ('linear','linear_dx','linear_dw'):return kernel
+    from .kernels_register_matmul import select as select_register_tile
+    candidate = select_register_tile(kernel)
+    if candidate is not kernel:
+        return candidate
     table_path=Path(__file__).resolve().parents[1]/'kernels'/'native_model_matrix_dispatch.json'
     try:table=json.loads(table_path.read_text())
     except (OSError,ValueError):return kernel

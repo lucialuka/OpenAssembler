@@ -1,0 +1,623 @@
+........................................................................ [ 10%]
+........................................................................ [ 21%]
+...............F.FFF.....F.F....F......F................................ [ 32%]
+........................................................................ [ 43%]
+........................................................................ [ 54%]
+........................................................................ [ 65%]
+........................................................................ [ 76%]
+........................................................................ [ 87%]
+..............................F......................................... [ 98%]
+.............                                                            [100%]
+=================================== FAILURES ===================================
+____ test_output_structure_preserves_repeated_tensor_and_nested_containers _____
+
+    def test_output_structure_preserves_repeated_tensor_and_nested_containers():
+        class Outputs(torch.nn.Module):
+            def forward(self, x):
+                y = torch.relu(x)
+                return {"first": y, "other": (x, [y])}
+    
+        model, x = Outputs(), torch.randn(2, 3)
+        plan = capture_model(model, (x,))
+        assert len(plan["outputs"]) == 2
+        assert plan["output_structure"]["dict"]["first"]["tensor"] == "relu"
+        assert plan["output_structure"]["dict"]["other"]["tuple"][1]["list"] == [{"tensor": "relu"}]
+        assert set(flatten_outputs(plan, model(x))) == set(plan["outputs"])
+        with pytest.raises(ModelGraphError, match="dictionary differs"):
+>           flatten_outputs(plan, {"first": x})
+
+tests/test_model_graph.py:196: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/modelfront/graph.py:97: in flatten_outputs
+    visit(structure, actual, "output")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+structure = {'dict': {'first': {'tensor': 'relu'}, 'other': {'tuple': [{'tensor': 'x'}, {'list': [{...}]}]}}}
+value = {'first': tensor([[ 0.0648, -1.3858,  0.7253],
+        [ 1.4687, -1.0752, -0.7358]])}
+location = 'output'
+
+    def visit(structure, value, location):
+        if "tensor" in structure:
+            name = structure["tensor"]
+            spec = plan["buffers"][name]
+            if (not isinstance(value, torch.Tensor) or list(value.shape) != spec["shape"]
+                    or value.dtype != torch.float32):
+                raise ModelGraphError(f"{location}: model output differs from captured FP32 tensor shape {spec['shape']}")
+            if name in result and result[name] is not value:
+                raise ModelGraphError(f"{location}: captured repeated tensor output no longer aliases the same value")
+            result[name] = value
+        elif "tuple" in structure or "list" in structure:
+            key = "tuple" if "tuple" in structure else "list"
+            kind = tuple if key == "tuple" else list
+            if not isinstance(value, kind) or len(value) != len(structure[key]):
+                raise ModelGraphError(f"{location}: model output container differs from capture")
+            for index, (child, item) in enumerate(zip(structure[key], value)):
+                visit(child, item, f"{location}/{index}")
+        elif "dict" in structure:
+            if not isinstance(value, dict) or set(value) != set(structure["dict"]):
+>               raise ModelGraphError(f"{location}: model output dictionary differs from capture")
+E               openassembler.modelfront.graph.ModelGraphError: output: model output dictionary differs from capture
+
+openassembler/modelfront/graph.py:88: ModelGraphError
+______________ test_unsupported_operator_fails_with_fx_node[bad0] ______________
+
+bad = SiLU()
+
+    @pytest.mark.parametrize("bad", [torch.nn.SiLU(), torch.nn.Dropout()])
+    def test_unsupported_operator_fails_with_fx_node(bad):
+        with pytest.raises(ModelGraphError, match="unsupported native model node"):
+>           capture_model(torch.nn.Sequential(bad), (torch.randn(2, 3),))
+
+tests/test_model_graph.py:224: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = Sequential(
+  (0): SiLU()
+)
+example_inputs = (tensor([[-1.2182, -0.2159,  1.1464],
+        [ 1.3993,  0.3870, -1.1244]]),)
+
+    def capture_model(model, example_inputs, *, math_mode="fp32"):
+        """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
+    
+        Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
+        affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
+        rank-two through rank-four permutation and concatenation, broadcast arithmetic,
+        dense int64 embeddings and Boolean/causal SDPA. Linear accepts
+        any positive leading dimensions; flattening is explicit in the plan.
+        Storage, scalar arithmetic and gradients are FP32. The explicit optional
+        f16_rne_f32_accum mode rounds each matrix product's operands independently
+        to half; batched products retain their independently bounded operand contract.
+        Branches and parameter aliases receive explicit gradient accumulation.
+        """
+        torch = _torch()
+        if math_mode not in ("fp32", "f16_rne_f32_accum"):
+            raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+        if not isinstance(model, torch.nn.Module):
+            raise ModelGraphError("model factory must return a torch.nn.Module")
+        if isinstance(example_inputs, torch.Tensor):
+            example_inputs = (example_inputs,)
+        elif isinstance(example_inputs, (tuple, list)):
+            example_inputs = tuple(example_inputs)
+        else:
+            raise ModelGraphError("example_inputs must be a tensor or a sequence of tensors")
+        if not example_inputs:
+            raise ModelGraphError("capture requires at least one tensor input")
+        model_state = [*model.named_parameters(), *model.named_buffers()]
+        for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
+            if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
+                    or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
+                    or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
+                dtypes = "FP32, int64 index or Boolean mask" if label == "input" else "FP32"
+                raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
+            if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
+                raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+        spans = []
+        for name, tensor in model_state:
+            begin, end = tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
+            if any(id(tensor) != identity and begin < old_end and old_begin < end
+                   for old_begin, old_end, identity in spans):
+                raise ModelGraphError(f"{name}: distinct model tensors with overlapping storage are unsupported")
+            spans.append((begin, end, id(tensor)))
+        captured = copy.deepcopy(model)
+        before_state = {name: value.detach().clone() for name, value in
+                        [*captured.named_parameters(), *captured.named_buffers()]}
+        try:
+            # Never execute shape propagation against the caller's mutable state.
+            tracer = torch.fx.Tracer()
+            tracer.record_stack_traces = True
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        except Exception as exc:
+            import traceback
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+                      if '/torch/' not in frame.filename.replace('\\', '/')
+                      and Path(frame.filename).resolve() != Path(__file__).resolve()]
+            where = f' at {frames[-1].filename}:{frames[-1].lineno} in {frames[-1].name}' if frames else ''
+            raise ModelGraphError(f"FX capture failed{where}: {exc}") from exc
+        functional = torch.nn.functional
+        function_ops = {
+            operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
+            torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
+            torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
+            torch.sum: "sum", torch.mean: "mean",
+            torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
+            operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
+            torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
+            functional.conv2d: "conv2d",
+            functional.layer_norm: "layernorm",
+            functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
+            torch.cat: "concat", torch.concat: "concat",
+        }
+        module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding)
+        methods = {"relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax"}
+        shape_ops = {operator.getitem, getattr}
+        for node in traced.graph.nodes:
+            supported = node.op in ("placeholder", "get_attr", "output")
+            if node.op == "call_module":
+                supported = isinstance(traced.get_submodule(node.target), module_ops)
+            elif node.op == "call_function":
+                supported = node.target in function_ops or node.target in shape_ops
+            elif node.op == "call_method":
+                supported = node.target in methods
+            if not supported:
+>               raise ModelGraphError(_node_error(node, f"unsupported native model node {node.format_node()}"))
+E               openassembler.modelfront.graph.ModelGraphError: /Users/lucasfang/Desktop/OpenAssembler/tests/test_model_graph.py:224 in test_unsupported_operator_fails_with_fx_node: unsupported native model node %_0 : [num_users=1] = call_module[target=0](args = (%input_1,), kwargs = {})
+
+openassembler/modelfront/graph.py:186: ModelGraphError
+______________ test_unsupported_operator_fails_with_fx_node[bad1] ______________
+
+bad = Dropout(p=0.5, inplace=False)
+
+    @pytest.mark.parametrize("bad", [torch.nn.SiLU(), torch.nn.Dropout()])
+    def test_unsupported_operator_fails_with_fx_node(bad):
+        with pytest.raises(ModelGraphError, match="unsupported native model node"):
+>           capture_model(torch.nn.Sequential(bad), (torch.randn(2, 3),))
+
+tests/test_model_graph.py:224: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = Sequential(
+  (0): Dropout(p=0.5, inplace=False)
+)
+example_inputs = (tensor([[ 0.8336, -1.1872,  0.3095],
+        [-0.7094,  0.6254,  1.3202]]),)
+
+    def capture_model(model, example_inputs, *, math_mode="fp32"):
+        """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
+    
+        Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
+        affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
+        rank-two through rank-four permutation and concatenation, broadcast arithmetic,
+        dense int64 embeddings and Boolean/causal SDPA. Linear accepts
+        any positive leading dimensions; flattening is explicit in the plan.
+        Storage, scalar arithmetic and gradients are FP32. The explicit optional
+        f16_rne_f32_accum mode rounds each matrix product's operands independently
+        to half; batched products retain their independently bounded operand contract.
+        Branches and parameter aliases receive explicit gradient accumulation.
+        """
+        torch = _torch()
+        if math_mode not in ("fp32", "f16_rne_f32_accum"):
+            raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+        if not isinstance(model, torch.nn.Module):
+            raise ModelGraphError("model factory must return a torch.nn.Module")
+        if isinstance(example_inputs, torch.Tensor):
+            example_inputs = (example_inputs,)
+        elif isinstance(example_inputs, (tuple, list)):
+            example_inputs = tuple(example_inputs)
+        else:
+            raise ModelGraphError("example_inputs must be a tensor or a sequence of tensors")
+        if not example_inputs:
+            raise ModelGraphError("capture requires at least one tensor input")
+        model_state = [*model.named_parameters(), *model.named_buffers()]
+        for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
+            if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
+                    or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
+                    or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
+                dtypes = "FP32, int64 index or Boolean mask" if label == "input" else "FP32"
+                raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
+            if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
+                raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+        spans = []
+        for name, tensor in model_state:
+            begin, end = tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
+            if any(id(tensor) != identity and begin < old_end and old_begin < end
+                   for old_begin, old_end, identity in spans):
+                raise ModelGraphError(f"{name}: distinct model tensors with overlapping storage are unsupported")
+            spans.append((begin, end, id(tensor)))
+        captured = copy.deepcopy(model)
+        before_state = {name: value.detach().clone() for name, value in
+                        [*captured.named_parameters(), *captured.named_buffers()]}
+        try:
+            # Never execute shape propagation against the caller's mutable state.
+            tracer = torch.fx.Tracer()
+            tracer.record_stack_traces = True
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        except Exception as exc:
+            import traceback
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+                      if '/torch/' not in frame.filename.replace('\\', '/')
+                      and Path(frame.filename).resolve() != Path(__file__).resolve()]
+            where = f' at {frames[-1].filename}:{frames[-1].lineno} in {frames[-1].name}' if frames else ''
+            raise ModelGraphError(f"FX capture failed{where}: {exc}") from exc
+        functional = torch.nn.functional
+        function_ops = {
+            operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
+            torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
+            torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
+            torch.sum: "sum", torch.mean: "mean",
+            torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
+            operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
+            torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
+            functional.conv2d: "conv2d",
+            functional.layer_norm: "layernorm",
+            functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
+            torch.cat: "concat", torch.concat: "concat",
+        }
+        module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding)
+        methods = {"relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax"}
+        shape_ops = {operator.getitem, getattr}
+        for node in traced.graph.nodes:
+            supported = node.op in ("placeholder", "get_attr", "output")
+            if node.op == "call_module":
+                supported = isinstance(traced.get_submodule(node.target), module_ops)
+            elif node.op == "call_function":
+                supported = node.target in function_ops or node.target in shape_ops
+            elif node.op == "call_method":
+                supported = node.target in methods
+            if not supported:
+>               raise ModelGraphError(_node_error(node, f"unsupported native model node {node.format_node()}"))
+E               openassembler.modelfront.graph.ModelGraphError: /Users/lucasfang/Desktop/OpenAssembler/tests/test_model_graph.py:224 in test_unsupported_operator_fails_with_fx_node: unsupported native model node %_0 : [num_users=1] = call_module[target=0](args = (%input_1,), kwargs = {})
+
+openassembler/modelfront/graph.py:186: ModelGraphError
+__ test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed ___
+
+    def test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed():
+        class Broadcast(torch.nn.Module):
+            def forward(self, x, y):
+                return x + y
+    
+        class Slice(torch.nn.Module):
+            def forward(self, x):
+                return x[:, 0]
+    
+        class Inplace(torch.nn.Module):
+            def forward(self, x):
+                return torch.nn.functional.relu(x, True)
+    
+        assert capture_model(Broadcast(), (torch.randn(2, 3), torch.randn(3)))["steps"][0]["kernel"] == "broadcast_add"
+        with pytest.raises(ModelGraphError, match="in-place ReLU"):
+>           capture_model(torch.nn.Sequential(torch.nn.ReLU(inplace=True)), (torch.randn(2, 3),))
+
+tests/test_model_graph.py:242: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/modelfront/graph.py:629: in capture_model
+    fail(node, "in-place ReLU is unsupported")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+node = _0, reason = 'in-place ReLU is unsupported'
+
+    def fail(node, reason):
+>       raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
+E       openassembler.modelfront.graph.ModelGraphError: /Users/lucasfang/Desktop/OpenAssembler/tests/test_model_graph.py:242 in test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed: in-place ReLU is unsupported; native model node %_0 : [num_users=1] = call_module[target=0](args = (%input_1,), kwargs = {})
+
+openassembler/modelfront/graph.py:219: ModelGraphError
+____ test_state_mutation_overlapping_parameters_and_nonfinite_capture_fail _____
+
+    def test_state_mutation_overlapping_parameters_and_nonfinite_capture_fail():
+        class Mutates(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.register_buffer("offset", torch.zeros(2, 3))
+    
+            def forward(self, x):
+                self.offset.add_(1)
+                return x + self.offset
+    
+        class Overlap(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                raw = torch.randn(3, 3)
+                self.first = torch.nn.Parameter(raw)
+                self.second = torch.nn.Parameter(raw)
+    
+            def forward(self, x):
+                return x + self.first + self.second
+    
+        model = Mutates()
+        with pytest.raises(ModelGraphError, match="state mutation"):
+>           capture_model(model, (torch.ones(2, 3),))
+
+tests/test_model_graph.py:420: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = Mutates()
+example_inputs = (tensor([[1., 1., 1.],
+        [1., 1., 1.]]),)
+
+    def capture_model(model, example_inputs, *, math_mode="fp32"):
+        """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
+    
+        Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
+        affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
+        rank-two through rank-four permutation and concatenation, broadcast arithmetic,
+        dense int64 embeddings and Boolean/causal SDPA. Linear accepts
+        any positive leading dimensions; flattening is explicit in the plan.
+        Storage, scalar arithmetic and gradients are FP32. The explicit optional
+        f16_rne_f32_accum mode rounds each matrix product's operands independently
+        to half; batched products retain their independently bounded operand contract.
+        Branches and parameter aliases receive explicit gradient accumulation.
+        """
+        torch = _torch()
+        if math_mode not in ("fp32", "f16_rne_f32_accum"):
+            raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+        if not isinstance(model, torch.nn.Module):
+            raise ModelGraphError("model factory must return a torch.nn.Module")
+        if isinstance(example_inputs, torch.Tensor):
+            example_inputs = (example_inputs,)
+        elif isinstance(example_inputs, (tuple, list)):
+            example_inputs = tuple(example_inputs)
+        else:
+            raise ModelGraphError("example_inputs must be a tensor or a sequence of tensors")
+        if not example_inputs:
+            raise ModelGraphError("capture requires at least one tensor input")
+        model_state = [*model.named_parameters(), *model.named_buffers()]
+        for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
+            if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
+                    or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
+                    or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
+                dtypes = "FP32, int64 index or Boolean mask" if label == "input" else "FP32"
+                raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
+            if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
+                raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+        spans = []
+        for name, tensor in model_state:
+            begin, end = tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
+            if any(id(tensor) != identity and begin < old_end and old_begin < end
+                   for old_begin, old_end, identity in spans):
+                raise ModelGraphError(f"{name}: distinct model tensors with overlapping storage are unsupported")
+            spans.append((begin, end, id(tensor)))
+        captured = copy.deepcopy(model)
+        before_state = {name: value.detach().clone() for name, value in
+                        [*captured.named_parameters(), *captured.named_buffers()]}
+        try:
+            # Never execute shape propagation against the caller's mutable state.
+            tracer = torch.fx.Tracer()
+            tracer.record_stack_traces = True
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        except Exception as exc:
+            import traceback
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+                      if '/torch/' not in frame.filename.replace('\\', '/')
+                      and Path(frame.filename).resolve() != Path(__file__).resolve()]
+            where = f' at {frames[-1].filename}:{frames[-1].lineno} in {frames[-1].name}' if frames else ''
+            raise ModelGraphError(f"FX capture failed{where}: {exc}") from exc
+        functional = torch.nn.functional
+        function_ops = {
+            operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
+            torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
+            torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
+            torch.sum: "sum", torch.mean: "mean",
+            torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
+            operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
+            torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
+            functional.conv2d: "conv2d",
+            functional.layer_norm: "layernorm",
+            functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
+            torch.cat: "concat", torch.concat: "concat",
+        }
+        module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding)
+        methods = {"relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax"}
+        shape_ops = {operator.getitem, getattr}
+        for node in traced.graph.nodes:
+            supported = node.op in ("placeholder", "get_attr", "output")
+            if node.op == "call_module":
+                supported = isinstance(traced.get_submodule(node.target), module_ops)
+            elif node.op == "call_function":
+                supported = node.target in function_ops or node.target in shape_ops
+            elif node.op == "call_method":
+                supported = node.target in methods
+            if not supported:
+                raise ModelGraphError(_node_error(node, f"unsupported native model node {node.format_node()}"))
+        try:
+            from torch.fx.passes.shape_prop import ShapeProp
+            with torch.no_grad():
+                ShapeProp(traced).propagate(*(x.detach().clone() for x in example_inputs))
+        except Exception as exc:
+            # ShapeProp retains the failing node in its error. Its stack_trace now
+            # also identifies the user's call site, including call_module nodes.
+            raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
+        for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
+            if name not in before_state or not torch.equal(value.detach(), before_state[name]):
+>               raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
+E               openassembler.modelfront.graph.ModelGraphError: offset: model state mutation during capture is unsupported
+
+openassembler/modelfront/graph.py:197: ModelGraphError
+________________ test_rank_two_matmul_and_tanh_gelu_derivatives ________________
+
+    def test_rank_two_matmul_and_tanh_gelu_derivatives():
+        class Products(torch.nn.Module):
+            def forward(self, a, b):
+                return torch.nn.functional.gelu(torch.mm(a, b), approximate="tanh")
+    
+        plan = assert_matches_autograd(Products(), (torch.randn(3, 5), torch.randn(5, 7)))
+        assert any(s["kernel"] == "gelu_backward" for s in plan["backward"]["steps"])
+        with pytest.raises(ModelGraphError, match="approximate='tanh'"):
+>           capture_model(torch.nn.Sequential(torch.nn.GELU()), (torch.randn(2, 3),))
+
+tests/test_model_graph.py:450: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/modelfront/graph.py:604: in capture_model
+    fail(node, "native GELU requires explicit approximate='tanh'")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+node = _0, reason = "native GELU requires explicit approximate='tanh'"
+
+    def fail(node, reason):
+>       raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
+E       openassembler.modelfront.graph.ModelGraphError: /Users/lucasfang/Desktop/OpenAssembler/tests/test_model_graph.py:450 in test_rank_two_matmul_and_tanh_gelu_derivatives: native GELU requires explicit approximate='tanh'; native model node %_0 : [num_users=1] = call_module[target=0](args = (%input_1,), kwargs = {})
+
+openassembler/modelfront/graph.py:219: ModelGraphError
+______ test_functional_layernorm_preserves_epsilon_and_rejects_multi_axis ______
+
+    def test_functional_layernorm_preserves_epsilon_and_rejects_multi_axis():
+        class Norm(torch.nn.Module):
+            def forward(self, x):
+                return torch.nn.functional.layer_norm(x, [7], eps=0.003)
+    
+        plan = assert_matches_autograd(Norm(), (torch.randn(2, 3, 7),))
+        assert next(s for s in plan["steps"] if s["kernel"] == "layernorm")["attrs"] == {"epsilon": 0.003}
+        with pytest.raises(ModelGraphError, match="last-dimension"):
+>           capture_model(torch.nn.Sequential(torch.nn.LayerNorm([3, 7])), (torch.randn(2, 3, 7),))
+
+tests/test_model_graph.py:484: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/modelfront/graph.py:538: in capture_model
+    fail(node, "native LayerNorm requires one last-dimension width <=1024 and positive finite epsilon")
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+node = _0
+reason = 'native LayerNorm requires one last-dimension width <=1024 and positive finite epsilon'
+
+    def fail(node, reason):
+>       raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
+E       openassembler.modelfront.graph.ModelGraphError: /Users/lucasfang/Desktop/OpenAssembler/tests/test_model_graph.py:484 in test_functional_layernorm_preserves_epsilon_and_rejects_multi_axis: native LayerNorm requires one last-dimension width <=1024 and positive finite epsilon; native model node %_0 : [num_users=1] = call_module[target=0](args = (%input_1,), kwargs = {})
+
+openassembler/modelfront/graph.py:219: ModelGraphError
+_ test_native_forward_reuses_storage_refreshes_parameters_and_restores_outputs _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x126b96f60>
+tmp_path = PosixPath('/private/var/folders/th/bbk28r3j6772whp0nbk8gcmh0000gn/T/pytest-of-lucasfang/pytest-694/test_native_forward_reuses_sto0')
+
+    def test_native_forward_reuses_storage_refreshes_parameters_and_restores_outputs(monkeypatch, tmp_path):
+        from openassembler.modelfront.autograd import CompiledModel
+    
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.linear = torch.nn.Linear(3, 2)
+    
+            def forward(self, x):
+                y = self.linear(x)
+                return {"prediction": y, "nested": (y, [y * 2])}
+    
+        class StorageRuntime:
+            created = 0
+    
+            def __init__(self, plan, weights, build_dir):
+                type(self).created += 1
+                self.plan, self.weights = plan, weights
+                self.storage = {name: torch.empty(spec["shape"]) for name, spec in plan["buffers"].items()}
+                self._tape = None
+                self.closed = False
+    
+            def forward(self, inputs, require_tape=False):
+                assert not torch.is_grad_enabled() and require_tape is False
+                state = {**self.weights, **inputs}
+                for step in self.plan["steps"]:
+                    execute_steps(self.plan, [step], state)
+                    self.storage[step["output"]].copy_(state[step["output"]])
+                    state[step["output"]] = self.storage[step["output"]]
+                return {name: state[name] for name in self.plan["outputs"]}
+    
+            def close(self):
+                self.closed = True
+    
+        monkeypatch.setitem(sys.modules, "openassembler.modelfront.runtime", types.SimpleNamespace(Runtime=StorageRuntime))
+        original = Model()
+        x = torch.randn(4, 3, requires_grad=True)
+        plan = capture_model(original, (x,))
+        compiled = CompiledModel(plan, extract_weights(original, plan), tmp_path)
+        result = compiled.native_forward(x)
+        ptr = result["prediction"].data_ptr()
+        assert result["prediction"] is result["nested"][0]
+        assert result["prediction"].grad_fn is None
+        torch.testing.assert_close(result["prediction"], original(x)["prediction"])
+        # Replace a bound Parameter object, not only its values. The second call
+        # must read the current module binding without loading another runtime.
+        spec = next(s for s in plan["parameters"] if s["target"] == "linear.bias")
+        attr = compiled._state_attributes[compiled._state_names.index(spec["name"])]
+        replacement = torch.nn.Parameter(torch.full((2,), 0.2))
+        setattr(compiled, attr, replacement)
+        with torch.no_grad():
+            original.linear.bias.copy_(replacement)
+        x2 = torch.randn(4, 3)
+        result = compiled.native_forward({plan["inputs"][0]["name"]: x2})
+        assert result["prediction"].data_ptr() == ptr and StorageRuntime.created == 1
+        torch.testing.assert_close(result["prediction"], original(x2)["prediction"])
+        torch.testing.assert_close(result["nested"][1][0], original(x2)["nested"][1][0])
+        runtime = compiled._native_runtime
+        runtime._tape = {"outstanding": True}
+        with pytest.raises(RuntimeError, match="outstanding backward tape"):
+            compiled.native_forward(x2)
+        runtime._tape = None
+        compiled.close()
+        assert runtime.closed and compiled._native_runtime is None
+        with pytest.raises(ModelGraphError, match="input names"):
+>           compiled.native_forward({"wrong": x2})
+
+tests/test_model_graph.py:627: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/modelfront/autograd.py:232: in native_forward
+    inputs = self._persistent_binding(inputs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = CompiledModel()
+inputs = {'wrong': tensor([[ 0.5032, -0.9001, -1.8530],
+        [-0.3503,  1.3349,  1.4844],
+        [-0.8870,  0.0022, -0.2233],
+        [ 1.0466, -1.4760, -0.0899]])}
+
+    def _persistent_binding(self, inputs):
+        """Normalize exact inputs and refresh live state before persistent calls."""
+        from .runtime import Runtime
+    
+        if self._autograd_runtimes:
+            raise RuntimeError("native inference/training cannot mix with an outstanding autograd tape; "
+                               "finish backward or release the autograd outputs first")
+        if self._training_replay is not None and not self._training_replay._closed:
+            raise RuntimeError('close the prepared training replay before ordinary native calls')
+        if isinstance(inputs, torch.Tensor):
+            inputs = (inputs,)
+        if isinstance(inputs, (tuple, list)):
+            if len(inputs) != len(self._input_names):
+                raise ModelGraphError(f"native model expects {len(self._input_names)} tensor inputs")
+            inputs = dict(zip(self._input_names, inputs))
+        if not isinstance(inputs, dict) or set(inputs) != set(self._input_names):
+>           raise ModelGraphError("native model input names differ from its captured inputs")
+E           openassembler.modelfront.graph.ModelGraphError: native model input names differ from its captured inputs
+
+openassembler/modelfront/autograd.py:213: ModelGraphError
+_________________ test_rejections[ce_grad-inputs6-out6-attrs6] _________________
+
+op = 'ce_grad', inputs = [{'shape': [2, 1025]}, {'dtype': 'i64', 'shape': [2]}]
+out = {'shape': [2, 1025]}, attrs = {}
+
+    @pytest.mark.parametrize('op,inputs,out,attrs',[
+     ('embedding',[{'shape':[2],'dtype':'f32'},{'shape':[4,3]}],{'shape':[2,3]},{}),
+     ('embedding',[{'shape':[2],'dtype':'i64'},{'shape':[4,3]}],{'shape':[2,4]},{}),
+     ('broadcast_add',[{'shape':[2,3]},{'shape':[2]}],{'shape':[2,3]},{}),
+     ('sum_to',[{'shape':[2,3]}],{'shape':[3,2]},{}),
+     ('masked_softmax',[{'shape':[2,3]},{'shape':[2,3]}],{'shape':[2,3]},{'causal':False}),
+     ('ce_rows',[{'shape':[2,3]},{'shape':[2],'dtype':'f32'}],{'shape':[2]},{}),
+     ('ce_grad',[{'shape':[2,1025]},{'shape':[2],'dtype':'i64'}],{'shape':[2,1025]},{}),
+     ('adam_fused',[{'shape':[2]}]*4,{'shape':[2]},{'name':'adamw','amsgrad':True}),
+    ])
+    def test_rejections(op,inputs,out,attrs):
+>       with pytest.raises(ValueError):emit_kernel(op,inputs,out,attrs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'ValueError'>
+
+tests/test_model_semantics.py:70: Failed
+=========================== short test summary info ============================
+FAILED tests/test_model_graph.py::test_output_structure_preserves_repeated_tensor_and_nested_containers
+FAILED tests/test_model_graph.py::test_unsupported_operator_fails_with_fx_node[bad0]
+FAILED tests/test_model_graph.py::test_unsupported_operator_fails_with_fx_node[bad1]
+FAILED tests/test_model_graph.py::test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed
+FAILED tests/test_model_graph.py::test_state_mutation_overlapping_parameters_and_nonfinite_capture_fail
+FAILED tests/test_model_graph.py::test_rank_two_matmul_and_tanh_gelu_derivatives
+FAILED tests/test_model_graph.py::test_functional_layernorm_preserves_epsilon_and_rejects_multi_axis
+FAILED tests/test_model_graph.py::test_native_forward_reuses_storage_refreshes_parameters_and_restores_outputs
+FAILED tests/test_model_semantics.py::test_rejections[ce_grad-inputs6-out6-attrs6]
+9 failed, 652 passed in 20.03s

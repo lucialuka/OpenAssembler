@@ -305,6 +305,18 @@ KV-cache half support, or a performance claim over NVIDIA/Triton.
 
 ## Exact model performance follow-up, November 19
 
+The November 28 [whole-stack FP32 continuation](../../../exp/model_perf/RESULTS.md#november-28-whole-stack-fp32-performance-repair)
+integrates measured warp reductions for CNN weight/bias gradients and spatial
+pooling, plus an eight-output-per-thread SIMT tile for three exact linear
+dimensions. Paired standard CNN training improves 38.071→4.613 ms and residual
+MLP training 2.527→1.916 ms under the original FP32/MSE/SGD contracts. Complete
+changing-input training, poisoned graph replay, FP64 kernel controls and saved
+state/binary audits gate selection. All four original model rows still trail
+Inductor; standalone native matrix tiles still trail Triton. Convolution
+forward/input gradients, backward matrix tiling and the measured native/ptxas
+code-generation gap remain open. The dossier keeps separate GPU variants,
+direct-dispatch versus resident-graph boundaries and reproducible frozen sources.
+
 The November 27 [kernel continuation](../../../exp/model_perf/RESULTS.md) repairs
 workspace initialization/poisoning on nonblocking model streams, fuses FP32 bias
 after selected tile64 products and composes a bounded three-projection graph.

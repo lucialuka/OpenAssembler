@@ -31,14 +31,14 @@ The [machine-readable register](../../compiler_exp/gap_closure/gap-register.json
 | G21 | Framework operator coverage is still a small whitelist | [partial](gaps-convolution.md) |
 | G22 | Model control flow and shapes are static specializations | open |
 | G23 | Model storage/dtype and AMP coverage remain restricted | open |
-| G24 | Arbitrary strides, aliases and mutation effects are unsupported | open |
+| G24 | Arbitrary strides, aliases and mutation effects are unsupported | [partial](gaps-whole-stack-coverage.md) |
 | G25 | Broadcast support is partial and does not extend to batched matmul | [partial](gaps-model.md) |
 | G26 | Hard resource bounds exclude common large ML shapes | open |
 | G27 | Attention feature coverage remains bounded after masked/causal SDPA | open |
 | G28 | Attention is decomposed and materializes quadratic intermediates | open |
 | G29 | Embedding does not provide general gather/scatter/index semantics | open |
 | G30 | Embedding gradient and broadcast-reduction scaling is a performance gap | open |
-| G31 | Loss support is still MSE plus a narrow cross-entropy contract | open |
+| G31 | Loss support is still MSE plus a narrow cross-entropy contract | [partial](gaps-whole-stack-coverage.md) |
 | G32 | Autograd interoperability is first-order and bounded | open |
 | G33 | RNG, dropout and mutable model buffers remain open | open |
 | G34 | Optimizer family and option coverage remains limited | [partial](gaps-optimizers.md) |

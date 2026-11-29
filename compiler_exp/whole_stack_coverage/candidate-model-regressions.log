@@ -1,0 +1,126 @@
+........................................................................ [ 10%]
+........................................................................ [ 21%]
+.................F.F....F............................................... [ 31%]
+........................................................................ [ 42%]
+........................................................................ [ 52%]
+........................................................................ [ 63%]
+........................................................................ [ 73%]
+........................................................................ [ 84%]
+....................................................F................... [ 94%]
+...................................                                      [100%]
+=================================== FAILURES ===================================
+______________ test_unsupported_operator_fails_with_fx_node[bad0] ______________
+
+bad = SiLU()
+
+    @pytest.mark.parametrize("bad", [torch.nn.SiLU(), torch.nn.Dropout()])
+    def test_unsupported_operator_fails_with_fx_node(bad):
+>       with pytest.raises(ModelGraphError, match="unsupported native model node"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'openassembler.modelfront.graph.ModelGraphError'>
+
+tests/test_model_graph.py:223: Failed
+__ test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed ___
+
+    def test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed():
+        class Broadcast(torch.nn.Module):
+            def forward(self, x, y):
+                return x + y
+    
+        class Slice(torch.nn.Module):
+            def forward(self, x):
+                return x[:, 0]
+    
+        class Inplace(torch.nn.Module):
+            def forward(self, x):
+                return torch.nn.functional.relu(x, True)
+    
+        assert capture_model(Broadcast(), (torch.randn(2, 3), torch.randn(3)))["steps"][0]["kernel"] == "broadcast_add"
+        with pytest.raises(ModelGraphError, match="in-place ReLU"):
+            capture_model(torch.nn.Sequential(torch.nn.ReLU(inplace=True)), (torch.randn(2, 3),))
+        with pytest.raises(ModelGraphError, match="in-place ReLU"):
+            capture_model(Inplace(), (torch.randn(2, 3),))
+        with pytest.raises(ModelGraphError, match="FP32"):
+            capture_model(torch.nn.Identity(), (torch.ones(2, 3, dtype=torch.float16),))
+>       with pytest.raises(ModelGraphError, match="slicing/indexing"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'openassembler.modelfront.graph.ModelGraphError'>
+
+tests/test_model_graph.py:247: Failed
+__ test_explicit_half_contract_has_independent_forward_and_backward_rounding ___
+
+    def test_explicit_half_contract_has_independent_forward_and_backward_rounding():
+        from openassembler.modelfront.reference import CPUReference
+    
+        model = torch.nn.Sequential(torch.nn.Linear(3, 2))
+        x, dy = torch.randn(5, 3), torch.randn(5, 2)
+        plan = capture_model(model, (x,), math_mode="f16_rne_f32_accum")
+        weights = extract_weights(model, plan)
+        reference = CPUReference(plan, weights)
+        outputs = reference.forward({plan["inputs"][0]["name"]: x})
+        name = plan["outputs"][0]
+        weight, bias = model[0].weight.detach(), model[0].bias.detach()
+        round_half = lambda z: z.half().float()
+        torch.testing.assert_close(outputs[name], round_half(x) @ round_half(weight).t() + bias)
+        gradients = reference.backward({name: dy})
+        torch.testing.assert_close(gradients["inputs"][plan["inputs"][0]["name"]], round_half(dy) @ round_half(weight))
+        torch.testing.assert_close(gradients["parameters"]["parameter:0.weight"], round_half(dy).t() @ round_half(x))
+        torch.testing.assert_close(gradients["parameters"]["parameter:0.bias"], dy.sum(0))
+        assert plan["contract"]["matrix_operand_rounding"] == "round_to_nearest_even"
+        with pytest.raises(ModelGraphError, match="overflows"):
+>           reference.forward({plan["inputs"][0]["name"]: torch.full_like(x, 1e10)})
+
+tests/test_model_graph.py:395: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+compiler_exp/whole_stack_coverage/candidate-reference.py:174: in forward
+    self._steps(self.plan["steps"])
+compiler_exp/whole_stack_coverage/candidate-reference.py:46: in _steps
+    result = self._matrix(xs[0], xs[1].t())
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <openassembler.modelfront.reference.CPUReference object at 0x11fa62e10>
+a = tensor([[inf, inf, inf],
+        [inf, inf, inf],
+        [inf, inf, inf],
+        [inf, inf, inf],
+        [inf, inf, inf]])
+b = tensor([[-0.4255,  0.0673],
+        [-0.1282, -0.3015],
+        [-0.2466, -0.1692]])
+
+    def _matrix(self, a, b):
+        if self.plan.get("math") == "f16_rne_f32_accum":
+            a, b = a.to(self.torch.float16).float(), b.to(self.torch.float16).float()
+            if not bool(self.torch.isfinite(a).all()) or not bool(self.torch.isfinite(b).all()):
+>               raise ModelGraphError("matrix operand overflows explicit FP16 finite-input contract")
+E               openassembler.modelfront.graph.ModelGraphError: matrix operand overflows explicit FP16 finite-input contract
+
+compiler_exp/whole_stack_coverage/candidate-reference.py:36: ModelGraphError
+_________________ test_rejections[ce_grad-inputs6-out6-attrs6] _________________
+
+op = 'ce_grad', inputs = [{'shape': [2, 1025]}, {'dtype': 'i64', 'shape': [2]}]
+out = {'shape': [2, 1025]}, attrs = {}
+
+    @pytest.mark.parametrize('op,inputs,out,attrs',[
+     ('embedding',[{'shape':[2],'dtype':'f32'},{'shape':[4,3]}],{'shape':[2,3]},{}),
+     ('embedding',[{'shape':[2],'dtype':'i64'},{'shape':[4,3]}],{'shape':[2,4]},{}),
+     ('broadcast_add',[{'shape':[2,3]},{'shape':[2]}],{'shape':[2,3]},{}),
+     ('sum_to',[{'shape':[2,3]}],{'shape':[3,2]},{}),
+     ('masked_softmax',[{'shape':[2,3]},{'shape':[2,3]}],{'shape':[2,3]},{'causal':False}),
+     ('ce_rows',[{'shape':[2,3]},{'shape':[2],'dtype':'f32'}],{'shape':[2]},{}),
+     ('ce_grad',[{'shape':[2,1025]},{'shape':[2],'dtype':'i64'}],{'shape':[2,1025]},{}),
+     ('adam_fused',[{'shape':[2]}]*4,{'shape':[2]},{'name':'adamw','amsgrad':True}),
+    ])
+    def test_rejections(op,inputs,out,attrs):
+>       with pytest.raises(ValueError):emit_kernel(op,inputs,out,attrs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'ValueError'>
+
+tests/test_model_semantics.py:70: Failed
+=========================== short test summary info ============================
+FAILED tests/test_model_graph.py::test_unsupported_operator_fails_with_fx_node[bad0]
+FAILED tests/test_model_graph.py::test_broadcast_supported_but_mutation_dtype_and_tensor_slices_fail_closed
+FAILED tests/test_model_graph.py::test_explicit_half_contract_has_independent_forward_and_backward_rounding
+FAILED tests/test_model_semantics.py::test_rejections[ce_grad-inputs6-out6-attrs6]
+4 failed, 679 passed in 18.52s

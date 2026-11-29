@@ -30,6 +30,13 @@ def main(phase:str='probe'):
     files['exp/weaknesses/bf16_verification.py']=Path('exp/weaknesses/bf16_verification.py').read_bytes()
     files['pyproject.toml']=Path('pyproject.toml').read_bytes()
     for p in Path('tests').glob('*.py'):files['tests/'+p.name]=p.read_bytes()
+    if phase.startswith(('cnn-', 'matrix-')):
+        from hashlib import sha256
+        frozen=here/'whole_stack_source'
+        for name,digest in json.loads((frozen/'manifest.json').read_text())['files'].items():
+            data=(frozen/name).read_bytes()
+            assert sha256(data).hexdigest()==digest,name
+            files['tests/whole_stack_tests/'+name]=data
     if phase=='allocator-build':
         for p in Path('tests/data').rglob('*'):
             if p.is_file() and p.suffix in ('.json','.ptx','.py','.cu','.h'):

@@ -1,0 +1,46 @@
+{
+  "passed": true,
+  "results": [
+    {
+      "repo": "gated_forecaster",
+      "scale": "small",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/gated_forecaster/model.py:7 in swiglu: unsupported native model node %chunk : [num_users=2] = call_method[target=chunk](args = (%project, 2), kwargs = {dim: -1})"
+    },
+    {
+      "repo": "gated_forecaster",
+      "scale": "standard",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/gated_forecaster/model.py:7 in swiglu: unsupported native model node %chunk : [num_users=2] = call_method[target=chunk](args = (%project, 2), kwargs = {dim: -1})"
+    },
+    {
+      "repo": "geometric_attention",
+      "scale": "small",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/geometric_attention/model.py:6 in squared_distance: unsupported native model node %sub : [num_users=1] = call_function[target=operator.sub](args = (%getitem, %getitem_1), kwargs = {})"
+    },
+    {
+      "repo": "geometric_attention",
+      "scale": "standard",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/geometric_attention/model.py:6 in squared_distance: unsupported native model node %sub : [num_users=1] = call_function[target=operator.sub](args = (%getitem, %getitem_1), kwargs = {})"
+    },
+    {
+      "repo": "causal_decoder",
+      "scale": "small",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/causal_decoder/model.py:13 in forward: unsupported native model node %rsqrt : [num_users=1] = call_function[target=torch.rsqrt](args = (%add,), kwargs = {})"
+    },
+    {
+      "repo": "causal_decoder",
+      "scale": "standard",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/causal_decoder/model.py:13 in forward: unsupported native model node %rsqrt : [num_users=1] = call_function[target=torch.rsqrt](args = (%add,), kwargs = {})"
+    },
+    {
+      "repo": "ragged_recommender",
+      "scale": "small",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/ragged_recommender/model.py:14 in forward: unsupported native model node %embedding : [num_users=1] = call_module[target=embedding](args = (%indices, %offsets), kwargs = {})"
+    },
+    {
+      "repo": "ragged_recommender",
+      "scale": "standard",
+      "error": "/Users/lucasfang/Desktop/OpenAssembler/tests/whole_stack_tests/repos/ragged_recommender/model.py:14 in forward: unsupported native model node %embedding : [num_users=1] = call_module[target=embedding](args = (%indices, %offsets), kwargs = {})"
+    }
+  ],
+  "report_sha256": "eb73f9d4667648ac3b0015d2d437cb9dd97d7f424e480ca4981a3448d6bb0dac"
+}

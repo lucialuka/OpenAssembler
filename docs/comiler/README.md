@@ -162,3 +162,5 @@ host-buffer/shape/safety and shared-convergence gates before implementation.
 - [Logical Boolean comparison research](gaps-boolean-comparisons.md): original scalar/storage/helper/chain boundaries and required evaluation/effect contract.
 
 - [FP32 Conv2d and CNN training](gaps-convolution.md): static NCHW convolution, input/weight/bias gradients and a runnable two-layer CNN.
+
+- [Whole-stack coverage improvements](gaps-whole-stack-coverage.md): algebra, SiLU, basic indexing, chunk/split and large-vocabulary CE tested with the original forecasting, geometric and decoder models.

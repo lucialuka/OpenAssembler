@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "date": "2026-11-26",
+  "date": "2026-11-28",
   "input_sha256": "44122f3248c6ea5ae2cc4b7e2af0f6bbb2f770c9fcbb2ac78e9664ccdff71932",
   "scope": "51 supplied gaps; bounded changes do not close the entire roadmap",
   "all_gaps_closed": false,
@@ -190,7 +190,7 @@
       "title": "Framework operator coverage is still a small whitelist",
       "priority": "P1.",
       "status": "partial",
-      "progress": "FP32 Conv2d with contiguous NCHW/OIHW, groups=1 and static stride/padding/dilation now supports input/weight/bias gradients. Independent A100 checks pass 80 full tensors and public CNN compile/replay each pass 45 training-state checks, with 645 model regressions and 142 exact native outputs across eleven bundles. FP32 sigmoid and static rank0..4 sum/mean reductions and backward also pass full-state A100/CLI gates. Grouped/depthwise convolution, pooling, BatchNorm and general framework operator/effect coverage remain open.",
+      "progress": "Whole-stack source gaps now admit FP32 subtraction/division, negation, square roots, SiLU, chunk/split and basic indexing with gradients. Six original forecasting/geometric/decoder cases pass 318 A100 training-state checks, a current matrix-kernel rerun adds 57 checks, and supplementary primitives add 30. Production model regression passes 748 tests and 415 native outputs reproduce exactly. FP32 Conv2d with contiguous NCHW/OIHW, groups=1 and static stride/padding/dilation now supports input/weight/bias gradients. Independent A100 checks pass 80 full tensors and public CNN compile/replay each pass 45 training-state checks, with 645 model regressions and 142 exact native outputs across eleven bundles. FP32 sigmoid and static rank0..4 sum/mean reductions and backward also pass full-state A100/CLI gates. Grouped/depthwise convolution, pooling, BatchNorm and general framework operator/effect coverage remain open.",
       "evidence": "docs/compiler/gaps-convolution.md",
       "exit_gate": "Build a normalized operator/effect IR with generic faithful lowerings and derivatives, then add optimized recipes. Admit independent CNN, recurrent, transformer, indexing and scientific workloads through the same normal entrypoints."
     },
@@ -216,9 +216,9 @@
       "id": "G24",
       "title": "Arbitrary strides, aliases and mutation effects are unsupported",
       "priority": "P1.",
-      "status": "open",
-      "progress": "Original exit gate remains required.",
-      "evidence": null,
+      "status": "partial",
+      "progress": "Static basic integer/positive-step slice/None/ellipsis indexing and chunk/split now materialize contiguous FP32 results with explicit gradient scatter and graph accumulation, covered by original geometric/forecasting/decoder A100 training. Mutable aliases, advanced indices and arbitrary strided input storage remain open.",
+      "evidence": "docs/compiler/gaps-whole-stack-coverage.md",
       "exit_gate": "Track base storage, offsets, strides, alias sets and mutation/version effects through capture, differentiation, planning and execution. Test overlapping views, state updates, storage reuse and backward saved-value lifetimes."
     },
     {
@@ -279,9 +279,9 @@
       "id": "G31",
       "title": "Loss support is still MSE plus a narrow cross-entropy contract",
       "priority": "P1.",
-      "status": "open",
-      "progress": "Original exit gate remains required.",
-      "evidence": null,
+      "status": "partial",
+      "progress": "Mean cross-entropy now uses stable streaming warp reductions above 1024 classes with constant register storage. Original 2048/4096-vocabulary decoder training and additional 1025/8193 loss/gradient checks pass A100; labels retain runtime dtype/range validation. Weighted/ignored-label, smoothing and general loss coverage remain open.",
+      "evidence": "docs/compiler/gaps-whole-stack-coverage.md",
       "exit_gate": "Normalize loss options and reductions with exact target/shape/dtype/invalid-label rules, then validate full loss/seed/gradients and optimizer state. Harmonize public APIs or document their distinct contracts clearly."
     },
     {

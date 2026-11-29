@@ -1,0 +1,902 @@
+{
+  "schema": 1,
+  "passed": true,
+  "auditor_python": "3.13.11 (v3.13.11:627894459a8, Dec  5 2025, 11:26:37) [Clang 16.0.0 (clang-1600.0.26.6)]",
+  "auditor_torch": "2.15.0",
+  "auditor_sha256": "e22105c98e98ebe5ffd389825d8f7ee5bbb0832e16e0e230b8a5a54a6bfdb8a6",
+  "cnn": {
+    "run": "cnn-integrated-20261128T151513Z",
+    "result_sha256": "a1b42f8f428e5c9dedbbeb1cc972a977509d30bd5fd50cb04b9bc8032b5ec1d4",
+    "archive_sha256": "4f68ade103243df8c1bed023277267278172563756fa3d556749009590254b7e",
+    "production_sources": {
+      "openassembler/build.py": "a14b0a58e20215946e12a70ec4e5d60765ee15404c84250e22a34e875c1d3ae3",
+      "openassembler/runner.py": "d904b870ceb556ebdf04c47d7c85f92fb69ff4089fe567597582be15e7f19e54",
+      "openassembler/transport.py": "547b63cb68f492dc95cad1962eaf4940a0909461bd2b48ecdf89dc7d58ee488e",
+      "openassembler/diagnostics.py": "51b24290963e88ad8904fca21e90f04e065f9a0066ccfae896578f9f09c92aaf",
+      "openassembler/rowwise_dispatch.py": "f54d2e5068de37e61b7e3fac2f7439a09dc06a2828345497dc15426c51a1bd74",
+      "openassembler/gemm.py": "18df53657e291ac839b482ac7ec3e6c8d7334d93f8b2c8c8beb49c68c9b927bb",
+      "openassembler/gemm_tune.py": "fbb5b9c047990e09d8808dadad885c6c219383e6ad0512f35a95222367150f08",
+      "openassembler/native_ownership.py": "1e58196bd4f9586bfc0234e07f3c220fa3ba46a533fa9edbc225f3c36c8b5848",
+      "openassembler/frontend.py": "2a79dc3f270ebb8583d53035ab2fd5b516487745dd337b310da1aabeb3369fb1",
+      "openassembler/__init__.py": "5b396cc3bd1a2b8cf69bdc5b4d1c164b1f95a6c9000034e57314a16227677214",
+      "openassembler/gemm_promotion.py": "c3253baf912f33c59f02949d6b4be4db8e99ea74f2e4a93cf666447058241da7",
+      "openassembler/compilation_database.py": "9903a23a0f2e3a9edfb3d828341032a8f32e8c73795c87cbf450fbc44c60937f",
+      "openassembler/build_modal.py": "0b2ac5914af577a64872b75e4b1d9264eb15b44a2aaeee0539e35fbebe33f900",
+      "openassembler/gemm_dispatch.py": "aca37670abeb40f80af8ec45d8a6ae7579ad08a2edcddff4f95c2a6996a37ae0",
+      "openassembler/cli.py": "2214f63faaeef7f1cc31a5a0675d8afa285175083ad78a6da2e0eda0af7e2f2e",
+      "openassembler/remote_build.py": "e3529b21e334a99af14375db0ad589f9602572a03d535d9814b1f52619d9c47d",
+      "openassembler/workflow.py": "7aa877f5df658fd1585d937ca12cf3ca1dd328cdc4622a615523bf7782cfafdb",
+      "openassembler/oracle.py": "0fe750850feb93692d2a49a1f634f042f8abb226e362bc60cad3ad6e67130626",
+      "openassembler/gemm_tune_modal.py": "f5ae5826ef2f0bceccd997a73b75fb9a31cb24cf7252c8fb27e0d0b2ba761f7a",
+      "openassembler/verify.py": "62c5db20281ade0a4bbcc2f64c47779427e4c029d482d5197381e1429a32d01c",
+      "openassembler/repository.py": "f4e1db8635212a6eb052ba2344c5e6787ce9205253074ebe86ffc1125b948686",
+      "openassembler/rowwise.py": "475b61a9f59e4629586e95ca305ee5798dbbf358f65e8260e31894487c0d2314",
+      "openassembler/cppfront.py": "f81b4bf02cc4f708466dedbc6753803866160e8d1018661d55ea724540b92ba3",
+      "openassembler/__main__.py": "1c8cc0014757550f4b2e1f1d35af3d12ce8eaf6636d3ac162b001ba218bf2f6d",
+      "openassembler/project.py": "1cf2f286bf73f11cea9ecfa5a675303309d4e526019d29855457c5482e7ab87b",
+      "openassembler/ui/repl.py": "11e8611ee68dd9ec89f788fc0372a300e7f90246c8414542563130dd64952a18",
+      "openassembler/ui/__init__.py": "5f4c1b4f2079591935cd23e152f9d7bef5be8183010d91c77d789fe637ced8ea",
+      "openassembler/ui/logo.py": "78f73b632eb97706477de464213803c118829de2759c414e1006e9d99e31e1be",
+      "openassembler/ui/banner.py": "7bed6cf112364d40421e35bc645218744d708e4a8236823af70e744a83872596",
+      "openassembler/ui/colors.py": "d7e6ec97c52fc6ffad6ce969e5eef8207ada5057d5bceac72466c80a56d0347e",
+      "openassembler/kernels/gemm.py": "e779ef9e6e09a62f3822d96b657386ccc9bacd95f6deca36b6d3d9dc49feb036",
+      "openassembler/kernels/__init__.py": "0b7694564460b96acabaeb138d3856e08fcfc91d0a08764e4124b75231e304f7",
+      "openassembler/kernels/_gemm64.py": "883f1e51eaaf65e3729dbbf256f7901d118e10dce66d8595b8cab1e09c55e81d",
+      "openassembler/kernels/reductions.py": "acef807ca573a2805acba477926b6fca5608682a54d40f650666767c28f95852",
+      "openassembler/emu/fp.py": "650b040866848d3ec4c520a351caa4a834617c4ba515ca451db06fad58688e8e",
+      "openassembler/emu/operands.py": "800507473fa3619dd3105570f8bb911b9f9ca96563ed0081b8a34eb4c17cb64c",
+      "openassembler/emu/__init__.py": "22794895d04b8cad24c79902987a9238da727fcaf2060eb763fa8459d98b1677",
+      "openassembler/emu/tensor.py": "2000285e5ede67cea8dd2ba5215391b5b8afa4cbf4cd630e30fbf1ee1d877bcb",
+      "openassembler/emu/ops.py": "a09ea6ce364685303686c868993b05e515401c67a0436a6529f01f2815fa8887",
+      "openassembler/emu/machine.py": "d27253ba85d82241af0ba7647ae8cd7a0b7878f65b51c6634778ee81eb5da108",
+      "openassembler/emu/probe.py": "5cb86c75c70d49ccb8dda38d729311d38c6487f34b7425e759e6c99028495d83",
+      "openassembler/emu/program.py": "456029c96fed68bb71f6606aa00d94ba9dc5d571812cb62385c2340e9bd0a5d5",
+      "openassembler/modelfront/worker.py": "a1e1638384ea0f7a0ae867493b98096e08829d1c9fb4f495792a2e0e01a4e905",
+      "openassembler/modelfront/kernels_optimizer.py": "698f727f37fc8ca52a01869268b83ae7c1bf4fc06de713e03cf8cbecf330b1c6",
+      "openassembler/modelfront/kernels_training.py": "e8c3c04aa1d864d6a254456335b9d27e1c6736c27c6b19925306407b64ced711",
+      "openassembler/modelfront/checkpoint.py": "22bec0e7c2e12161d809757d929345a8fc814f9c0cc897bf668b90e4e942c536",
+      "openassembler/modelfront/kernels_nn.py": "f4e2964bee23520621cb3d379a8c093cf44ca01d0d858628eefae46c2aafb3eb",
+      "openassembler/modelfront/discovery.py": "93e34729cd45d8fd020bef38d44aaab37b68eed3f698877f970eac2df789ef9e",
+      "openassembler/modelfront/kernels_tensor.py": "cebe13f9691655b6e8b08f908444e4c06254c723c481eb14aeae137ed518655c",
+      "openassembler/modelfront/graph.py": "4173b183fbbbd605b55a5deb1a4b1b9e2fde9e8cb11ae749864dfd07cf5c84c4",
+      "openassembler/modelfront/kernels_tensor_batched.py": "1a459c3ee49543eef3d0ac1af29f073ec95af12e14120832bc79fa4c69aedf7a",
+      "openassembler/modelfront/optimization.py": "2d82fa8788c92470a96e6182a6621c7cf859e0d16f30024628cb7631088e9b8e",
+      "openassembler/modelfront/frontend.py": "fec5d3cddafd0b10de781a94ca7936c988e8f73c421cd7149d507e37539fb1fd",
+      "openassembler/modelfront/__init__.py": "d12413300234d26f9d87f8424946ee6f879b6a42fed9de3a536899596deb15d7",
+      "openassembler/modelfront/modal_app.py": "34242a078c8437ac9eb73e7522376f2e4c4bee4e2283c4d7217db451c23783ea",
+      "openassembler/modelfront/runtime.py": "aad96e5a33e02d0cf07e8330f76a35dc1003eedd63fc8ab21b9b57ce283e98a8",
+      "openassembler/modelfront/tensor_projection.py": "05f41e73b5ab1e58e111bb128abf46f5788fac6a0aba32252503a545aa534011",
+      "openassembler/modelfront/kernels_conv.py": "c466cf9eaa26c7e1f828fc535e5a033d52b1a0ee64b9a6f6021136c05070afed",
+      "openassembler/modelfront/kernels_register_matmul.py": "fb53f36cb58a83d4adcbc68f590abf45956589897d4cd994f2602de61ea7296b",
+      "openassembler/modelfront/kernels_batched.py": "b9b0700af60b7a6d4eebefaa15b13e8f37dc44fd45ca71cde7e9ea62e9bc9abc",
+      "openassembler/modelfront/replay.py": "c322a60712027e42c0e060ae5b262bff34e9bb440ad1f1449f9be22744db81de",
+      "openassembler/modelfront/tensor_schedule.py": "a064408ac4545038f37cf50a66ae62a3bed8e43fe5685b49e7bcebeb09f03976",
+      "openassembler/modelfront/autograd.py": "6a231d8a52d46e9dbbfb2c1f3b12d348a6857673af85a6ad479dd1e1f8fe914f",
+      "openassembler/modelfront/kernels_conv_reductions.py": "078bbc985db0bfe4d9753ea2178eb259f2d2bec10c004acd8a7ca5c7d874a337",
+      "openassembler/modelfront/kernels.py": "28f131851b80ab039647226598135038ab2336bfbe4b639ff67b26ab1a21e0ad",
+      "openassembler/modelfront/reference.py": "f544b0211957e0d4db7c79715b4fa9ffa8ae9213e4edf24c123deb240b6fab35",
+      "openassembler/modelfront/optimizer.py": "9f654e53db708201b1e09ad2d580338b4f4cba18d83ae144317caba406e81b11",
+      "openassembler/modelfront/kernels_loss.py": "25c24bcc0b8ed6b28b9e2651cc0a1bf2a751239db2aa94c05e64331dd8a3a1b3",
+      "openassembler/modelfront/kernels_tensor_dual.py": "262cdaabc188abf874ed40bc45f2cc567a567679fb9ec3e80fc687da5270c649",
+      "openassembler/modelfront/tensor_epilogue.py": "6f0406b9d4d9363a19bd01cb2ade4d12a45ff96b8b1bb992b74a9f26ed2d184b",
+      "openassembler/modelfront/kernels_matmul.py": "4854cecab8b42f254e90732c6034070982c1bf497959f6f7ce72d3e631744bd7",
+      "openassembler/modelfront/decode.py": "89622910462f65fcace6acff7f5f56cc0ccada2b15359adb4cfe771ef8af31f7",
+      "openassembler/modelfront/kernels_semantics.py": "64bd377c6d6be5206d4f74b95e748c4b3649b6a67079c5090e5563897334109f",
+      "openassembler/modelfront/profiling.py": "313db2a71d6f4b6044af3e25f915319c7c099d9313ccc71e4b321883a9353f06",
+      "openassembler/modelfront/kernels_concat.py": "644a09a57892682a6b97228062db6dfc34fb5db3c83acea781939adea456fedc",
+      "openassembler/modelfront/model_cache.py": "a608cc20cb16e8598ba40742b519dd792203cb4fe0f62807c961be05e31cc1b2",
+      "openassembler/gpu/cuda_driver.py": "a6dbd3bc6b0420ae43d6c26973bb468b5ddecdd9c03de61780346477815909c8",
+      "openassembler/gpu/batch.py": "a68f270e9ccbc6268438d7b156f27a7e486a7e191b353eedf14dc9998eac77a4",
+      "openassembler/gpu/__init__.py": "5c20d8549f39f88b5c8efec6f6c91dd9c9c4ed3cf6f8f2f7314b4cf7831110a1",
+      "openassembler/gpu/modal_app.py": "b38b55c7fae2f172a25ea59e741e0c25f5479f7d99488db93dd554b06b5bdb50",
+      "openassembler/ptx/link.py": "ae59d8efc26346321432aa6ba846562ab79686197bcacdefdbf6f2f4761f9a9e",
+      "openassembler/ptx/inlining.py": "f8248afa14788ec171f807fb69aad8c758bcf8ee3d76f2496a664e6ed659338b",
+      "openassembler/ptx/semantics.py": "cdb4eec804911a548c6bd36411023026b488c4b2210d2f8bcf38861b73d57369",
+      "openassembler/ptx/__init__.py": "795691db5fb416d0d1ac34094884c254cef88b465489ce758dbb74fb26997998",
+      "openassembler/ptx/semantics_fp.py": "dcd7d92edbd6985de2f47a00c86ff9dd0ed8687e8bcd38aa67749815f455a832",
+      "openassembler/ptx/interp.py": "1c229dbf583b829ee11130bb5276f006c236abbbfc89cc7dd08c20a214b840ab",
+      "openassembler/ptx/parse.py": "e49d36ca6a0940d9185f19673134cda9c1ae7b4d204afbba05b1a56dc92ce101",
+      "openassembler/isa/encode.py": "3007cc85cb393ba0af14161f9bbd486e874e18faaefe79fd6ab8badb0f780c84",
+      "openassembler/isa/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "openassembler/isa/word.py": "1e4bd5ae3c482c3296a58f938dea85339526476c5c2a0c5c088c6bc07a9131e8",
+      "openassembler/pyfront/primitives.py": "9ae7e9bf9449bdf6a3472daafd427703d150ee1b7e62dd4041172c206ebeb756",
+      "openassembler/pyfront/__init__.py": "7baab80ed697f0d9a375b651b07854e6d304ee4b1e192c14a1240d077531d3ee",
+      "openassembler/pyfront/types.py": "c9ad24416e0d79047705983600fdedbc8e9cbc2bc6137b191ebbb98fdf8279a6",
+      "openassembler/pyfront/return_flow.py": "a96532f392428a51a778ee88f7ae498f3fca44a076292eacdde6c2b613251a00",
+      "openassembler/pyfront/intrinsics.py": "0efe0cf0b91a4e57cce844bf550fca8b04dfe2811c6d3c287862fda2b888e31a",
+      "openassembler/pyfront/compile.py": "f2d6751c7478fb3418d3258d8b1e2e7c421a60b8c1d528cd12d9234b780c18a6",
+      "openassembler/pyfront/modules.py": "902cca5b0083fbe4ccfeb539f5da2055e9f9c3ad61f300cebb9a1b2be23dbe5f",
+      "openassembler/pyfront/helpers.py": "4be0fdab259c82ef2728b0295d2d0f31c219e01cdcd5a19723177df08a716f0d",
+      "openassembler/pyfront/buffers.py": "2bea9d6aed6c6708416ceaf6378d4e4c968b362e9eb8b8ac335e9031a4db9c30",
+      "openassembler/pyfront/static_values.py": "1fea97d108270aa50a52259aab1849c660303511883b051814be77ace9e52acd",
+      "openassembler/backend/spill.py": "1c7c66b544398638e110e9962d675cda8fbd73dfd6c955d06790f8a5801194f3",
+      "openassembler/backend/pressure.py": "a85915e81587f2c4dbc3db8d3c482b6e4c63e4fd56c8a244329e4ec447d4e1d5",
+      "openassembler/backend/unroll.py": "47bc6999b3b6ac41e2e8d0b2176bd33f1dfd5d010b8e4aafb713adcd3d17c453",
+      "openassembler/backend/__init__.py": "db0ce3f4987c6190f6c2e6013a400787ce7a16c1e62816c9adc537fd508aa495",
+      "openassembler/backend/tensor_encoding.py": "885730c203401d42bef163b93dc8df69db3e75feedf47fabafe9dced34c056eb",
+      "openassembler/backend/naive.py": "fc84e723a0536e58ebbf96c6314aca3713a2f3d1f946ec646ae68225a2d244a7",
+      "openassembler/backend/tensor.py": "ec407b272e2323267bf30396b970bddd2e2571bdb132cf44a4ee8aa72d8decb7",
+      "openassembler/backend/compile.py": "30810920b1d563e81bd647f27011e737af1326c26b95664d67908a4332d39698",
+      "openassembler/backend/storage.py": "d9c1e070f075a062352c311c9ac9caee25fa03c07518778aea44735df8a4a957",
+      "openassembler/backend/sched.py": "bb8b7e7f48f86c1768874938d24cf1a6c3a11304bce33d8289ce1e06fbe05f73",
+      "openassembler/backend/contracts.py": "cd984f0b99d6db3f0b34ffc6ffdb4843fbdc337de951b545759cec1a58cf196f",
+      "openassembler/backend/fragments.py": "0ed402508df118a74a7134c4c82add23fed615975073c171898e006e6819e176",
+      "openassembler/backend/ra.py": "17ba70d1ba40e76851083dc81d1e1aa240c35aaa3f9dc4f7f11d0141fe916c17",
+      "openassembler/container/__init__.py": "0593c682966fdca026aad58b2c613bc72130d2f991e77f2968ae40a2f9235bc1",
+      "openassembler/container/cubin.py": "4118f7124090e942a535ab7e0cae71cc12bb21deef8e9d83c16e4932be93bfdb",
+      "openassembler/container/elf.py": "d996eca5fab4efcc9034c8a44bd8554e4bb07a0aeb225839a30e98e7c0cc129d",
+      "openassembler/container/nvinfo.py": "0e0e4e4a419f095ef96aeea165330809adb9957d0e82e471fced15c171c10210",
+      "openassembler/fastmm/plan.py": "97ac7d9cb0fef28c73880ee2f7918f8398b57ff75d7a68e90eeef7fbddd501ce",
+      "openassembler/fastmm/factors.py": "7411135cba31863206b265126059963611c16bdc82aa842aa86b86ea09d45861",
+      "openassembler/fastmm/__init__.py": "9213bac95b7f440450be0e0e8a24a20f163f5e52ad2d74b3c77f7a1254d4a408",
+      "openassembler/fastmm/kernels.py": "d93435508bda92ba55bcd4af7b92a9c7e93419a937844e202de73f357135db8a",
+      "openassembler/opt/divconst.py": "fa29f618e10e06a98d6792a1e752e98a2c07f472884fd63ce9ef3d5f9f18773e",
+      "openassembler/opt/__init__.py": "8ca712dcb26058a07e5ad303f5b3e810cdc853711050b1cc3291b4e9679214b0",
+      "openassembler/torchfront/worker.py": "2c0867a4a14697c6e327a8b7a13838e440694274905a82ce086e087f7b5260dd",
+      "openassembler/torchfront/frontend.py": "68ee59e30c5c5060cb0e72cbfc931d07c435834ad071e37e14868b61a6e05ac4",
+      "openassembler/torchfront/__init__.py": "d20ac464d16215e07836d0d449864bc85a947bafa36338cce371646624d12562",
+      "openassembler/torchfront/archive.py": "186bfa4ebdddb51fa475c43f488e5f2a4ee0d1b1ece9a9a67631bb1fa392b5ee"
+    },
+    "models": [
+      {
+        "config": {
+          "batch": 2,
+          "height": 23,
+          "width": 29,
+          "channels": 12,
+          "repo": "cnn_energy",
+          "scale": "small",
+          "loss": "mse",
+          "optimizer": "sgd",
+          "lr": 0.001
+        },
+        "environment": {
+          "gpu": "NVIDIA A100-SXM4-80GB, GPU-479e5f48-7569-2e80-03c8-429abd4e50d3, 620.70.06\n",
+          "cuda": "12.8",
+          "tools": {
+            "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Fri_Feb_21_20:21:21_PST_2025\nCuda compilation tools, release 12.8, V12.8.93\nBuild cuda_12.8.r12.8/compiler.35583870_0\n",
+            "nvdisasm": "nvdisasm: NVIDIA (R) CUDA disassembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Thu_Feb_13_02:14:45_PST_2025\nCuda compilation tools, release 12.8, V12.8.90\nBuild cuda_12.8.r12.8/compiler.35538042_0\n"
+          }
+        },
+        "complete_field_checks": 480,
+        "snapshot_fields": 120,
+        "snapshot_elements": 59448,
+        "direct_median_ms": {
+          "incumbent": 6.848608999998618,
+          "incumbent_ptxas": 2.1873019999993915,
+          "candidate": 1.5448330000005228,
+          "candidate_ptxas": 1.5039439999995352,
+          "eager": 1.0757600000026457,
+          "inductor": 1.1765179999976283
+        },
+        "graph_median_ms": {
+          "candidate": 0.8233493169148763,
+          "candidate_ptxas": 0.19155200322469076,
+          "eager": 0.13529599706331888,
+          "incumbent": 6.329365412394206,
+          "incumbent_ptxas": 1.4693973859151204,
+          "inductor": 0.10687999924023946
+        }
+      },
+      {
+        "config": {
+          "batch": 8,
+          "height": 32,
+          "width": 32,
+          "channels": 32,
+          "repo": "cnn_energy",
+          "scale": "standard",
+          "loss": "mse",
+          "optimizer": "sgd",
+          "lr": 0.001
+        },
+        "environment": {
+          "gpu": "NVIDIA A100-SXM4-80GB, GPU-479e5f48-7569-2e80-03c8-429abd4e50d3, 620.70.06\n",
+          "cuda": "12.8",
+          "tools": {
+            "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Fri_Feb_21_20:21:21_PST_2025\nCuda compilation tools, release 12.8, V12.8.93\nBuild cuda_12.8.r12.8/compiler.35583870_0\n",
+            "nvdisasm": "nvdisasm: NVIDIA (R) CUDA disassembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Thu_Feb_13_02:14:45_PST_2025\nCuda compilation tools, release 12.8, V12.8.90\nBuild cuda_12.8.r12.8/compiler.35538042_0\n"
+          }
+        },
+        "complete_field_checks": 480,
+        "snapshot_fields": 120,
+        "snapshot_elements": 361880,
+        "direct_median_ms": {
+          "incumbent": 38.07068100000066,
+          "incumbent_ptxas": 8.034417999994048,
+          "candidate": 4.612820999994938,
+          "candidate_ptxas": 1.7618629999986979,
+          "eager": 1.1407940000012218,
+          "inductor": 1.2465989999981275
+        },
+        "graph_median_ms": {
+          "candidate": 4.4715627034505205,
+          "candidate_ptxas": 1.2813013394673665,
+          "eager": 0.2007466753323873,
+          "incumbent": 37.88395690917969,
+          "incumbent_ptxas": 7.622144063313802,
+          "inductor": 0.17053866386413574
+        }
+      }
+    ],
+    "passed": true
+  },
+  "residual": {
+    "run": "matrix-model-20261128T151515Z",
+    "result_sha256": "3e22370953e8d55a35c2f44f764dc61208f2a3faa1581679222557230a3daaf9",
+    "archive_sha256": "b40befeb21685dbf87d937bb901c93adc5f3d1ccae9fbb8591875d73c407b9f4",
+    "production_sources": {
+      "openassembler/build.py": "a14b0a58e20215946e12a70ec4e5d60765ee15404c84250e22a34e875c1d3ae3",
+      "openassembler/runner.py": "d904b870ceb556ebdf04c47d7c85f92fb69ff4089fe567597582be15e7f19e54",
+      "openassembler/transport.py": "547b63cb68f492dc95cad1962eaf4940a0909461bd2b48ecdf89dc7d58ee488e",
+      "openassembler/diagnostics.py": "51b24290963e88ad8904fca21e90f04e065f9a0066ccfae896578f9f09c92aaf",
+      "openassembler/rowwise_dispatch.py": "f54d2e5068de37e61b7e3fac2f7439a09dc06a2828345497dc15426c51a1bd74",
+      "openassembler/gemm.py": "18df53657e291ac839b482ac7ec3e6c8d7334d93f8b2c8c8beb49c68c9b927bb",
+      "openassembler/gemm_tune.py": "fbb5b9c047990e09d8808dadad885c6c219383e6ad0512f35a95222367150f08",
+      "openassembler/native_ownership.py": "1e58196bd4f9586bfc0234e07f3c220fa3ba46a533fa9edbc225f3c36c8b5848",
+      "openassembler/frontend.py": "2a79dc3f270ebb8583d53035ab2fd5b516487745dd337b310da1aabeb3369fb1",
+      "openassembler/__init__.py": "5b396cc3bd1a2b8cf69bdc5b4d1c164b1f95a6c9000034e57314a16227677214",
+      "openassembler/gemm_promotion.py": "c3253baf912f33c59f02949d6b4be4db8e99ea74f2e4a93cf666447058241da7",
+      "openassembler/compilation_database.py": "9903a23a0f2e3a9edfb3d828341032a8f32e8c73795c87cbf450fbc44c60937f",
+      "openassembler/build_modal.py": "0b2ac5914af577a64872b75e4b1d9264eb15b44a2aaeee0539e35fbebe33f900",
+      "openassembler/gemm_dispatch.py": "aca37670abeb40f80af8ec45d8a6ae7579ad08a2edcddff4f95c2a6996a37ae0",
+      "openassembler/cli.py": "2214f63faaeef7f1cc31a5a0675d8afa285175083ad78a6da2e0eda0af7e2f2e",
+      "openassembler/remote_build.py": "e3529b21e334a99af14375db0ad589f9602572a03d535d9814b1f52619d9c47d",
+      "openassembler/workflow.py": "7aa877f5df658fd1585d937ca12cf3ca1dd328cdc4622a615523bf7782cfafdb",
+      "openassembler/oracle.py": "0fe750850feb93692d2a49a1f634f042f8abb226e362bc60cad3ad6e67130626",
+      "openassembler/gemm_tune_modal.py": "f5ae5826ef2f0bceccd997a73b75fb9a31cb24cf7252c8fb27e0d0b2ba761f7a",
+      "openassembler/verify.py": "62c5db20281ade0a4bbcc2f64c47779427e4c029d482d5197381e1429a32d01c",
+      "openassembler/repository.py": "f4e1db8635212a6eb052ba2344c5e6787ce9205253074ebe86ffc1125b948686",
+      "openassembler/rowwise.py": "475b61a9f59e4629586e95ca305ee5798dbbf358f65e8260e31894487c0d2314",
+      "openassembler/cppfront.py": "f81b4bf02cc4f708466dedbc6753803866160e8d1018661d55ea724540b92ba3",
+      "openassembler/__main__.py": "1c8cc0014757550f4b2e1f1d35af3d12ce8eaf6636d3ac162b001ba218bf2f6d",
+      "openassembler/project.py": "1cf2f286bf73f11cea9ecfa5a675303309d4e526019d29855457c5482e7ab87b",
+      "openassembler/ui/repl.py": "11e8611ee68dd9ec89f788fc0372a300e7f90246c8414542563130dd64952a18",
+      "openassembler/ui/__init__.py": "5f4c1b4f2079591935cd23e152f9d7bef5be8183010d91c77d789fe637ced8ea",
+      "openassembler/ui/logo.py": "78f73b632eb97706477de464213803c118829de2759c414e1006e9d99e31e1be",
+      "openassembler/ui/banner.py": "7bed6cf112364d40421e35bc645218744d708e4a8236823af70e744a83872596",
+      "openassembler/ui/colors.py": "d7e6ec97c52fc6ffad6ce969e5eef8207ada5057d5bceac72466c80a56d0347e",
+      "openassembler/kernels/gemm.py": "e779ef9e6e09a62f3822d96b657386ccc9bacd95f6deca36b6d3d9dc49feb036",
+      "openassembler/kernels/__init__.py": "0b7694564460b96acabaeb138d3856e08fcfc91d0a08764e4124b75231e304f7",
+      "openassembler/kernels/_gemm64.py": "883f1e51eaaf65e3729dbbf256f7901d118e10dce66d8595b8cab1e09c55e81d",
+      "openassembler/kernels/reductions.py": "acef807ca573a2805acba477926b6fca5608682a54d40f650666767c28f95852",
+      "openassembler/emu/fp.py": "650b040866848d3ec4c520a351caa4a834617c4ba515ca451db06fad58688e8e",
+      "openassembler/emu/operands.py": "800507473fa3619dd3105570f8bb911b9f9ca96563ed0081b8a34eb4c17cb64c",
+      "openassembler/emu/__init__.py": "22794895d04b8cad24c79902987a9238da727fcaf2060eb763fa8459d98b1677",
+      "openassembler/emu/tensor.py": "2000285e5ede67cea8dd2ba5215391b5b8afa4cbf4cd630e30fbf1ee1d877bcb",
+      "openassembler/emu/ops.py": "a09ea6ce364685303686c868993b05e515401c67a0436a6529f01f2815fa8887",
+      "openassembler/emu/machine.py": "d27253ba85d82241af0ba7647ae8cd7a0b7878f65b51c6634778ee81eb5da108",
+      "openassembler/emu/probe.py": "5cb86c75c70d49ccb8dda38d729311d38c6487f34b7425e759e6c99028495d83",
+      "openassembler/emu/program.py": "456029c96fed68bb71f6606aa00d94ba9dc5d571812cb62385c2340e9bd0a5d5",
+      "openassembler/modelfront/worker.py": "a1e1638384ea0f7a0ae867493b98096e08829d1c9fb4f495792a2e0e01a4e905",
+      "openassembler/modelfront/kernels_optimizer.py": "698f727f37fc8ca52a01869268b83ae7c1bf4fc06de713e03cf8cbecf330b1c6",
+      "openassembler/modelfront/kernels_training.py": "e8c3c04aa1d864d6a254456335b9d27e1c6736c27c6b19925306407b64ced711",
+      "openassembler/modelfront/checkpoint.py": "22bec0e7c2e12161d809757d929345a8fc814f9c0cc897bf668b90e4e942c536",
+      "openassembler/modelfront/kernels_nn.py": "f4e2964bee23520621cb3d379a8c093cf44ca01d0d858628eefae46c2aafb3eb",
+      "openassembler/modelfront/discovery.py": "93e34729cd45d8fd020bef38d44aaab37b68eed3f698877f970eac2df789ef9e",
+      "openassembler/modelfront/kernels_tensor.py": "cebe13f9691655b6e8b08f908444e4c06254c723c481eb14aeae137ed518655c",
+      "openassembler/modelfront/graph.py": "4173b183fbbbd605b55a5deb1a4b1b9e2fde9e8cb11ae749864dfd07cf5c84c4",
+      "openassembler/modelfront/kernels_tensor_batched.py": "1a459c3ee49543eef3d0ac1af29f073ec95af12e14120832bc79fa4c69aedf7a",
+      "openassembler/modelfront/optimization.py": "2d82fa8788c92470a96e6182a6621c7cf859e0d16f30024628cb7631088e9b8e",
+      "openassembler/modelfront/frontend.py": "fec5d3cddafd0b10de781a94ca7936c988e8f73c421cd7149d507e37539fb1fd",
+      "openassembler/modelfront/__init__.py": "d12413300234d26f9d87f8424946ee6f879b6a42fed9de3a536899596deb15d7",
+      "openassembler/modelfront/modal_app.py": "34242a078c8437ac9eb73e7522376f2e4c4bee4e2283c4d7217db451c23783ea",
+      "openassembler/modelfront/runtime.py": "aad96e5a33e02d0cf07e8330f76a35dc1003eedd63fc8ab21b9b57ce283e98a8",
+      "openassembler/modelfront/tensor_projection.py": "05f41e73b5ab1e58e111bb128abf46f5788fac6a0aba32252503a545aa534011",
+      "openassembler/modelfront/kernels_conv.py": "c466cf9eaa26c7e1f828fc535e5a033d52b1a0ee64b9a6f6021136c05070afed",
+      "openassembler/modelfront/kernels_register_matmul.py": "fb53f36cb58a83d4adcbc68f590abf45956589897d4cd994f2602de61ea7296b",
+      "openassembler/modelfront/kernels_batched.py": "b9b0700af60b7a6d4eebefaa15b13e8f37dc44fd45ca71cde7e9ea62e9bc9abc",
+      "openassembler/modelfront/replay.py": "c322a60712027e42c0e060ae5b262bff34e9bb440ad1f1449f9be22744db81de",
+      "openassembler/modelfront/tensor_schedule.py": "a064408ac4545038f37cf50a66ae62a3bed8e43fe5685b49e7bcebeb09f03976",
+      "openassembler/modelfront/autograd.py": "6a231d8a52d46e9dbbfb2c1f3b12d348a6857673af85a6ad479dd1e1f8fe914f",
+      "openassembler/modelfront/kernels_conv_reductions.py": "078bbc985db0bfe4d9753ea2178eb259f2d2bec10c004acd8a7ca5c7d874a337",
+      "openassembler/modelfront/kernels.py": "28f131851b80ab039647226598135038ab2336bfbe4b639ff67b26ab1a21e0ad",
+      "openassembler/modelfront/reference.py": "f544b0211957e0d4db7c79715b4fa9ffa8ae9213e4edf24c123deb240b6fab35",
+      "openassembler/modelfront/optimizer.py": "9f654e53db708201b1e09ad2d580338b4f4cba18d83ae144317caba406e81b11",
+      "openassembler/modelfront/kernels_loss.py": "25c24bcc0b8ed6b28b9e2651cc0a1bf2a751239db2aa94c05e64331dd8a3a1b3",
+      "openassembler/modelfront/kernels_tensor_dual.py": "262cdaabc188abf874ed40bc45f2cc567a567679fb9ec3e80fc687da5270c649",
+      "openassembler/modelfront/tensor_epilogue.py": "6f0406b9d4d9363a19bd01cb2ade4d12a45ff96b8b1bb992b74a9f26ed2d184b",
+      "openassembler/modelfront/kernels_matmul.py": "4854cecab8b42f254e90732c6034070982c1bf497959f6f7ce72d3e631744bd7",
+      "openassembler/modelfront/decode.py": "89622910462f65fcace6acff7f5f56cc0ccada2b15359adb4cfe771ef8af31f7",
+      "openassembler/modelfront/kernels_semantics.py": "64bd377c6d6be5206d4f74b95e748c4b3649b6a67079c5090e5563897334109f",
+      "openassembler/modelfront/profiling.py": "313db2a71d6f4b6044af3e25f915319c7c099d9313ccc71e4b321883a9353f06",
+      "openassembler/modelfront/kernels_concat.py": "644a09a57892682a6b97228062db6dfc34fb5db3c83acea781939adea456fedc",
+      "openassembler/modelfront/model_cache.py": "a608cc20cb16e8598ba40742b519dd792203cb4fe0f62807c961be05e31cc1b2",
+      "openassembler/gpu/cuda_driver.py": "a6dbd3bc6b0420ae43d6c26973bb468b5ddecdd9c03de61780346477815909c8",
+      "openassembler/gpu/batch.py": "a68f270e9ccbc6268438d7b156f27a7e486a7e191b353eedf14dc9998eac77a4",
+      "openassembler/gpu/__init__.py": "5c20d8549f39f88b5c8efec6f6c91dd9c9c4ed3cf6f8f2f7314b4cf7831110a1",
+      "openassembler/gpu/modal_app.py": "b38b55c7fae2f172a25ea59e741e0c25f5479f7d99488db93dd554b06b5bdb50",
+      "openassembler/ptx/link.py": "ae59d8efc26346321432aa6ba846562ab79686197bcacdefdbf6f2f4761f9a9e",
+      "openassembler/ptx/inlining.py": "f8248afa14788ec171f807fb69aad8c758bcf8ee3d76f2496a664e6ed659338b",
+      "openassembler/ptx/semantics.py": "cdb4eec804911a548c6bd36411023026b488c4b2210d2f8bcf38861b73d57369",
+      "openassembler/ptx/__init__.py": "795691db5fb416d0d1ac34094884c254cef88b465489ce758dbb74fb26997998",
+      "openassembler/ptx/semantics_fp.py": "dcd7d92edbd6985de2f47a00c86ff9dd0ed8687e8bcd38aa67749815f455a832",
+      "openassembler/ptx/interp.py": "1c229dbf583b829ee11130bb5276f006c236abbbfc89cc7dd08c20a214b840ab",
+      "openassembler/ptx/parse.py": "e49d36ca6a0940d9185f19673134cda9c1ae7b4d204afbba05b1a56dc92ce101",
+      "openassembler/isa/encode.py": "3007cc85cb393ba0af14161f9bbd486e874e18faaefe79fd6ab8badb0f780c84",
+      "openassembler/isa/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "openassembler/isa/word.py": "1e4bd5ae3c482c3296a58f938dea85339526476c5c2a0c5c088c6bc07a9131e8",
+      "openassembler/pyfront/primitives.py": "9ae7e9bf9449bdf6a3472daafd427703d150ee1b7e62dd4041172c206ebeb756",
+      "openassembler/pyfront/__init__.py": "7baab80ed697f0d9a375b651b07854e6d304ee4b1e192c14a1240d077531d3ee",
+      "openassembler/pyfront/types.py": "c9ad24416e0d79047705983600fdedbc8e9cbc2bc6137b191ebbb98fdf8279a6",
+      "openassembler/pyfront/return_flow.py": "a96532f392428a51a778ee88f7ae498f3fca44a076292eacdde6c2b613251a00",
+      "openassembler/pyfront/intrinsics.py": "0efe0cf0b91a4e57cce844bf550fca8b04dfe2811c6d3c287862fda2b888e31a",
+      "openassembler/pyfront/compile.py": "f2d6751c7478fb3418d3258d8b1e2e7c421a60b8c1d528cd12d9234b780c18a6",
+      "openassembler/pyfront/modules.py": "902cca5b0083fbe4ccfeb539f5da2055e9f9c3ad61f300cebb9a1b2be23dbe5f",
+      "openassembler/pyfront/helpers.py": "4be0fdab259c82ef2728b0295d2d0f31c219e01cdcd5a19723177df08a716f0d",
+      "openassembler/pyfront/buffers.py": "2bea9d6aed6c6708416ceaf6378d4e4c968b362e9eb8b8ac335e9031a4db9c30",
+      "openassembler/pyfront/static_values.py": "1fea97d108270aa50a52259aab1849c660303511883b051814be77ace9e52acd",
+      "openassembler/backend/spill.py": "1c7c66b544398638e110e9962d675cda8fbd73dfd6c955d06790f8a5801194f3",
+      "openassembler/backend/pressure.py": "a85915e81587f2c4dbc3db8d3c482b6e4c63e4fd56c8a244329e4ec447d4e1d5",
+      "openassembler/backend/unroll.py": "47bc6999b3b6ac41e2e8d0b2176bd33f1dfd5d010b8e4aafb713adcd3d17c453",
+      "openassembler/backend/__init__.py": "db0ce3f4987c6190f6c2e6013a400787ce7a16c1e62816c9adc537fd508aa495",
+      "openassembler/backend/tensor_encoding.py": "885730c203401d42bef163b93dc8df69db3e75feedf47fabafe9dced34c056eb",
+      "openassembler/backend/naive.py": "fc84e723a0536e58ebbf96c6314aca3713a2f3d1f946ec646ae68225a2d244a7",
+      "openassembler/backend/tensor.py": "ec407b272e2323267bf30396b970bddd2e2571bdb132cf44a4ee8aa72d8decb7",
+      "openassembler/backend/compile.py": "30810920b1d563e81bd647f27011e737af1326c26b95664d67908a4332d39698",
+      "openassembler/backend/storage.py": "d9c1e070f075a062352c311c9ac9caee25fa03c07518778aea44735df8a4a957",
+      "openassembler/backend/sched.py": "bb8b7e7f48f86c1768874938d24cf1a6c3a11304bce33d8289ce1e06fbe05f73",
+      "openassembler/backend/contracts.py": "cd984f0b99d6db3f0b34ffc6ffdb4843fbdc337de951b545759cec1a58cf196f",
+      "openassembler/backend/fragments.py": "0ed402508df118a74a7134c4c82add23fed615975073c171898e006e6819e176",
+      "openassembler/backend/ra.py": "17ba70d1ba40e76851083dc81d1e1aa240c35aaa3f9dc4f7f11d0141fe916c17",
+      "openassembler/container/__init__.py": "0593c682966fdca026aad58b2c613bc72130d2f991e77f2968ae40a2f9235bc1",
+      "openassembler/container/cubin.py": "4118f7124090e942a535ab7e0cae71cc12bb21deef8e9d83c16e4932be93bfdb",
+      "openassembler/container/elf.py": "d996eca5fab4efcc9034c8a44bd8554e4bb07a0aeb225839a30e98e7c0cc129d",
+      "openassembler/container/nvinfo.py": "0e0e4e4a419f095ef96aeea165330809adb9957d0e82e471fced15c171c10210",
+      "openassembler/fastmm/plan.py": "97ac7d9cb0fef28c73880ee2f7918f8398b57ff75d7a68e90eeef7fbddd501ce",
+      "openassembler/fastmm/factors.py": "7411135cba31863206b265126059963611c16bdc82aa842aa86b86ea09d45861",
+      "openassembler/fastmm/__init__.py": "9213bac95b7f440450be0e0e8a24a20f163f5e52ad2d74b3c77f7a1254d4a408",
+      "openassembler/fastmm/kernels.py": "d93435508bda92ba55bcd4af7b92a9c7e93419a937844e202de73f357135db8a",
+      "openassembler/opt/divconst.py": "fa29f618e10e06a98d6792a1e752e98a2c07f472884fd63ce9ef3d5f9f18773e",
+      "openassembler/opt/__init__.py": "8ca712dcb26058a07e5ad303f5b3e810cdc853711050b1cc3291b4e9679214b0",
+      "openassembler/torchfront/worker.py": "2c0867a4a14697c6e327a8b7a13838e440694274905a82ce086e087f7b5260dd",
+      "openassembler/torchfront/frontend.py": "68ee59e30c5c5060cb0e72cbfc931d07c435834ad071e37e14868b61a6e05ac4",
+      "openassembler/torchfront/__init__.py": "d20ac464d16215e07836d0d449864bc85a947bafa36338cce371646624d12562",
+      "openassembler/torchfront/archive.py": "186bfa4ebdddb51fa475c43f488e5f2a4ee0d1b1ece9a9a67631bb1fa392b5ee"
+    },
+    "models": [
+      {
+        "config": {
+          "batch": 37,
+          "width": 96,
+          "hidden": 192,
+          "repo": "residual_regression",
+          "scale": "small",
+          "loss": "mse",
+          "optimizer": "sgd",
+          "lr": 0.001
+        },
+        "environment": {
+          "gpu": "NVIDIA A100-SXM4-80GB, GPU-109c0fa8-d1d2-0144-5121-0210c30bb01d, 620.70.06\n",
+          "cuda": "12.8",
+          "tools": {
+            "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Fri_Feb_21_20:21:21_PST_2025\nCuda compilation tools, release 12.8, V12.8.93\nBuild cuda_12.8.r12.8/compiler.35583870_0\n",
+            "nvdisasm": "nvdisasm: NVIDIA (R) CUDA disassembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Thu_Feb_13_02:14:45_PST_2025\nCuda compilation tools, release 12.8, V12.8.90\nBuild cuda_12.8.r12.8/compiler.35538042_0\n"
+          }
+        },
+        "complete_field_checks": 480,
+        "snapshot_fields": 120,
+        "snapshot_elements": 635792,
+        "direct_median_ms": {
+          "incumbent": 1.7529749999987132,
+          "incumbent_ptxas": 1.7735610000002566,
+          "candidate": 1.7064489999967236,
+          "candidate_ptxas": 1.7578450000002022,
+          "eager": 1.152103999999099,
+          "inductor": 1.3628919999995048
+        },
+        "graph_median_ms": {
+          "candidate": 0.2477333347002665,
+          "candidate_ptxas": 0.09382399916648865,
+          "eager": 0.10136533776919048,
+          "incumbent": 0.24716800451278687,
+          "incumbent_ptxas": 0.0942186713218689,
+          "inductor": 0.09411199887593587
+        }
+      },
+      {
+        "config": {
+          "batch": 256,
+          "width": 256,
+          "hidden": 768,
+          "repo": "residual_regression",
+          "scale": "standard",
+          "loss": "mse",
+          "optimizer": "sgd",
+          "lr": 0.001
+        },
+        "environment": {
+          "gpu": "NVIDIA A100-SXM4-80GB, GPU-109c0fa8-d1d2-0144-5121-0210c30bb01d, 620.70.06\n",
+          "cuda": "12.8",
+          "tools": {
+            "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Fri_Feb_21_20:21:21_PST_2025\nCuda compilation tools, release 12.8, V12.8.93\nBuild cuda_12.8.r12.8/compiler.35583870_0\n",
+            "nvdisasm": "nvdisasm: NVIDIA (R) CUDA disassembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Thu_Feb_13_02:14:45_PST_2025\nCuda compilation tools, release 12.8, V12.8.90\nBuild cuda_12.8.r12.8/compiler.35538042_0\n"
+          }
+        },
+        "complete_field_checks": 480,
+        "snapshot_fields": 120,
+        "snapshot_elements": 6875256,
+        "direct_median_ms": {
+          "incumbent": 2.5272609999973383,
+          "incumbent_ptxas": 2.0313200000003917,
+          "candidate": 1.915894999996226,
+          "candidate_ptxas": 1.9447869999993372,
+          "eager": 1.2931340000008618,
+          "inductor": 1.581149999999809
+        },
+        "graph_median_ms": {
+          "candidate": 1.3561174074808757,
+          "candidate_ptxas": 0.4051946798960368,
+          "eager": 0.1850773294766744,
+          "incumbent": 1.9074773788452148,
+          "incumbent_ptxas": 1.0569600264231365,
+          "inductor": 0.1607253352801005
+        }
+      }
+    ],
+    "passed": true
+  },
+  "matrix": {
+    "run": "matrix-integrated-20261128T151735Z",
+    "result_sha256": "16ce31f2f6372e11ff27d3cc0bfe2aedd81ffda0f04812ad4182c5d06b5e5e56",
+    "archive_sha256": "3b7c7b8cbf3ace286ba029f9bc220c08a3a8d6ead765df9d75d5216b931b7b12",
+    "production_sources": {
+      "openassembler/build.py": "a14b0a58e20215946e12a70ec4e5d60765ee15404c84250e22a34e875c1d3ae3",
+      "openassembler/runner.py": "d904b870ceb556ebdf04c47d7c85f92fb69ff4089fe567597582be15e7f19e54",
+      "openassembler/transport.py": "547b63cb68f492dc95cad1962eaf4940a0909461bd2b48ecdf89dc7d58ee488e",
+      "openassembler/diagnostics.py": "51b24290963e88ad8904fca21e90f04e065f9a0066ccfae896578f9f09c92aaf",
+      "openassembler/rowwise_dispatch.py": "f54d2e5068de37e61b7e3fac2f7439a09dc06a2828345497dc15426c51a1bd74",
+      "openassembler/gemm.py": "18df53657e291ac839b482ac7ec3e6c8d7334d93f8b2c8c8beb49c68c9b927bb",
+      "openassembler/gemm_tune.py": "fbb5b9c047990e09d8808dadad885c6c219383e6ad0512f35a95222367150f08",
+      "openassembler/native_ownership.py": "1e58196bd4f9586bfc0234e07f3c220fa3ba46a533fa9edbc225f3c36c8b5848",
+      "openassembler/frontend.py": "2a79dc3f270ebb8583d53035ab2fd5b516487745dd337b310da1aabeb3369fb1",
+      "openassembler/__init__.py": "5b396cc3bd1a2b8cf69bdc5b4d1c164b1f95a6c9000034e57314a16227677214",
+      "openassembler/gemm_promotion.py": "c3253baf912f33c59f02949d6b4be4db8e99ea74f2e4a93cf666447058241da7",
+      "openassembler/compilation_database.py": "9903a23a0f2e3a9edfb3d828341032a8f32e8c73795c87cbf450fbc44c60937f",
+      "openassembler/build_modal.py": "0b2ac5914af577a64872b75e4b1d9264eb15b44a2aaeee0539e35fbebe33f900",
+      "openassembler/gemm_dispatch.py": "aca37670abeb40f80af8ec45d8a6ae7579ad08a2edcddff4f95c2a6996a37ae0",
+      "openassembler/cli.py": "2214f63faaeef7f1cc31a5a0675d8afa285175083ad78a6da2e0eda0af7e2f2e",
+      "openassembler/remote_build.py": "e3529b21e334a99af14375db0ad589f9602572a03d535d9814b1f52619d9c47d",
+      "openassembler/workflow.py": "7aa877f5df658fd1585d937ca12cf3ca1dd328cdc4622a615523bf7782cfafdb",
+      "openassembler/oracle.py": "0fe750850feb93692d2a49a1f634f042f8abb226e362bc60cad3ad6e67130626",
+      "openassembler/gemm_tune_modal.py": "f5ae5826ef2f0bceccd997a73b75fb9a31cb24cf7252c8fb27e0d0b2ba761f7a",
+      "openassembler/verify.py": "62c5db20281ade0a4bbcc2f64c47779427e4c029d482d5197381e1429a32d01c",
+      "openassembler/repository.py": "f4e1db8635212a6eb052ba2344c5e6787ce9205253074ebe86ffc1125b948686",
+      "openassembler/rowwise.py": "475b61a9f59e4629586e95ca305ee5798dbbf358f65e8260e31894487c0d2314",
+      "openassembler/cppfront.py": "f81b4bf02cc4f708466dedbc6753803866160e8d1018661d55ea724540b92ba3",
+      "openassembler/__main__.py": "1c8cc0014757550f4b2e1f1d35af3d12ce8eaf6636d3ac162b001ba218bf2f6d",
+      "openassembler/project.py": "1cf2f286bf73f11cea9ecfa5a675303309d4e526019d29855457c5482e7ab87b",
+      "openassembler/ui/repl.py": "11e8611ee68dd9ec89f788fc0372a300e7f90246c8414542563130dd64952a18",
+      "openassembler/ui/__init__.py": "5f4c1b4f2079591935cd23e152f9d7bef5be8183010d91c77d789fe637ced8ea",
+      "openassembler/ui/logo.py": "78f73b632eb97706477de464213803c118829de2759c414e1006e9d99e31e1be",
+      "openassembler/ui/banner.py": "7bed6cf112364d40421e35bc645218744d708e4a8236823af70e744a83872596",
+      "openassembler/ui/colors.py": "d7e6ec97c52fc6ffad6ce969e5eef8207ada5057d5bceac72466c80a56d0347e",
+      "openassembler/kernels/gemm.py": "e779ef9e6e09a62f3822d96b657386ccc9bacd95f6deca36b6d3d9dc49feb036",
+      "openassembler/kernels/__init__.py": "0b7694564460b96acabaeb138d3856e08fcfc91d0a08764e4124b75231e304f7",
+      "openassembler/kernels/_gemm64.py": "883f1e51eaaf65e3729dbbf256f7901d118e10dce66d8595b8cab1e09c55e81d",
+      "openassembler/kernels/reductions.py": "acef807ca573a2805acba477926b6fca5608682a54d40f650666767c28f95852",
+      "openassembler/emu/fp.py": "650b040866848d3ec4c520a351caa4a834617c4ba515ca451db06fad58688e8e",
+      "openassembler/emu/operands.py": "800507473fa3619dd3105570f8bb911b9f9ca96563ed0081b8a34eb4c17cb64c",
+      "openassembler/emu/__init__.py": "22794895d04b8cad24c79902987a9238da727fcaf2060eb763fa8459d98b1677",
+      "openassembler/emu/tensor.py": "2000285e5ede67cea8dd2ba5215391b5b8afa4cbf4cd630e30fbf1ee1d877bcb",
+      "openassembler/emu/ops.py": "a09ea6ce364685303686c868993b05e515401c67a0436a6529f01f2815fa8887",
+      "openassembler/emu/machine.py": "d27253ba85d82241af0ba7647ae8cd7a0b7878f65b51c6634778ee81eb5da108",
+      "openassembler/emu/probe.py": "5cb86c75c70d49ccb8dda38d729311d38c6487f34b7425e759e6c99028495d83",
+      "openassembler/emu/program.py": "456029c96fed68bb71f6606aa00d94ba9dc5d571812cb62385c2340e9bd0a5d5",
+      "openassembler/modelfront/worker.py": "a1e1638384ea0f7a0ae867493b98096e08829d1c9fb4f495792a2e0e01a4e905",
+      "openassembler/modelfront/kernels_optimizer.py": "698f727f37fc8ca52a01869268b83ae7c1bf4fc06de713e03cf8cbecf330b1c6",
+      "openassembler/modelfront/kernels_training.py": "e8c3c04aa1d864d6a254456335b9d27e1c6736c27c6b19925306407b64ced711",
+      "openassembler/modelfront/checkpoint.py": "22bec0e7c2e12161d809757d929345a8fc814f9c0cc897bf668b90e4e942c536",
+      "openassembler/modelfront/kernels_nn.py": "f4e2964bee23520621cb3d379a8c093cf44ca01d0d858628eefae46c2aafb3eb",
+      "openassembler/modelfront/discovery.py": "93e34729cd45d8fd020bef38d44aaab37b68eed3f698877f970eac2df789ef9e",
+      "openassembler/modelfront/kernels_tensor.py": "cebe13f9691655b6e8b08f908444e4c06254c723c481eb14aeae137ed518655c",
+      "openassembler/modelfront/graph.py": "4173b183fbbbd605b55a5deb1a4b1b9e2fde9e8cb11ae749864dfd07cf5c84c4",
+      "openassembler/modelfront/kernels_tensor_batched.py": "1a459c3ee49543eef3d0ac1af29f073ec95af12e14120832bc79fa4c69aedf7a",
+      "openassembler/modelfront/optimization.py": "2d82fa8788c92470a96e6182a6621c7cf859e0d16f30024628cb7631088e9b8e",
+      "openassembler/modelfront/frontend.py": "fec5d3cddafd0b10de781a94ca7936c988e8f73c421cd7149d507e37539fb1fd",
+      "openassembler/modelfront/__init__.py": "d12413300234d26f9d87f8424946ee6f879b6a42fed9de3a536899596deb15d7",
+      "openassembler/modelfront/modal_app.py": "34242a078c8437ac9eb73e7522376f2e4c4bee4e2283c4d7217db451c23783ea",
+      "openassembler/modelfront/runtime.py": "aad96e5a33e02d0cf07e8330f76a35dc1003eedd63fc8ab21b9b57ce283e98a8",
+      "openassembler/modelfront/tensor_projection.py": "05f41e73b5ab1e58e111bb128abf46f5788fac6a0aba32252503a545aa534011",
+      "openassembler/modelfront/kernels_conv.py": "c466cf9eaa26c7e1f828fc535e5a033d52b1a0ee64b9a6f6021136c05070afed",
+      "openassembler/modelfront/kernels_register_matmul.py": "fb53f36cb58a83d4adcbc68f590abf45956589897d4cd994f2602de61ea7296b",
+      "openassembler/modelfront/kernels_batched.py": "b9b0700af60b7a6d4eebefaa15b13e8f37dc44fd45ca71cde7e9ea62e9bc9abc",
+      "openassembler/modelfront/replay.py": "c322a60712027e42c0e060ae5b262bff34e9bb440ad1f1449f9be22744db81de",
+      "openassembler/modelfront/tensor_schedule.py": "a064408ac4545038f37cf50a66ae62a3bed8e43fe5685b49e7bcebeb09f03976",
+      "openassembler/modelfront/autograd.py": "6a231d8a52d46e9dbbfb2c1f3b12d348a6857673af85a6ad479dd1e1f8fe914f",
+      "openassembler/modelfront/kernels_conv_reductions.py": "078bbc985db0bfe4d9753ea2178eb259f2d2bec10c004acd8a7ca5c7d874a337",
+      "openassembler/modelfront/kernels.py": "28f131851b80ab039647226598135038ab2336bfbe4b639ff67b26ab1a21e0ad",
+      "openassembler/modelfront/reference.py": "f544b0211957e0d4db7c79715b4fa9ffa8ae9213e4edf24c123deb240b6fab35",
+      "openassembler/modelfront/optimizer.py": "9f654e53db708201b1e09ad2d580338b4f4cba18d83ae144317caba406e81b11",
+      "openassembler/modelfront/kernels_loss.py": "25c24bcc0b8ed6b28b9e2651cc0a1bf2a751239db2aa94c05e64331dd8a3a1b3",
+      "openassembler/modelfront/kernels_tensor_dual.py": "262cdaabc188abf874ed40bc45f2cc567a567679fb9ec3e80fc687da5270c649",
+      "openassembler/modelfront/tensor_epilogue.py": "6f0406b9d4d9363a19bd01cb2ade4d12a45ff96b8b1bb992b74a9f26ed2d184b",
+      "openassembler/modelfront/kernels_matmul.py": "4854cecab8b42f254e90732c6034070982c1bf497959f6f7ce72d3e631744bd7",
+      "openassembler/modelfront/decode.py": "89622910462f65fcace6acff7f5f56cc0ccada2b15359adb4cfe771ef8af31f7",
+      "openassembler/modelfront/kernels_semantics.py": "64bd377c6d6be5206d4f74b95e748c4b3649b6a67079c5090e5563897334109f",
+      "openassembler/modelfront/profiling.py": "313db2a71d6f4b6044af3e25f915319c7c099d9313ccc71e4b321883a9353f06",
+      "openassembler/modelfront/kernels_concat.py": "644a09a57892682a6b97228062db6dfc34fb5db3c83acea781939adea456fedc",
+      "openassembler/modelfront/model_cache.py": "a608cc20cb16e8598ba40742b519dd792203cb4fe0f62807c961be05e31cc1b2",
+      "openassembler/gpu/cuda_driver.py": "a6dbd3bc6b0420ae43d6c26973bb468b5ddecdd9c03de61780346477815909c8",
+      "openassembler/gpu/batch.py": "a68f270e9ccbc6268438d7b156f27a7e486a7e191b353eedf14dc9998eac77a4",
+      "openassembler/gpu/__init__.py": "5c20d8549f39f88b5c8efec6f6c91dd9c9c4ed3cf6f8f2f7314b4cf7831110a1",
+      "openassembler/gpu/modal_app.py": "b38b55c7fae2f172a25ea59e741e0c25f5479f7d99488db93dd554b06b5bdb50",
+      "openassembler/ptx/link.py": "ae59d8efc26346321432aa6ba846562ab79686197bcacdefdbf6f2f4761f9a9e",
+      "openassembler/ptx/inlining.py": "f8248afa14788ec171f807fb69aad8c758bcf8ee3d76f2496a664e6ed659338b",
+      "openassembler/ptx/semantics.py": "cdb4eec804911a548c6bd36411023026b488c4b2210d2f8bcf38861b73d57369",
+      "openassembler/ptx/__init__.py": "795691db5fb416d0d1ac34094884c254cef88b465489ce758dbb74fb26997998",
+      "openassembler/ptx/semantics_fp.py": "dcd7d92edbd6985de2f47a00c86ff9dd0ed8687e8bcd38aa67749815f455a832",
+      "openassembler/ptx/interp.py": "1c229dbf583b829ee11130bb5276f006c236abbbfc89cc7dd08c20a214b840ab",
+      "openassembler/ptx/parse.py": "e49d36ca6a0940d9185f19673134cda9c1ae7b4d204afbba05b1a56dc92ce101",
+      "openassembler/isa/encode.py": "3007cc85cb393ba0af14161f9bbd486e874e18faaefe79fd6ab8badb0f780c84",
+      "openassembler/isa/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "openassembler/isa/word.py": "1e4bd5ae3c482c3296a58f938dea85339526476c5c2a0c5c088c6bc07a9131e8",
+      "openassembler/pyfront/primitives.py": "9ae7e9bf9449bdf6a3472daafd427703d150ee1b7e62dd4041172c206ebeb756",
+      "openassembler/pyfront/__init__.py": "7baab80ed697f0d9a375b651b07854e6d304ee4b1e192c14a1240d077531d3ee",
+      "openassembler/pyfront/types.py": "c9ad24416e0d79047705983600fdedbc8e9cbc2bc6137b191ebbb98fdf8279a6",
+      "openassembler/pyfront/return_flow.py": "a96532f392428a51a778ee88f7ae498f3fca44a076292eacdde6c2b613251a00",
+      "openassembler/pyfront/intrinsics.py": "0efe0cf0b91a4e57cce844bf550fca8b04dfe2811c6d3c287862fda2b888e31a",
+      "openassembler/pyfront/compile.py": "f2d6751c7478fb3418d3258d8b1e2e7c421a60b8c1d528cd12d9234b780c18a6",
+      "openassembler/pyfront/modules.py": "902cca5b0083fbe4ccfeb539f5da2055e9f9c3ad61f300cebb9a1b2be23dbe5f",
+      "openassembler/pyfront/helpers.py": "4be0fdab259c82ef2728b0295d2d0f31c219e01cdcd5a19723177df08a716f0d",
+      "openassembler/pyfront/buffers.py": "2bea9d6aed6c6708416ceaf6378d4e4c968b362e9eb8b8ac335e9031a4db9c30",
+      "openassembler/pyfront/static_values.py": "1fea97d108270aa50a52259aab1849c660303511883b051814be77ace9e52acd",
+      "openassembler/backend/spill.py": "1c7c66b544398638e110e9962d675cda8fbd73dfd6c955d06790f8a5801194f3",
+      "openassembler/backend/pressure.py": "a85915e81587f2c4dbc3db8d3c482b6e4c63e4fd56c8a244329e4ec447d4e1d5",
+      "openassembler/backend/unroll.py": "47bc6999b3b6ac41e2e8d0b2176bd33f1dfd5d010b8e4aafb713adcd3d17c453",
+      "openassembler/backend/__init__.py": "db0ce3f4987c6190f6c2e6013a400787ce7a16c1e62816c9adc537fd508aa495",
+      "openassembler/backend/tensor_encoding.py": "885730c203401d42bef163b93dc8df69db3e75feedf47fabafe9dced34c056eb",
+      "openassembler/backend/naive.py": "fc84e723a0536e58ebbf96c6314aca3713a2f3d1f946ec646ae68225a2d244a7",
+      "openassembler/backend/tensor.py": "ec407b272e2323267bf30396b970bddd2e2571bdb132cf44a4ee8aa72d8decb7",
+      "openassembler/backend/compile.py": "30810920b1d563e81bd647f27011e737af1326c26b95664d67908a4332d39698",
+      "openassembler/backend/storage.py": "d9c1e070f075a062352c311c9ac9caee25fa03c07518778aea44735df8a4a957",
+      "openassembler/backend/sched.py": "bb8b7e7f48f86c1768874938d24cf1a6c3a11304bce33d8289ce1e06fbe05f73",
+      "openassembler/backend/contracts.py": "cd984f0b99d6db3f0b34ffc6ffdb4843fbdc337de951b545759cec1a58cf196f",
+      "openassembler/backend/fragments.py": "0ed402508df118a74a7134c4c82add23fed615975073c171898e006e6819e176",
+      "openassembler/backend/ra.py": "17ba70d1ba40e76851083dc81d1e1aa240c35aaa3f9dc4f7f11d0141fe916c17",
+      "openassembler/container/__init__.py": "0593c682966fdca026aad58b2c613bc72130d2f991e77f2968ae40a2f9235bc1",
+      "openassembler/container/cubin.py": "4118f7124090e942a535ab7e0cae71cc12bb21deef8e9d83c16e4932be93bfdb",
+      "openassembler/container/elf.py": "d996eca5fab4efcc9034c8a44bd8554e4bb07a0aeb225839a30e98e7c0cc129d",
+      "openassembler/container/nvinfo.py": "0e0e4e4a419f095ef96aeea165330809adb9957d0e82e471fced15c171c10210",
+      "openassembler/fastmm/plan.py": "97ac7d9cb0fef28c73880ee2f7918f8398b57ff75d7a68e90eeef7fbddd501ce",
+      "openassembler/fastmm/factors.py": "7411135cba31863206b265126059963611c16bdc82aa842aa86b86ea09d45861",
+      "openassembler/fastmm/__init__.py": "9213bac95b7f440450be0e0e8a24a20f163f5e52ad2d74b3c77f7a1254d4a408",
+      "openassembler/fastmm/kernels.py": "d93435508bda92ba55bcd4af7b92a9c7e93419a937844e202de73f357135db8a",
+      "openassembler/opt/divconst.py": "fa29f618e10e06a98d6792a1e752e98a2c07f472884fd63ce9ef3d5f9f18773e",
+      "openassembler/opt/__init__.py": "8ca712dcb26058a07e5ad303f5b3e810cdc853711050b1cc3291b4e9679214b0",
+      "openassembler/torchfront/worker.py": "2c0867a4a14697c6e327a8b7a13838e440694274905a82ce086e087f7b5260dd",
+      "openassembler/torchfront/frontend.py": "68ee59e30c5c5060cb0e72cbfc931d07c435834ad071e37e14868b61a6e05ac4",
+      "openassembler/torchfront/__init__.py": "d20ac464d16215e07836d0d449864bc85a947bafa36338cce371646624d12562",
+      "openassembler/torchfront/archive.py": "186bfa4ebdddb51fa475c43f488e5f2a4ee0d1b1ece9a9a67631bb1fa392b5ee"
+    },
+    "environment": {
+      "gpu": "NVIDIA A100-SXM4-40GB, GPU-bcd21603-0721-c996-2fcd-cddebd203018, 620.70.06\n",
+      "cuda": "12.8",
+      "tools": {
+        "ptxas": "ptxas: NVIDIA (R) Ptx optimizing assembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Fri_Feb_21_20:21:21_PST_2025\nCuda compilation tools, release 12.8, V12.8.93\nBuild cuda_12.8.r12.8/compiler.35583870_0\n",
+        "nvdisasm": "nvdisasm: NVIDIA (R) CUDA disassembler\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Thu_Feb_13_02:14:45_PST_2025\nCuda compilation tools, release 12.8, V12.8.90\nBuild cuda_12.8.r12.8/compiler.35538042_0\n"
+      }
+    },
+    "cases": [
+      {
+        "shape": [
+          37,
+          192,
+          96
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_72d780a0714757582c1b": {
+            "native_registers": 16,
+            "native_cubin_sha256": "8a434c071f3c6ac49c2d9f74c89e25f475442946b9265dc506ebdd95cd1dd97a",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "e58a63016b4a02f52b02c3ee7f8a628d83ac0d5d3df9b016ca8404225cea0216",
+            "ptxas_text_sha256": "c1351a1466053be5b661b8346259374413c73436df8ac447ff51ba2b49c88c70",
+            "source_sha256": "cdf3cb4ff3e721e1b9cea8057a61def14d1a08d448587f5560b139e009a02650"
+          }
+        },
+        "median_us": {
+          "candidate": 21.568000316619873,
+          "candidate_ptxas": 15.424000099301338,
+          "cublas": 7.807999849319458,
+          "incumbent": 21.568000316619873,
+          "incumbent_ptxas": 15.359999611973763,
+          "triton": 16.00000075995922
+        }
+      },
+      {
+        "shape": [
+          256,
+          768,
+          256
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_cfa829d814d06fcca3ce": {
+            "native_registers": 16,
+            "native_cubin_sha256": "6be094ce26d1560ec44207a0a9ace64b305927d054e1ea32ba147a35a1710f31",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "0b5ae889fa755a7e213b8a5741bf3d48f02c1df72b41da55374a8237eaf5f0de",
+            "ptxas_text_sha256": "de2ada944ce72240fc35c33849bdb5697c1d1e8096bc99b1d7a7c2a7ca175a66",
+            "source_sha256": "92515111d2868d9683b6f41cfe396c144396fae091b47b3d522a2601c83a37e3"
+          },
+          "oa_register_mm_acbd22bdca429a87e136": {
+            "native_registers": 58,
+            "native_cubin_sha256": "29a235f2d8b36ffb976156439cd65fe34c38f6fa5638ed94d6a3d70aae6b9f8b",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "c6b26f5ce572caf51c4dbd88cb48ec69b2449bf62a3b55fb0f5d7d96fc9dfb2d",
+            "ptxas_text_sha256": "dc270e04c0cfd48abe6a0144801b51af840276f2bbae6ee57bbb3c9d835b237e",
+            "source_sha256": "4ee0b8965d5703d7bc1ea88d72cb10b17d4d348fb220df20afa2ed4b53ce7037"
+          }
+        },
+        "median_us": {
+          "candidate": 45.184001326560974,
+          "candidate_ptxas": 23.360000923275948,
+          "cublas": 12.28800043463707,
+          "incumbent": 372.48000502586365,
+          "incumbent_ptxas": 372.6080060005188,
+          "triton": 29.632000252604485
+        }
+      },
+      {
+        "shape": [
+          37,
+          320,
+          64
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_ff4cf3302536b47cf32b": {
+            "native_registers": 16,
+            "native_cubin_sha256": "04577290db18fd9f9834b2f2077d10ac0fbf660e99bd02e5df13c6d4a82fb68a",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "36babd8817282b78c2b30eab64e75c60b9f02926bdb099ade5053995bf45252b",
+            "ptxas_text_sha256": "c2f8cb320dc8709474e119fd748103608a9e0aca94bbb5b5ee8eeadd28b180d5",
+            "source_sha256": "c25328997b68e38074af8385a7f4ab8dbed15b6f24d9bb7e3eca0f9b8acb8869"
+          }
+        },
+        "median_us": {
+          "candidate": 14.4640002399683,
+          "candidate_ptxas": 14.14399966597557,
+          "cublas": 5.439999978989363,
+          "incumbent": 14.527999795973301,
+          "incumbent_ptxas": 14.14399966597557,
+          "triton": 8.960000239312649
+        }
+      },
+      {
+        "shape": [
+          128,
+          768,
+          128
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_817110b5157055de9588": {
+            "native_registers": 16,
+            "native_cubin_sha256": "3f4668993e2843d20a8346a497c81777c3994880c54bcb929d62c04ac3bed18e",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "b989e45ad9a8ba4e01b242c66895ceee6159d534736b9859753383f359777f16",
+            "ptxas_text_sha256": "b4583e114650fe1199a47af93a51a67a460b11758ae096ef03ed65a45fca4fa7",
+            "source_sha256": "2eeee501bfb2d1e9725f79b20e69fdab453b55154075f08bb303d944fa5d10c7"
+          },
+          "oa_register_mm_eb65748455f92d2ff493": {
+            "native_registers": 58,
+            "native_cubin_sha256": "7801a7abe7d386cef2e07ad8d6966b9b072c787cf52482675806abb02b5b3ed1",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "68cef1801c8c80d02a09cfe78525fcb9a0966491d81e83001adbe24a48456e19",
+            "ptxas_text_sha256": "b8e5cd768aa239d9541db2518530aa93210b9a2718ec26c70aaea7a1774a4679",
+            "source_sha256": "ac4c30fa7e9a83345f94b6bdbcfeb4c06b1b8acb97ec2960c327989fd587a84e"
+          }
+        },
+        "median_us": {
+          "candidate": 28.095999732613564,
+          "candidate_ptxas": 14.655999839305878,
+          "cublas": 9.151999838650227,
+          "incumbent": 126.20800733566284,
+          "incumbent_ptxas": 100.80000013113022,
+          "triton": 16.127999871969223
+        }
+      },
+      {
+        "shape": [
+          37,
+          96,
+          192
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_3193b9ebf1cd260927ff": {
+            "native_registers": 16,
+            "native_cubin_sha256": "c9bb824f6811097f93bbc62387060afcad783037995a962f8089fb803ae10314",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "ef93427d1142e264cf74cd1b4d003545bc40bb9c74b56f3bfa7b584835e25656",
+            "ptxas_text_sha256": "ff9b43c2c599c28c12d08ad1f557919e040b909acc430d0645dd8fe750eb15aa",
+            "source_sha256": "5036ffd6feeda132b549ff6e16065933a206b57e96f3f2254f9276a93fff3e0f"
+          }
+        },
+        "median_us": {
+          "candidate": 31.10400028526783,
+          "candidate_ptxas": 18.751999363303185,
+          "cublas": 8.25599953532219,
+          "incumbent": 31.10400028526783,
+          "incumbent_ptxas": 18.751999363303185,
+          "triton": 22.207999601960182
+        }
+      },
+      {
+        "shape": [
+          256,
+          256,
+          768
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_2cfd7ab1eab1e973b5e7": {
+            "native_registers": 16,
+            "native_cubin_sha256": "e4323a6834e6e047873686008f3e92a870c6dcbab482fb0fe652d0f958876bba",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "9e747bb99689c4719100ddf3717ddef8c60ce8a866cb4eb8437f89c1d4c60075",
+            "ptxas_text_sha256": "422d193791948027ab67e24cf1905e04c095a837f8c5636108144c5d97040626",
+            "source_sha256": "48148ecf433529427a57348bbe6cccce2d038ea951ab965a9b70be5096a01d56"
+          },
+          "oa_register_mm_5b8fb250184d3f92c0ea": {
+            "native_registers": 58,
+            "native_cubin_sha256": "9116d0a86ba66f770232ed131aa6c44b5c8931efeb160684c26b21a54a334320",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "1989194346506c8c51d84b170d044276fe99b2711f05127ad46c3c70339bb0a6",
+            "ptxas_text_sha256": "0470b54b0e30b502334d49aa5eebde3d50eb56bf9c4c57a266c428ba782da2c6",
+            "source_sha256": "985ccf7bff1734d5f2f59af7b342da847cf7d206252f46f16b719d7d4f12c94b"
+          }
+        },
+        "median_us": {
+          "candidate": 121.98399752378464,
+          "candidate_ptxas": 60.095999389886856,
+          "cublas": 17.472000792622566,
+          "incumbent": 374.7200071811676,
+          "incumbent_ptxas": 382.9759955406189,
+          "triton": 81.91999793052673
+        }
+      },
+      {
+        "shape": [
+          33,
+          65,
+          31
+        ],
+        "bias": false,
+        "checks": 60,
+        "resources": {
+          "oa_model_e8fad0eb995ba48fbef5": {
+            "native_registers": 16,
+            "native_cubin_sha256": "f06f9eb1f80f8d47d35500f51e7d8018a8fa526117517778d4edd93c42e5188a",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "392e6381d9051bfa1b909690084c9a7e4eca8370f9db5317725d9c9478372931",
+            "ptxas_text_sha256": "5d82f6d50cb28a15ce7f3f018216ba1817ea734d50b67dcf08112b96f2acf1bc",
+            "source_sha256": "543d8f0d261861afd6eead4f0fe8bf3d6542e8676eabd7c08dbca2bcfde9b0ce"
+          }
+        },
+        "median_us": {
+          "candidate": 7.935999892652035,
+          "candidate_ptxas": 2.7520000003278255,
+          "cublas": 4.6720001846551895,
+          "incumbent": 7.935999892652035,
+          "incumbent_ptxas": 2.7520000003278255,
+          "triton": 5.504000000655651
+        }
+      },
+      {
+        "shape": [
+          256,
+          768,
+          256
+        ],
+        "bias": true,
+        "checks": 60,
+        "resources": {
+          "oa_model_2ec9449dea9c13b5d8df": {
+            "native_registers": 16,
+            "native_cubin_sha256": "2f799d16591e677831e8a272ec862996b460e6fe849f2f511cad903a089f2eea",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "bbae70fe466e9c8f1612a7b7d2cdc6140d9284eaebdb810ec0352acce778468b",
+            "ptxas_text_sha256": "faf17ed3a9257cf2d403d2a16c873df8e046c6b7227ee39521d85a961bbc395a",
+            "source_sha256": "8a08065d7bdb5850ce9efe7a1faacaae38122f9944df43a720dce35aff05b6ec"
+          },
+          "oa_register_mm_897484b6bc1ffd2a0ebf": {
+            "native_registers": 74,
+            "native_cubin_sha256": "34fbc71a4f52f5e6c8fe4e98e358dde1c67e1f618c1db6e39992d1f977d4e1f9",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "f56a9d2445232556e69195d2937724ff76599594478b4c5fd7e84fe1aaf31dcf",
+            "ptxas_text_sha256": "f6fa283de36c669dba46b0c913c385989faa873b687568329b0079f45f0abeaa",
+            "source_sha256": "513117b4f58e156ee138d17c2ee1b90736ef6bb6475c3e8516a68a59b105f6db"
+          }
+        },
+        "median_us": {
+          "candidate": 45.823998749256134,
+          "candidate_ptxas": 23.93599972128868,
+          "cublas": 15.231999568641186,
+          "incumbent": 372.4159896373749,
+          "incumbent_ptxas": 372.3520040512085,
+          "triton": 32.575998455286026
+        }
+      },
+      {
+        "shape": [
+          128,
+          768,
+          128
+        ],
+        "bias": true,
+        "checks": 60,
+        "resources": {
+          "oa_model_441602470d7632f6a0d7": {
+            "native_registers": 16,
+            "native_cubin_sha256": "ae37549cad287b649fed8f6f9996be153acfc7c9505badc2e6cf8ee725ffbf54",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "ed0e9b8fd7cc78bee715e7980dd5aa81c55176ea14eb08fc8156ee6a21a5af5d",
+            "ptxas_text_sha256": "2c54ef491905370b6c95e4855d727c056562d11294c6bc8cf012561d9285800a",
+            "source_sha256": "700d7e063301184389c3732e318e00ea031ce6234f8b3c1edaecaa8c377037e6"
+          },
+          "oa_register_mm_a19c0690b84216e34a17": {
+            "native_registers": 74,
+            "native_cubin_sha256": "0817f7bbb220109c1b43dad34878a5b6b70bd6e8fc43cce75c760821efb71a04",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "cb084b27cf6b89490c98ca824473348f16bd5c4b064350e205265bc368dca5c7",
+            "ptxas_text_sha256": "d9b504a5567cfa5a3f47ea177e51a199038843b631778c0c83538ab700130bbd",
+            "source_sha256": "7dcc22dd1d7ab58ccdbd9de7e0946a3ce810e994b86fc81a54841fcf399ac1d1"
+          }
+        },
+        "median_us": {
+          "candidate": 28.351999819278717,
+          "candidate_ptxas": 15.104000456631184,
+          "cublas": 12.35199999064207,
+          "incumbent": 128.83199751377106,
+          "incumbent_ptxas": 129.02399897575378,
+          "triton": 23.615999147295952
+        }
+      },
+      {
+        "shape": [
+          256,
+          256,
+          768
+        ],
+        "bias": true,
+        "checks": 60,
+        "resources": {
+          "oa_model_52d48736a671d097467b": {
+            "native_registers": 16,
+            "native_cubin_sha256": "ad991c7dfbc5cbed063a483566c51e6986e0d1fcdd92a3e1d7589a8a8bd314a9",
+            "ptxas_registers": 32,
+            "ptxas_cubin_sha256": "8d1e949bda2ba0843f8d94b45b1dc6a656dd42002d6e564e590286c6584287df",
+            "ptxas_text_sha256": "7239a0dccbdd15e8a034de671f90e274687ed105dab54ebdccd887d429e59b64",
+            "source_sha256": "2059085972efb5828f32358307c7fc851773d7f0fbad37ee90585318fae790c6"
+          },
+          "oa_register_mm_396f5a721d2ff3967f30": {
+            "native_registers": 74,
+            "native_cubin_sha256": "61757263a4732827ff50ad7e7e5572c3010dc694a21b9afda398f742acff8643",
+            "ptxas_registers": 40,
+            "ptxas_cubin_sha256": "a0b3c8a1638b88e826c45ea68611b196e28ad9afc34bbdbb0774ee743fdd4a68",
+            "ptxas_text_sha256": "84cba4633ed607fff6afc72fc1d4e7ea728f989be28406f89cc3e9038f6a97e4",
+            "source_sha256": "5fcc0087194fbd3db202f93762a10cfb22960afbfab3f001898544bc689ad57f"
+          }
+        },
+        "median_us": {
+          "candidate": 122.30399996042252,
+          "candidate_ptxas": 60.80000102519989,
+          "cublas": 19.90400068461895,
+          "incumbent": 374.08000230789185,
+          "incumbent_ptxas": 381.76000118255615,
+          "triton": 84.35200154781342
+        }
+      }
+    ],
+    "passed": true
+  }
+}

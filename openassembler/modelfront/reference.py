@@ -97,6 +97,18 @@ class CPUReference:
                 result = xs[0] + (xs[1] if len(xs) == 2 else attrs["scalar"])
             elif op == "mul":
                 result = xs[0] * (xs[1] if len(xs) == 2 else attrs["scalar"])
+            elif op in ("sqrt", "rsqrt"):
+                result = getattr(torch, op)(xs[0])
+            elif op == "divide":
+                result = xs[0] / xs[1]
+            elif op in ("basic_slice", "basic_slice_backward"):
+                index = tuple(None if item is None else item if type(item) is int else
+                              slice(item[0], item[0]+item[1]*item[2], item[1]) for item in attrs["index"])
+                if op == "basic_slice":
+                    result = xs[0][index].contiguous().clone()
+                else:
+                    result = torch.zeros(dims, dtype=torch.float32)
+                    result[index] = xs[0]
             elif op == "copy":
                 result = xs[0].reshape(dims).contiguous().clone()
             elif op == "transpose2d":

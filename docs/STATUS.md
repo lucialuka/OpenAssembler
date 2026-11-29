@@ -1,5 +1,22 @@
 # OpenAssembler architecture and status
 
+## November 28 coverage from whole-stack diagnosis
+
+[Graph algebra and indexing](compiler/gaps-whole-stack-coverage.md) now admit
+subtraction/division, negation, square, positive-domain roots, SiLU, chunk/split
+and basic tensor indexing with first-order gradients. Large-vocabulary CE uses
+streaming stable reductions above 1,024 classes.
+
+Six original forecasting, geometric-attention and token-decoder cases pass three
+A100 training updates each with 318 full state checks and six profiler audits.
+Additional primitive checks pass 30 comparisons, including 1,025/8,193 classes.
+The standard forecasting case has a fresh 57-check rerun for its current matrix
+kernel. Both original decoder vocabularies remain 2,048/4,096. Audits reproduce
+415 native outputs. Production model tests pass 748 cases, including 65 new tests.
+[Experiments](../compiler_exp/whole_stack_coverage/README.md) retain the original
+rejections and failed observer attempts. Ragged EmbeddingBag, its CUDA atomic
+backward, dynamic/dtype/RNG coverage and performance remain independent work.
+
 ## November 26 practical CNN compilation
 
 [FP32 Conv2d](compiler/gaps-convolution.md) now supports NCHW/OIHW tensors,

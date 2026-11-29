@@ -63,7 +63,7 @@ def test_embedding_transformer(views,reuse):
  ('sum_to',[{'shape':[2,3]}],{'shape':[3,2]},{}),
  ('masked_softmax',[{'shape':[2,3]},{'shape':[2,3]}],{'shape':[2,3]},{'causal':False}),
  ('ce_rows',[{'shape':[2,3]},{'shape':[2],'dtype':'f32'}],{'shape':[2]},{}),
- ('ce_grad',[{'shape':[2,1025]},{'shape':[2],'dtype':'i64'}],{'shape':[2,1025]},{}),
+ ('ce_grad',[{'shape':[2,1025]},{'shape':[3],'dtype':'i64'}],{'shape':[2,1025]},{}),
  ('adam_fused',[{'shape':[2]}]*4,{'shape':[2]},{'name':'adamw','amsgrad':True}),
 ])
 def test_rejections(op,inputs,out,attrs):

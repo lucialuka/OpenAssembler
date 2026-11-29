@@ -70,6 +70,11 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
+    if op in ("ce_rows", "ce_grad") and inputs and len(inputs[0].get("shape",[]))==2 and inputs[0]["shape"][1]>1024:
+        return emit_wide_cross_entropy(op,inputs,output,attrs)
+    if op in COVERAGE_OPS:
+        return emit_coverage_kernel(op, inputs, output, attrs)
     from .kernels_semantics import SEMANTIC_OPS, emit_semantic_kernel
     if op in SEMANTIC_OPS:
         return emit_semantic_kernel(op, inputs, output, attrs)

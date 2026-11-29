@@ -156,4 +156,6 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
                   f"mul.wide.u32 %d6,%r2,4; add.u64 %d7,%d{output_pointer},%d6; st.global.f32 [%d7],%f0;", "bra done;"]
     lines += ["done:", "ret;", "}", ""]
     count = math.prod(out)
-    return KernelSpec(name, op, shapes, out, attrs, ((count + 127) // 128, 1, 1), 128, "\n".join(lines))
+    kernel = KernelSpec(name, op, shapes, out, attrs, ((count + 127) // 128, 1, 1), 128, "\n".join(lines))
+    from .kernels_conv_reductions import select
+    return select(kernel)

@@ -179,4 +179,6 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
             lines += ['sub.rn.f32 %f0,%f0,%f1;']
         store('%r2')
     lines += ['done:','ret;','}']
-    return KernelSpec(name,op,shapes,out,attrs,grid,threads,'\n'.join(lines)+'\n')
+    kernel = KernelSpec(name,op,shapes,out,attrs,grid,threads,'\n'.join(lines)+'\n')
+    from .kernels_conv_reductions import select
+    return select(kernel)

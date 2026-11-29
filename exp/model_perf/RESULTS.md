@@ -1,5 +1,149 @@
 # Exact model kernel performance improvements
 
+## November 28 whole-stack FP32 performance repair
+
+The independent diagnostic run `full-20261128T143746Z`, revision `b156c10`,
+identified serial convolution weight gradients/reductions and poor GEMM reuse.
+This continuation first tested replacements in `exp/model_perf`, then selected
+the validated implementations in the ordinary model compiler. It preserves
+the original CNN and residual-regression model sources, shapes, MSE, plain SGD
+at 0.001, FP32 storage/compute and disabled TF32. The
+[frozen source manifest](whole_stack_source/manifest.json) binds byte-identical
+workloads and controls to that diagnostic; its [protocol](whole_stack_source/PROTOCOL.md)
+retains the original numerical and measurement contracts.
+
+### Implemented selection
+
+The [CNN experiment](cnn_reductions.py) maps four independent output reductions
+to four warps per CTA. Each lane accumulates every 32nd term, followed by five
+fixed butterfly shuffles. The [production implementation](../../openassembler/modelfront/kernels_conv_reductions.py)
+selects only the four measured 3×3 convolution-weight-gradient geometries and
+spatial/batch-spatial sums for NCHW `(2,12,23,29)` and `(8,32,32,32)`.
+Stride/padding/dilation must be `(1,1)/(1,1)/(1,1)` for the convolution path.
+Other geometries keep the preceding route. There are no atomics or extra
+launches. Reduction association changes; the existing tolerances remain fixed.
+
+The [matrix experiment](register_matmul.py) gives each thread eight ordered
+FP32 accumulators, with a 32×32×8 CTA tile and 2,176 bytes of static shared
+storage. The [production implementation](../../openassembler/modelfront/kernels_register_matmul.py)
+selects effective linear `(M,N,K)` dimensions `(256,768,256)`, `(128,768,128)`
+and `(256,256,768)`, including optional post-product bias. Separate multiply/add
+instructions preserve K order; no FMA, TF32, FP16 conversion or Tensor Core
+operation is introduced. Small, odd and neighboring shapes retain their old
+selection. The measured biased native tile uses 74 registers, so broader
+selection needs its own occupancy/performance gate.
+
+### Complete training results
+
+These are **paired incumbent/candidate measurements within each new worker**,
+not ratios against the historical report's different GPU. CNN used
+A100-SXM4-80GB UUID `479e5f48…`; residual regression used A100-SXM4-80GB UUID
+`109c0fa8…`. Torch is pinned to 2.7.1+cu128, Triton to its 3.3.1 dependency,
+and ptxas is 12.8.93. Full GPU names, UUIDs and tool outputs are retained.
+
+| Original workload | Incumbent OA direct ms | Selected OA direct ms | Speedup | Selected OA graph ms | Inductor direct / graph ms |
+|---|---:|---:|---:|---:|---:|
+| CNN small | 6.849 | 1.545 | 4.43× | 0.823 | 1.177 / 0.107 |
+| CNN standard | 38.071 | 4.613 | 8.25× | 4.472 | 1.247 / 0.171 |
+| Residual MLP small | 1.753 | 1.706 | unchanged kernel selection | 0.248 | 1.363 / 0.094 |
+| Residual MLP standard | 2.527 | 1.916 | 1.32× | 1.356 | 1.581 / 0.161 |
+
+The [final CNN record](evidence/cnn-integrated-20261128T151513Z.json) and
+[final residual record](evidence/matrix-model-20261128T151515Z.json) include
+both native arms, both identical-source ptxas controls, eager and Inductor.
+Standard resident training improves from 37.884 to 4.472 ms for CNN and
+1.907 to 1.356 ms for the residual model. Launches remain 32 and 26 per step,
+respectively. Small residual differences are timing variation with identical
+selected binaries. OA still trails Inductor in all four model rows.
+
+Direct times are medians of 15 randomized, synchronized complete training
+calls, including host dispatch. Resident times are medians of three round
+medians, each with 15 randomized samples and three captured updates per sample.
+Both timing modes compute input gradients as well as parameter gradients and
+updates. Parameters reset before each timing mode. Compilation, allocations,
+capture, transfers, validation and profiler work are outside these intervals;
+raw build durations remain in the envelopes. These are resident-input costs.
+
+### Standalone matrix controls
+
+The [final guarded matrix campaign](evidence/matrix-integrated-20261128T151735Z.json)
+used a separate A100-SXM4-40GB UUID `bcd21603…`. Values are µs, medians of three
+round medians with 15 randomized samples of 16 captured calls. Unbiased rows
+below compare the original fixed Triton IEEE-FP32 product and cuBLAS with TF32
+disabled. All six arms also pass three biased products; those Triton/cuBLAS
+controls include a separate post-product bias launch and are labeled in raw data.
+
+| M,N,K | Incumbent OA | Selected OA | Selected PTX + ptxas | Direct Triton | cuBLAS |
+|---|---:|---:|---:|---:|---:|
+| 256,768,256 | 372.480 | 45.184 | 23.360 | 29.632 | 12.288 |
+| 128,768,128 | 126.208 | 28.096 | 14.656 | 16.128 | 9.152 |
+| 256,256,768 | 374.720 | 121.984 | 60.096 | 81.920 | 17.472 |
+
+The first anchor improves **8.24×**. Native OA still trails Triton on these
+anchors. Identical candidate PTX through ptxas beats the frozen Triton arm,
+while native OA takes about 1.9–2.0× the ptxas time. This isolates a remaining
+native instruction/scheduling gap after improving the algorithm. It does not
+admit ptxas as a production fallback or establish a general library result.
+Earlier A100-80GB PCIe runs are retained separately and are not pooled.
+
+### Validation, reproduction and remaining work
+
+The [FP64 reduction gate](evidence/cnn-kernels-20261128T150043Z.json) passes
+110 changing-input direct/replay checks over 11 contracts, including an odd
+held-out geometry. The final matrix gate passes 600 checks over ten biased/
+unbiased contracts in six arms, with random, zero, integer, cancellation and
+dyadic-offset patterns, poisoned outputs, guarded operands and input immutability.
+Complete model gates cover four changing-input updates and four poisoned actual
+graph replays, with a deliberately delayed legacy stream, for each scale and
+each native/ptxas arm. They compare full predictions, loss, input/parameter
+gradients and updated weights against independent CPU autograd/reference state;
+direct SGD step/state, canaries and immutable inputs/targets are checked too.
+The model tolerance stays `rtol=2e-4, atol=2e-5`; standalone kernels retain
+FP64 expectations with `rtol=1e-4, atol=1e-5`.
+
+The [independent archive audit](evidence/whole-stack-perf-audit-20261128.json)
+checks 1,920 model field records, reloads 7,932,376 snapshot elements, checks
+native and ptxas binary text/register identities, regenerates emitted candidate
+sources and recomputes all medians. Kineto audits match exact native/control
+names and counts with no unknown compute kernels. The
+[CUDA test worker](evidence/cnn-tests-20261128T152138Z.json) passes 179 tests,
+including the original 12 workload contracts and new selection/native arithmetic
+tests, using the retained frozen source transport. The full shared-checkout
+CPU suite passes **4,699 tests with 16 skips**. Documentation and final source
+gates are bound in the
+[validation record](evidence/whole-stack-perf-validation-20261128.json).
+
+The [evidence index](evidence/whole-stack-perf-20261128.json) retains preliminary
+runs as well as final ones. Early model runs lacked ptxas controls or timed
+Torch input gradients; their comparator timings are superseded by the final
+records above. An initial unrestricted pytest collection entered archived
+transported tests under the ignored diagnostic directory and failed without
+Torch. The final CPU suite excludes that directory; its original contracts
+are covered by the separate CUDA worker. The collection failure and recovery
+are described in the validation record. The original report and its raw run
+are unchanged.
+
+Reproduce from the repository root:
+
+```sh
+modal run exp/model_perf/modal_run.py --phase cnn-kernels
+modal run exp/model_perf/modal_run.py --phase matrix-register
+modal run exp/model_perf/modal_run.py --phase cnn-integrated
+modal run exp/model_perf/modal_run.py --phase matrix-integrated
+modal run exp/model_perf/modal_run.py --phase matrix-model
+modal run exp/model_perf/modal_run.py --phase cnn-tests
+python -m exp.model_perf.audit_whole_stack_perf --cnn exp/model_perf/runs/CNN_RUN --model exp/model_perf/runs/MODEL_RUN --matrix exp/model_perf/runs/MATRIX_RUN --output audit.json
+python -m pytest -q --ignore=tests/whole_stack_tests
+```
+
+Remaining priorities are concrete. Standard CNN profiler activities are now
+dominated by convolution input gradients (~2.51 and 0.53 ms) and the second
+forward convolution (~0.90 ms); these are single profiled-invocation activities,
+not steady-state distributions. Residual training still has unoptimized
+backward matrix shapes. OA native scheduling/register use must close the
+candidate PTX/ptxas gap. Automatic model coverage, arbitrary reduction
+geometries and broad matrix selection are not expanded by this performance work.
+
 ## November 27 stream repair and composed projections
 
 The continuation repairs a demonstrated cross-stream workspace race and

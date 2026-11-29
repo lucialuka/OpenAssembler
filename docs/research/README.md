@@ -94,6 +94,13 @@ integrates exact bias epilogues and three-projection composition. Its
 hardware controls, complete training/replay audits and a measured inference
 win over the frozen direct Triton implementation.
 
+The November 28 [whole-stack FP32 performance work](../../exp/model_perf/RESULTS.md#november-28-whole-stack-fp32-performance-repair)
+then integrates bounded CNN warp reductions and SIMT matrix register tiling.
+Paired standard CNN training improves 8.25× and residual MLP training 1.32×,
+with the original models and numerical policy. Saved complete-state/binary
+audits accompany the results; native model and matrix gaps against Inductor
+and Triton remain explicit.
+
 The role/shape coverage audit is under
 [`exp/shape_coverage`](../../exp/shape_coverage/README.md). That study remains a
 contract and measurement matrix. The separate completed
@@ -307,3 +314,5 @@ The [logical Boolean kernel parameter cycle](../compiler/gaps-boolean-parameters
 body semantics, canonical byte host values and exact source/manifest/native roles.
 Its original-source A100 gate passes 9,600 launches plus 960 public Boolean
 run-spec launches; Array/Buffer/shared Boolean storage remains separate research.
+
+The [November 28 whole-stack coverage cycle](../compiler/gaps-whole-stack-coverage.md) implements shared algebra/indexing and wide-vocabulary loss contracts from the independent application diagnosis. Its [experiments](../../compiler_exp/whole_stack_coverage/README.md) retain original model rejections, candidate snapshots, complete CPU/A100 state checks and source/native identities.

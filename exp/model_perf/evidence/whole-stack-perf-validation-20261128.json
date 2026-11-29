@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "passed": true,
+  "date": "2026-11-28",
+  "baseline_revision": "b156c104ef0f69d6ba5a7a25a790b906f3d59153",
+  "checkout_head": "b156c104ef0f69d6ba5a7a25a790b906f3d59153",
+  "production_sources": {
+    "openassembler/modelfront/kernels_conv.py": "c466cf9eaa26c7e1f828fc535e5a033d52b1a0ee64b9a6f6021136c05070afed",
+    "openassembler/modelfront/kernels_semantics.py": "64bd377c6d6be5206d4f74b95e748c4b3649b6a67079c5090e5563897334109f",
+    "openassembler/modelfront/kernels_matmul.py": "4854cecab8b42f254e90732c6034070982c1bf497959f6f7ce72d3e631744bd7",
+    "openassembler/modelfront/kernels_conv_reductions.py": "078bbc985db0bfe4d9753ea2178eb259f2d2bec10c004acd8a7ca5c7d874a337",
+    "openassembler/modelfront/kernels_register_matmul.py": "fb53f36cb58a83d4adcbc68f590abf45956589897d4cd994f2602de61ea7296b"
+  },
+  "unchanged_backend_sources": {
+    "openassembler/ptx/link.py": "ae59d8efc26346321432aa6ba846562ab79686197bcacdefdbf6f2f4761f9a9e",
+    "openassembler/ptx/inlining.py": "f8248afa14788ec171f807fb69aad8c758bcf8ee3d76f2496a664e6ed659338b",
+    "openassembler/ptx/semantics.py": "cdb4eec804911a548c6bd36411023026b488c4b2210d2f8bcf38861b73d57369",
+    "openassembler/ptx/__init__.py": "795691db5fb416d0d1ac34094884c254cef88b465489ce758dbb74fb26997998",
+    "openassembler/ptx/semantics_fp.py": "dcd7d92edbd6985de2f47a00c86ff9dd0ed8687e8bcd38aa67749815f455a832",
+    "openassembler/ptx/interp.py": "1c229dbf583b829ee11130bb5276f006c236abbbfc89cc7dd08c20a214b840ab",
+    "openassembler/ptx/parse.py": "e49d36ca6a0940d9185f19673134cda9c1ae7b4d204afbba05b1a56dc92ce101",
+    "openassembler/backend/spill.py": "1c7c66b544398638e110e9962d675cda8fbd73dfd6c955d06790f8a5801194f3",
+    "openassembler/backend/pressure.py": "a85915e81587f2c4dbc3db8d3c482b6e4c63e4fd56c8a244329e4ec447d4e1d5",
+    "openassembler/backend/unroll.py": "47bc6999b3b6ac41e2e8d0b2176bd33f1dfd5d010b8e4aafb713adcd3d17c453",
+    "openassembler/backend/__init__.py": "db0ce3f4987c6190f6c2e6013a400787ce7a16c1e62816c9adc537fd508aa495",
+    "openassembler/backend/tensor_encoding.py": "885730c203401d42bef163b93dc8df69db3e75feedf47fabafe9dced34c056eb",
+    "openassembler/backend/naive.py": "fc84e723a0536e58ebbf96c6314aca3713a2f3d1f946ec646ae68225a2d244a7",
+    "openassembler/backend/tensor.py": "ec407b272e2323267bf30396b970bddd2e2571bdb132cf44a4ee8aa72d8decb7",
+    "openassembler/backend/compile.py": "30810920b1d563e81bd647f27011e737af1326c26b95664d67908a4332d39698",
+    "openassembler/backend/storage.py": "d9c1e070f075a062352c311c9ac9caee25fa03c07518778aea44735df8a4a957",
+    "openassembler/backend/sched.py": "bb8b7e7f48f86c1768874938d24cf1a6c3a11304bce33d8289ce1e06fbe05f73",
+    "openassembler/backend/contracts.py": "cd984f0b99d6db3f0b34ffc6ffdb4843fbdc337de951b545759cec1a58cf196f",
+    "openassembler/backend/fragments.py": "0ed402508df118a74a7134c4c82add23fed615975073c171898e006e6819e176",
+    "openassembler/backend/ra.py": "17ba70d1ba40e76851083dc81d1e1aa240c35aaa3f9dc4f7f11d0141fe916c17",
+    "openassembler/container/__init__.py": "0593c682966fdca026aad58b2c613bc72130d2f991e77f2968ae40a2f9235bc1",
+    "openassembler/container/cubin.py": "4118f7124090e942a535ab7e0cae71cc12bb21deef8e9d83c16e4932be93bfdb",
+    "openassembler/container/elf.py": "d996eca5fab4efcc9034c8a44bd8554e4bb07a0aeb225839a30e98e7c0cc129d",
+    "openassembler/container/nvinfo.py": "0e0e4e4a419f095ef96aeea165330809adb9957d0e82e471fced15c171c10210",
+    "openassembler/backend/ptxas_fragments.json": "15a5263e189be6dfe19f04a9c37ee683eba60ff84b4cc07d7fe25992cb849edf"
+  },
+  "experiment_sources": {
+    "exp/model_perf/audit_pack_reuse.py": "2927f60c2504e990bd996a182621aa99dc5fda8cfecd2d85e3d04b749d172849",
+    "exp/model_perf/register_matmul.py": "1c73b1c4f85cdff1834239545cf0892ed00e4ac7a25cf068ab870fbe2b6dfed6",
+    "exp/model_perf/allocator_gate.py": "924442e917806d1dc0056fc53b58d98a23a76b881076332c6565b41deb3831a0",
+    "exp/model_perf/memory_order_gate.py": "3f4f8bbaad7987fca238d47a78a5901d51d36bdfe14b370b1064f50cf079bc37",
+    "exp/model_perf/baseline_kernels.py": "64fb75762562a9e0206574c2ff83d7395712f949a053aee947a5a3a9d3d09646",
+    "exp/model_perf/cnn_kernel_gate.py": "5f4643518a6885c4c4b0f4340196147760878511e537cbcb40e46cd4736e2ca9",
+    "exp/model_perf/allocator_candidate.py": "b847c072410817eee42ce0a954f465e54c38c7d198c2ddbe5ac1e63dc843e0b1",
+    "exp/model_perf/retain_kernel_research.py": "15b6dbe140e3beb77021fecf354f9825dbeb7b5662a914624216d223bc477b53",
+    "exp/model_perf/gemm_gate.py": "cb660808b1b1f1f5ad1e9a52371136ba7d46f5a0b3f1e0636af8f32232e7a8ae",
+    "exp/model_perf/native_pack.py": "4cd4173e3a76e97ea2b3e25f399845b124ef4dc012f2d1b1c123d23f61441bfc",
+    "exp/model_perf/projection_composition.py": "2a06fc1abc16c1f44bf685370c9f0a68c0023bb37d70125d50424b02938b9241",
+    "exp/model_perf/retain_whole_stack_perf.py": "efb30d46b42a320bbb1b7efd9a6e686004648d781b13db8701efb3cc1c70cb06",
+    "exp/model_perf/cnn_campaign.py": "00b1a0b02d45831a7f6b4b9c6724c4c8d0a19576eb8497383771022c12a9bcfc",
+    "exp/model_perf/bias_fusion.py": "1fbf5604756f3afb52c27de541da4133a1ca768472634373669cce6d714bc3ed",
+    "exp/model_perf/native_pack_gate.py": "662e4f20b33cab34dc040dbd3af51e5f0ae6962b86d219e908360a2733728d84",
+    "exp/model_perf/campaign.py": "01719b0e590eda40e0b2845fa6c2f17e7ffe0637afdaaf04288f702175c79c7f",
+    "exp/model_perf/allocator_build_gate.py": "15b54ddefde10509362ef6111240372398ef78d0838df6c321db450849478c14",
+    "exp/model_perf/matrix_campaign.py": "e381fe63a4de7c3b6d44e474289d3587cf1d72def20790479a0852c40afabd44",
+    "exp/model_perf/bias_epilogue_gate.py": "780971e4753475ff150b335552d408e8639d56251ed6a0da40fb00121bd2ac3e",
+    "exp/model_perf/cache_candidate.py": "c6b03b18f32e80aa965906cb8c3728dfa73a8aa70805dabbef7df382b5534834",
+    "exp/model_perf/audit_whole_stack_perf.py": "e22105c98e98ebe5ffd389825d8f7ee5bbb0832e16e0e230b8a5a54a6bfdb8a6",
+    "exp/model_perf/allocator_continuity.py": "57ae62fca79f408b2bdda51715cd5711b93c89a433333a8a01c54b08091d9273",
+    "exp/model_perf/candidate.py": "906d794712ca83a34f4b0373bd219b20418cfcb67efa18a25c198ca5fa4262ce",
+    "exp/model_perf/modal_run.py": "85a97fd6ad39909b1b502191d6b18f9352e1070570a1aa925291cb85fa49322f",
+    "exp/model_perf/operators.py": "7c86a38bfc7b77920ad47a592ff175001f07e4beef7660858e2b54f2550c8165",
+    "exp/model_perf/cache_gate.py": "f5acf178f775dcc3aa965a3e38478b9dfc79c09033dbd36a546055118bd79d30",
+    "exp/model_perf/baseline_tensor.py": "f17da1abacadeac78f516f3bf55531a4ecad48150ec936c49ac632879f5acdd8",
+    "exp/model_perf/cnn_reductions.py": "319e1fb6d8819e324b8b1538cb29e373b8cf8030b407f00b42966f81ca07aa0c",
+    "exp/model_perf/pack_reuse.py": "ce6431a4d7d87b870186cc7a5a0b11eff2faa3f59652e95780b3a5628f70027f",
+    "exp/model_perf/test_cache.py": "9d727aac911eae38d27ca2ecb27e8dc2a8a8388319d81308756629dc16709ece"
+  },
+  "workloads": {
+    "manifest": "whole_stack_source/manifest.json",
+    "sha256": "699f8cb790240c3a42054f5ea66ff788cce12c2cbad9f21771e75c72a7c7974c",
+    "original_report_sha256": "eb73f9d4667648ac3b0015d2d437cb9dd97d7f424e480ca4981a3448d6bb0dac",
+    "math": "fp32; TF32 disabled; separate multiply/add",
+    "model_rtol": 0.0002,
+    "model_atol": 2e-05,
+    "kernel_rtol": 0.0001,
+    "kernel_atol": 1e-05
+  },
+  "tests": {
+    "cpu": {
+      "command": ".venv/bin/python -m pytest -q --ignore=tests/whole_stack_tests",
+      "passed": 4699,
+      "skipped": 16,
+      "log_sha256": "3eeab586a58337bb438ad6449ffcab4b08bc4e4fb9170ce6ac74d416afe5d173"
+    },
+    "focused": {
+      "passed": 22,
+      "log_sha256": "1b047e485785765b3fe70bc7a3ef9e9430e796fd5e42df555bdfe356a9a913dc"
+    },
+    "cuda": {
+      "passed": 179,
+      "result": "evidence/cnn-tests-20261128T152138Z.json",
+      "sha256": "fb9a3c3ebeb7a5e761902cbc3ff0e4d292359fc1642c9a45104b2b44847f4dfc"
+    },
+    "docs": {
+      "output": "Documentation check passed: 251 Markdown files, 2862 links, 82 catalogue ideas, 19 CLI parser levels, 219 option/alias occurrences",
+      "log_sha256": "c6aead8c18c7b3378d38f071acd4eae6acd694732ab32aabbe333b213ef1d3a4"
+    }
+  },
+  "independent_audit": {
+    "result": "evidence/whole-stack-perf-audit-20261128.json",
+    "sha256": "892212aa1d1a2853e081ee1dc904ae376cdb3913c37ac624e15cf7e414eed1d6",
+    "model_field_checks": 1920,
+    "matrix_checks": 600,
+    "reloaded_elements": 7932376
+  },
+  "recovered_attempts": [
+    {
+      "action": "Initial pytest -q collection",
+      "failure": "Collection entered five historical transported-source test_contracts.py files in ignored diagnostic runs and lacked Torch in .venv. Initial console output was not retained.",
+      "recovery": "Exclude archived diagnostics from the CPU suite; the frozen original 12 workload contracts pass in the CUDA/Torch worker."
+    },
+    {
+      "action": ".env/bin/python -m pytest original diagnostic contracts",
+      "failure": "This Torch environment has no pytest installed.",
+      "log": "output/kernel-research/whole-stack-contracts.log",
+      "recovery": "Run the original contracts in the pinned CUDA/Torch/pytest worker."
+    },
+    {
+      "action": "Initial docs check",
+      "failure": "An ignored local blog linked a nonexistent architecture figure.",
+      "recovery": "Correct the link to the existing OA_arch1.png; final docs check passed."
+    }
+  ],
+  "limits": [
+    "Selection is restricted to recorded FP32 CNN and matrix geometries.",
+    "All measured full models still trail Inductor; native matrix anchors still trail Triton.",
+    "Performance evidence uses independent workers; GPU variants and UUIDs are retained separately.",
+    "The CPU suite includes the current shared checkout; unrelated coverage research files were left intact."
+  ]
+}
