@@ -98,7 +98,7 @@ cache is used. Default builds still emit listings; binary-only is explicit.
 
 ## Production paths and diagnostics
 
-The admitted code lives in modelfront/replay.py, profiling.py and kernels_loss.py.
+The admitted code lives in modelfront/replay.py and profiling.py (the ordered MSE in kernels_loss.py was later replaced by the shape-general block reduction in kernels_general.py).
 No production module imports exp/. Model configuration accepts:
 
     execution = "cuda_graph"

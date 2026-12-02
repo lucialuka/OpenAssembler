@@ -7,7 +7,7 @@ FP32 crop/bias stage. Numerical policy remains FP16 RNE / FP32 accumulation.
 """
 from dataclasses import asdict
 import hashlib
-from .kernels import canonical,shape_of,MAX_ELEMENTS
+from .kernels import canonical,shape_of
 from .kernels_tensor import TensorStage,TensorRecipe,MATH_MODE
 from openassembler.kernels.gemm import GemmPlan,generate
 

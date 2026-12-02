@@ -2,6 +2,14 @@
 
 Status: implemented
 
+> **December 2026 extension.** The operator set now also covers tanh, exp, log,
+> abs, scalar `pow`, clamp/clip (and Hardtanh/ReLU6), LeakyReLU, Softplus,
+> erf GELU (`nn.GELU()` default), Hardsigmoid/Hardswish, eval-mode Dropout,
+> `unsqueeze`/`squeeze`/`expand`, Max/Avg/global-average pooling and eval-mode
+> BatchNorm. See [Pointwise, pooling and normalization
+> additions](#pointwise-pooling-and-normalization-additions) below and the
+> [operator reference](../reference/supported-operators.md).
+
 G21 identified the small framework operator whitelist. This extension admits
 sigmoid and FP32 `sum`/`mean` through the ordinary graph/compiler/runtime path.
 The larger operator coverage gap remains open; convolution, indexing, arbitrary
@@ -21,7 +29,7 @@ Optional explicit `dtype=torch.float32` preserves the admitted dtype. Tuple/list
 the existing output-container and explicit-seed semantics. A scalar input has
 rank zero and one element; it is distinct from a zero-element tensor.
 
-Existing 16,777,216-element buffer and launch bounds remain. Storage, reductions,
+Tensors may hold up to 2^28 elements (raised from 16,777,216 in December 2026). Storage, reductions,
 seeds and gradients remain FP32 under either existing model math policy; the
 explicit half policy continues to apply only to matrix operands. Finite input
 and finite FP32 reduction intermediates remain required. Serial accumulation
@@ -119,3 +127,39 @@ input/weight/bias gradients and ordinary CNN training/replay. Its independent
 A100 gate and public CLI example extend G21 into compact convolutional models.
 The operator reference lists the supported static attributes and remaining
 coverage. [Operation reference](../reference/supported-operators.md)
+
+## Pointwise, pooling and normalization additions
+
+`openassembler/modelfront/kernels_pointwise.py` holds one table entry per
+elementwise operator: arity, attributes, PTX body and CPU reference. Forward
+and backward kernels are generated from that table (one thread per element),
+the CPU interpreter calls the same reference, and
+[`tests/test_model_pointwise.py`](../../tests/test_model_pointwise.py) runs
+every entry on the PTX interpreter, OA SASS and poisoned-register SASS
+(bit-identical) against float64. Measured worst-case error is below 3e-7
+relative (or absolute near zero):
+
+| Operator | Method |
+|---|---|
+| exp | `ex2.approx` with the rounding error of `x*log2(e)` compensated by FMA |
+| log | `lg2.approx` scaled by ln 2 |
+| tanh | odd Taylor series for \|x\| < 0.4, else `1 - 2/(exp(2|x|)+1)` with sign restore |
+| erf GELU and derivative | Abramowitz–Stegun 7.1.26 erfc (\|err\| < 1.5e-7), evaluated without cancellation for x < 0 |
+| softplus | `log1p(exp(βx))/β` with Goldberg's log1p correction; linear above the threshold |
+| pow | repeated multiplication for integer exponents (\|e\| ≤ 64), `sqrt.rn` for 0.5, `ex2(e*lg2 x)` otherwise (NaN for negative bases, as in PyTorch) |
+| clamp, leaky ReLU, abs | exact; clamp gradients pass where `min <= x <= max` like PyTorch |
+
+Hardsigmoid/Hardswish lower to add/clamp/multiply, so their gradients follow by
+composition. Dropout lowers to identity when the module is in eval mode or
+`p=0`; with `p > 0` in training mode capture reports that a device RNG matching
+PyTorch is required.
+
+`kernels_pool.py` implements Max/Avg pooling with one thread per output and a
+gather-form backward (one thread per input visiting the windows that contain
+it, in PyTorch's accumulation order), so overlapping windows need no atomics.
+Max pooling keeps the first maximum of each window. Eval-mode BatchNorm lowers
+to `(x - running_mean) * rsqrt(running_var + eps) * weight + bias` from
+existing broadcast kernels; gradients reach the input, weight and bias.
+Training-mode BatchNorm (batch statistics and running-stat updates) is not yet
+lowered and is reported at capture.
+

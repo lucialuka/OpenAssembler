@@ -1,5 +1,48 @@
 # OpenAssembler architecture and status
 
+## December 2 shape-general kernels, runtime overhead and coverage
+
+Fast FP32 kernels are no longer admitted per measured shape. A register-tiled
+GEMM (128×128/64×64/32×32 tiles, pipelined fragments, 128 registers at the
+largest tile), implicit-GEMM convolution with split-K weight gradients and
+deterministic reductions serve every shape; see the
+[codebase audit](CODEBASE_AUDIT.md#december-2026-review-general-kernels-runtime-overhead-coverage).
+The runtime caches launch parameters, replays repeated launch sequences as CUDA
+graphs (bit-identical to direct launches in an 8-step A100 check), replays an
+unchanged forward graph without re-deriving launches, and checks embedding
+indices and cross-entropy labels on the device instead of synchronizing.
+
+Whole-stack corpus on one A100-40GB (`exp/triton_parity/runs/final2-20261202T113816Z`;
+µs per step, Inductor/OA > 1 means OA is faster; eager and Inductor are
+measured in the same worker):
+
+```text
+case                                  train OA / Inductor (µs)   ratio        inference OA / Inductor (µs)   ratio
+residual_regression  small / standard 256 / 1281, 379 / 1319     4.99, 3.48   78 / 279, 127 / 270            3.57, 2.14
+cnn_energy           small / standard 352 / 1444, 586 / 1428     4.10, 2.44   85 / 382, 131 / 422            4.52, 3.22
+gated_forecaster     small / standard 337 / 1531, 369 / 1595     4.55, 4.33   70 / 219, 77 / 218             3.13, 2.84
+causal_decoder       small / standard 738 / 2033, 1583 / 2091    2.76, 1.32   124 / 385, 357 / 339           3.10, 0.95
+geometric_attention  small / standard 327 / 1238, 489 / 1375     3.79, 2.81   78 / 265, 122 / 270            3.40, 2.21
+```
+
+At the start of this work (`baseline-20261202T095635Z`) OA was 0.07–0.86× of
+Inductor. `ragged_recommender` (EmbeddingBag with data-dependent bag lengths)
+was unsupported in these runs. Main's dense `EmbeddingBag` lowering
+([ragged contract](compiler/gaps-ragged.md)) was merged afterwards. Its
+indices and offsets are validated on the host and it runs direct execution only.
+It is not yet in the parity table. The standard decoder's inference is now GPU-bound on its
+FP32 LM-head GEMM, which runs at roughly half of cuBLAS SGEMM throughput.
+
+Coverage adds tanh/exp/log/abs/pow/clamp, LeakyReLU, Softplus, erf GELU (the
+`nn.GELU()` default), Hardtanh/ReLU6/Hardsigmoid/Hardswish, Max/Avg/global
+average pooling, eval-mode BatchNorm and Dropout, `unsqueeze`/`squeeze`/
+`expand`, softmax/LayerNorm/attention rows wider than 1,024 and tensors up to
+2^28 elements; see the [operator reference](reference/supported-operators.md).
+An A100 smoke test (`exp/triton_parity/coverage_smoke.py`) trains three models
+using these operators and matches the CPU reference (forward relative error
+< 2e-6, parameters after three SGD steps < 1e-4). The local suite passes 5,358
+tests (143 optional skips) after merging main.
+
 ## November 28 coverage from whole-stack diagnosis
 
 [Graph algebra and indexing](compiler/gaps-whole-stack-coverage.md) now admit
@@ -607,7 +650,7 @@ exact-bucket KV sessions. A100-SXM4-40GB production passes 779 full-tensor check
 304 checks over eight updates with zero vendor compute. Adaptive optimizer
 state and checkpoint resume are checked against independent CPU PyTorch.
 The default MSE/SGD and existing native matrix policies remain available.
-Indexed/adaptive training requires direct execution; unknown cache shapes reject.
+Adaptive optimizers require direct execution; unknown cache shapes reject.
 The full local suite passes 1,075 tests with eight optional skips; the pinned
 Torch 2.7.1 model regression passes 215 tests. Large-vocabulary
 embedding speed, fused attention/backward, paging, adaptive graph replay and
@@ -779,6 +822,7 @@ The November 14 BMM extension above supersedes that support boundary.
 
 | Area | Latest completed evidence | Interpretation |
 |---|---|---|
+| Whole-stack parity vs Inductor | December 2 A100 corpus: OA beats Inductor in 19 of 20 passing train/inference measurements (1.3–5.0× except causal_decoder standard inference at 0.95×); CUDA-graph replay bit-identical to direct launches | Shape-general kernels and lower host overhead; see the December 2 section and exp/triton_parity/RESULTS.md |
 | Repository regression | November 14 production snapshot: 975 passed and three optional Torch scopes skipped locally; pinned Torch worker: 75 passed; A100 FP16 BMM/attention evidence is archived under exp/attention_half | Separate interpreter scopes; the current documentation check passes for 247 Markdown files, local links, catalogue status and CLI options; replay/loss evidence remains under exp/review_response |
 | Whole transformer workflow | 10 configurations, two process-order rounds; nine pass both numerical gates | Gains use Inductor/Triton; BF16 training remains excluded |
 | Native cooperative reductions | 18 shape/operator cases, five patterns, 17,408,740 output elements pass, plus guards and graph replay; a 58-shape 1/2/4/8-warp A100 sweep and separate seven-case heldout recheck promote five exact rowwise policies | Explicit FP32 operators; selected CTA geometry improves five heldout OpenAssembler cases by at least 3% in all rounds; same-source ptxas remains faster on main shapes |

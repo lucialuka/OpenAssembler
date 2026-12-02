@@ -127,6 +127,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
     if not example_inputs:
         raise ModelGraphError("capture requires at least one tensor input")
     model_state = [*model.named_parameters(), *model.named_buffers()]
+    # Non-FP32 buffers (BatchNorm's int64 step counter) are allowed while the
+    # graph never reads them; parameter() rejects any use.
+    model_state = [(n, t) for n, t in model_state
+                   if isinstance(t, torch.nn.Parameter) or not isinstance(t, torch.Tensor) or t.is_floating_point()]
     for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
@@ -174,14 +178,34 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
         functional.layer_norm: "layernorm",
         functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
         torch.cat: "concat", torch.concat: "concat",
+        torch.tanh: "tanh", functional.tanh: "tanh", torch.exp: "exp", torch.log: "log", torch.abs: "abs",
+        torch.pow: "pow", operator.pow: "pow", torch.clamp: "clamp", torch.clip: "clamp",
+        functional.hardtanh: "hardtanh", functional.relu6: "relu6", functional.leaky_relu: "leaky_relu",
+        functional.softplus: "softplus", functional.hardsigmoid: "hardsigmoid", functional.hardswish: "hardswish",
+        functional.dropout: "dropout", torch.dropout: "dropout",
+        torch.unsqueeze: "reshape", torch.squeeze: "reshape", torch.broadcast_to: "expand",
+        functional.adaptive_avg_pool2d: "adaptive_avg_pool2d",
+        functional.max_pool2d: "max_pool2d", functional.avg_pool2d: "avg_pool2d",
+        functional.batch_norm: "batch_norm",
     }
-    module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding, torch.nn.EmbeddingBag)
-    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax"}
+    module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding, torch.nn.EmbeddingBag,
+                  torch.nn.Tanh, torch.nn.LeakyReLU, torch.nn.Hardtanh, torch.nn.Softplus, torch.nn.Hardsigmoid,
+                  torch.nn.Hardswish, torch.nn.modules.dropout._DropoutNd, torch.nn.AdaptiveAvgPool2d,
+                  torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm)
+    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
+               "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
+               "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as"}
     shape_ops = {operator.getitem, getattr}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
         if node.op == "call_module":
-            supported = isinstance(traced.get_submodule(node.target), module_ops)
+            submodule = traced.get_submodule(node.target)
+            supported = isinstance(submodule, module_ops)
+            if (isinstance(submodule, torch.nn.modules.batchnorm._BatchNorm) and submodule.training
+                    and submodule.track_running_stats):
+                raise ModelGraphError(_node_error(node, "BatchNorm is supported in eval mode with running "
+                                                        "statistics; training-mode batch statistics and running-stat "
+                                                        "updates are not lowered yet (call model.eval() or freeze BN)"))
         elif node.op == "call_function":
             supported = node.target in function_ops or node.target in shape_ops
         elif node.op == "call_method":
@@ -197,7 +221,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
         # also identifies the user's call site, including call_module nodes.
         raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
     for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
-        if name not in before_state or not torch.equal(value.detach(), before_state[name]):
+        if name not in before_state or not torch.equal(value.detach(), before_state[name].to(value.dtype)):
             raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
 
     plan = {"schema": 1, "arch": "sm_80", "math": math_mode, "inputs": [], "parameters": [],
@@ -391,7 +415,20 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
               "gelu" if isinstance(module, torch.nn.GELU) else
               "layernorm" if isinstance(module, torch.nn.LayerNorm) else
               "reshape" if isinstance(module, (torch.nn.Identity, torch.nn.Flatten)) else
+              "tanh" if isinstance(module, torch.nn.Tanh) else
+              "leaky_relu" if isinstance(module, torch.nn.LeakyReLU) else
+              "hardtanh" if isinstance(module, torch.nn.Hardtanh) else
+              "softplus" if isinstance(module, torch.nn.Softplus) else
+              "hardsigmoid" if isinstance(module, torch.nn.Hardsigmoid) else
+              "hardswish" if isinstance(module, torch.nn.Hardswish) else
+              "dropout" if isinstance(module, torch.nn.modules.dropout._DropoutNd) else
+              "adaptive_avg_pool2d" if isinstance(module, torch.nn.AdaptiveAvgPool2d) else
+              "max_pool2d" if isinstance(module, torch.nn.MaxPool2d) else
+              "avg_pool2d" if isinstance(module, torch.nn.AvgPool2d) else
+              "batch_norm" if isinstance(module, torch.nn.modules.batchnorm._BatchNorm) else
               function_ops.get(node.target) if node.op == "call_function" else node.target)
+        op = {"unsqueeze": "reshape", "squeeze": "reshape", "view_as": "reshape", "reshape_as": "reshape",
+              "expand_as": "expand", "clip": "clamp"}.get(op, op)
         if op == "linear":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             if module is not None:
@@ -662,8 +699,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                 raw_weight, raw_bias = get_arg(2, "weight"), get_arg(3, "bias")
                 weight = tensor(raw_weight, node) if raw_weight is not None else None
                 bias = tensor(raw_bias, node) if raw_bias is not None else None
-            if normalized_shape != (dims[-1],) or dims[-1] > 1024 or not 0 < epsilon < float("inf"):
-                fail(node, "native LayerNorm requires one last-dimension width <=1024 and positive finite epsilon")
+            if normalized_shape != (dims[-1],) or not 0 < epsilon < float("inf"):
+                fail(node, "native LayerNorm normalizes the last dimension with a positive finite epsilon")
             if bias is not None and weight is None:
                 fail(node, "native LayerNorm bias requires an affine weight")
             for value in (weight, bias):
@@ -723,13 +760,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                 dtype = node.args[2] if len(node.args) > 2 else node.kwargs.get("dtype")
                 if type(dim) is not int or dim not in (-1, len(dims)-1) or dtype is not None:
                     fail(node, "native softmax requires the last dimension and unchanged FP32 dtype")
-                if not dims or dims[-1] > 1024:
-                    fail(node, "native softmax width must be in [1,1024]")
+                if not dims:
+                    fail(node, "native softmax needs at least one dimension")
             else:
                 approximate = (module.approximate if module is not None else
                                node.args[1] if len(node.args) > 1 else node.kwargs.get("approximate", "none"))
-                if approximate != "tanh":
-                    fail(node, "native GELU requires explicit approximate='tanh'")
+                if approximate not in ("tanh", "none"):
+                    fail(node, "GELU approximate must be 'none' or 'tanh'")
+                if approximate == "none":
+                    op = "gelu_erf"
             emit(op, [x], name)
         elif op in ("add", "mul"):
             if node.kwargs.get("out") is not None:
@@ -797,6 +836,148 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                 emit("transpose2d", [x], name)
             else:
                 emit("permute", [x], name, {"axes": list(axes)})
+        elif op in UNARY_LOWERINGS:
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            if plan["buffers"][x]["dtype"] != "f32" or node.kwargs.get("out") is not None:
+                fail(node, f"{op} requires FP32 input without out= mutation")
+            if node.kwargs.get("inplace") or getattr(module, "inplace", False) and op != "dropout":
+                fail(node, f"in-place {op} is unsupported")
+            def constant(value, label):
+                value = resolve(value)
+                if isinstance(value, str) and value in plan["buffers"]:
+                    fail(node, f"{op} {label} must be a Python scalar, not a tensor")
+                return None if value is None else scalar(value, node)
+            if op in ("tanh", "exp", "log", "abs"):
+                emit(op, [x], name)
+            elif op == "pow":
+                exponent = constant(get(1, "exponent"), "exponent")
+                if exponent == 1:
+                    emit("copy", [x], name)
+                elif exponent == 2:
+                    emit("mul", [x, x], name)
+                else:
+                    emit("pow", [x], name, {"exponent": exponent})
+            elif op in ("clamp", "clamp_min", "clamp_max", "hardtanh", "relu6"):
+                if op == "clamp":
+                    bounds = constant(get(1, "min"), "min"), constant(get(2, "max"), "max")
+                elif op == "clamp_min":
+                    bounds = constant(get(1, "min"), "min"), None
+                elif op == "clamp_max":
+                    bounds = None, constant(get(1, "max"), "max")
+                elif op == "relu6":
+                    bounds = 0.0, 6.0
+                elif module is not None:
+                    bounds = float(module.min_val), float(module.max_val)
+                else:
+                    bounds = constant(get(1, "min_val", -1.0), "min"), constant(get(2, "max_val", 1.0), "max")
+                if bounds == (None, None):
+                    fail(node, "clamp requires min or max")
+                emit("clamp", [x], name, {k: v for k, v in zip(("min", "max"), bounds) if v is not None})
+            elif op == "leaky_relu":
+                slope = module.negative_slope if module is not None else constant(get(1, "negative_slope", 0.01), "slope")
+                emit("leaky_relu", [x], name, {"slope": float(slope)})
+            elif op == "softplus":
+                beta, threshold = ((module.beta, module.threshold) if module is not None else
+                                   (constant(get(1, "beta", 1.0), "beta"), constant(get(2, "threshold", 20.0), "threshold")))
+                emit("softplus", [x], name, {"beta": float(beta), "threshold": float(threshold)})
+            elif op in ("hardsigmoid", "hardswish"):
+                # relu6(x + 3) / 6, and x * hardsigmoid(x); gradients follow by composition.
+                shifted = emit("add", [x], fresh("hard_shift", dims), {"scalar": 3.0})
+                clamped = emit("clamp", [shifted], fresh("hard_clamp", dims), {"min": 0.0, "max": 6.0})
+                if op == "hardsigmoid":
+                    emit("mul", [clamped], name, {"scalar": 1 / 6})
+                else:
+                    gate = emit("mul", [clamped], fresh("hard_gate", dims), {"scalar": 1 / 6})
+                    emit("mul", [x, gate], name)
+            elif op == "dropout":
+                p = module.p if module is not None else resolve(get(1, "p", 0.5))
+                training = module.training if module is not None else resolve(get(2, "training", True))
+                if type(training) is not bool or not isinstance(p, (int, float)):
+                    fail(node, "dropout p and training must be static")
+                if training and p > 0:
+                    fail(node, "dropout with p>0 in training mode needs a device RNG that matches PyTorch; "
+                               "call model.eval() for inference or set p=0")
+                emit("copy", [x], name)
+            elif op == "expand":
+                if math.prod(plan["buffers"][x]["shape"]) == math.prod(dims):
+                    emit("copy", [x], name)
+                    plan["steps"][-1]["view"] = True
+                else:
+                    emit("broadcast_to", [x], name)
+            elif op in ("max_pool2d", "avg_pool2d"):
+                names = ("kernel_size", "stride", "padding", "dilation" if op == "max_pool2d" else "ceil_mode")
+                if module is not None:
+                    kernel_size, stride, padding = module.kernel_size, module.stride, module.padding
+                    ceil_mode = module.ceil_mode
+                    dilation = getattr(module, "dilation", 1)
+                    extra = (getattr(module, "return_indices", False) or
+                             op == "avg_pool2d" and module.divisor_override is not None)
+                    include = getattr(module, "count_include_pad", True)
+                else:
+                    kernel_size = resolve(get(1, names[0]))
+                    stride, padding = resolve(get(2, "stride")), resolve(get(3, "padding", 0))
+                    if op == "max_pool2d":
+                        dilation, ceil_mode = resolve(get(4, "dilation", 1)), resolve(get(5, "ceil_mode", False))
+                        extra, include = resolve(get(6, "return_indices", False)), True
+                    else:
+                        dilation, ceil_mode = 1, resolve(get(4, "ceil_mode", False))
+                        include = resolve(get(5, "count_include_pad", True))
+                        extra = resolve(get(6, "divisor_override")) is not None
+                pair = lambda v: [v, v] if type(v) is int else list(v) if isinstance(v, (tuple, list)) else v
+                kernel_size = pair(kernel_size)
+                stride = kernel_size if stride in (None, [], ()) else pair(stride)
+                if (ceil_mode or extra or pair(dilation) != [1, 1] or type(include) is not bool
+                        or any(not isinstance(v, list) or len(v) != 2 or any(type(i) is not int for i in v)
+                               for v in (kernel_size, stride, pair(padding)))):
+                    fail(node, f"{op} supports static kernel/stride/padding without dilation, ceil_mode, "
+                               "returned indices or divisor_override")
+                attrs = {"kernel": kernel_size, "stride": stride, "padding": pair(padding)}
+                if op == "avg_pool2d":
+                    attrs["count_include_pad"] = include
+                emit(op, [x], name, attrs)
+            elif op == "batch_norm":
+                # Eval-mode BatchNorm is a per-channel affine of running statistics,
+                # lowered by composition (gradients reach x, weight and bias).
+                xs = plan["buffers"][x]["shape"]
+                if module is not None:
+                    training = module.training or not module.track_running_stats
+                    stats = (module.running_mean, module.running_var)
+                    targets = [node.target + "." + n for n in ("running_mean", "running_var")]
+                    affine = [node.target + "." + n if module.affine else None for n in ("weight", "bias")]
+                    epsilon = module.eps
+                    mean, var = [parameter(t, node) if s is not None else None for t, s in zip(targets, stats)]
+                    weight, bias = [parameter(t, node) if t else None for t in affine]
+                else:
+                    mean, var = [tensor(get(i, k), node) if get(i, k) is not None else None
+                                 for i, k in ((1, "running_mean"), (2, "running_var"))]
+                    weight, bias = [tensor(get(i, k), node) if get(i, k) is not None else None
+                                    for i, k in ((3, "weight"), (4, "bias"))]
+                    training, epsilon = resolve(get(5, "training", False)), scalar(get(7, "eps", 1e-5), node)
+                if training or mean is None or var is None or len(xs) < 2:
+                    fail(node, "BatchNorm is supported in eval mode with running statistics "
+                               "(training-mode batch statistics and running-stat updates are not lowered yet)")
+                channel = [1, xs[1]] + [1] * (len(xs) - 2)
+                as_channel = lambda value, stem: view([value], fresh(stem, channel))
+                inverse = emit("rsqrt", [emit("add", [as_channel(var, "bn_var")], fresh("bn_var_eps", channel),
+                                              {"scalar": float(epsilon)})], fresh("bn_inverse", channel))
+                if weight is not None:
+                    inverse = emit("mul", [inverse, as_channel(weight, "bn_weight")], fresh("bn_scale", channel))
+                shift = emit("mul", [as_channel(mean, "bn_mean")], fresh("bn_negative_mean", channel), {"scalar": -1.0})
+                centered = emit("broadcast_add", [x, shift], fresh("bn_centered", xs))
+                if bias is None:
+                    emit("broadcast_mul", [centered, inverse], name)
+                else:
+                    scaled = emit("broadcast_mul", [centered, inverse], fresh("bn_scaled", xs))
+                    emit("broadcast_add", [scaled, as_channel(bias, "bn_bias")], name)
+            elif op == "adaptive_avg_pool2d":
+                size = module.output_size if module is not None else resolve(get(1, "output_size"))
+                xs = plan["buffers"][x]["shape"]
+                if size not in (1, (1, 1), [1, 1]) or len(xs) not in (3, 4):
+                    fail(node, "adaptive_avg_pool2d supports output_size 1 (global average pooling)")
+                kept = [*xs[:-2], 1, 1]
+                reduced = emit("sum_to", [x], fresh("pooled", kept))
+                emit("mul", [reduced], name, {"scalar": 1 / (xs[-1] * xs[-2])})
         else:
             fail(node, "unsupported native model operation")
         values[node] = name
@@ -804,6 +985,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
         raise ModelGraphError("capture input count differs from examples or produced no tensor output")
     _differentiate(plan, trainable)
     return plan
+
+
+UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
+                             "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
+                             "adaptive_avg_pool2d", "max_pool2d", "avg_pool2d", "batch_norm"})
+# Pointwise ops whose derivative kernel takes (upstream, forward input).
+_INPUT_DERIVATIVES = frozenset({"abs", "clamp", "leaky_relu", "softplus", "gelu_erf", "pow"})
 
 
 def _differentiate(plan, trainable):
@@ -853,7 +1041,13 @@ def _differentiate(plan, trainable):
             accumulate(args[1], emit("bmm_dw", [dy, args[0]], shapes[1]))
         elif op == "conv2d":
             accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], attrs))
-            accumulate(args[1], emit("conv2d_dw", [dy, args[0]], shapes[1], attrs))
+            from .kernels_conv import weight_gradient_splits
+            splits = weight_gradient_splits(plan["buffers"][dy]["shape"], shapes[1])
+            if splits > 1:
+                partials = emit("conv2d_dw", [dy, args[0]], [splits, *shapes[1]], {**attrs, "splits": splits})
+                accumulate(args[1], emit("sum_to", [partials], shapes[1]))
+            else:
+                accumulate(args[1], emit("conv2d_dw", [dy, args[0]], shapes[1], attrs))
             if len(args) == 3:
                 reduced = emit("sum_to", [dy], [1, shapes[1][0], 1, 1])
                 bias_gradient = emit("copy", [reduced], shapes[2])
@@ -906,6 +1100,18 @@ def _differentiate(plan, trainable):
             accumulate(args[0], emit("softmax_backward", [dy, out], shapes[0]))
         elif op == "gelu":
             accumulate(args[0], emit("gelu_backward", [dy, args[0]], shapes[0]))
+        elif op in _INPUT_DERIVATIVES:
+            accumulate(args[0], emit(op + "_backward", [dy, args[0]], shapes[0], attrs))
+        elif op == "tanh":
+            accumulate(args[0], emit("tanh_backward", [dy, out], shapes[0]))
+        elif op == "exp":
+            accumulate(args[0], emit("mul", [dy, out], shapes[0]))
+        elif op == "log":
+            accumulate(args[0], emit("divide", [dy, args[0]], shapes[0]))
+        elif op == "max_pool2d":
+            accumulate(args[0], emit("max_pool2d_backward", [dy, args[0]], shapes[0], attrs))
+        elif op == "avg_pool2d":
+            accumulate(args[0], emit("avg_pool2d_backward", [dy], shapes[0], attrs))
         elif op == "sigmoid":
             accumulate(args[0], emit("sigmoid_backward", [dy, out], shapes[0]))
         elif op == "layernorm":

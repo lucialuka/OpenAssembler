@@ -1,51 +1,109 @@
-"""Admission boundaries and native arithmetic for measured CNN reductions."""
+"""Native arithmetic for implicit-GEMM convolutions and NCHW reductions.
+
+Each kernel runs on the PTX interpreter, on OA-scheduled SASS and on SASS
+with poisoned registers (all three must agree bit-for-bit), and is compared
+with an independent float64 reference.
+"""
+import itertools
+import math
+
 import pytest
 
-from openassembler.build import generate
 from openassembler.modelfront.kernels import emit_kernel
-from openassembler.ptx.parse import parse_module
+from tests.test_model_kernels import run
 
 
-ATTRS = {'stride': [1, 1], 'padding': [1, 1], 'dilation': [1, 1]}
+def attrs(stride=1, padding=1, dilation=1):
+    return {'stride': [stride] * 2, 'padding': [padding] * 2, 'dilation': [dilation] * 2}
 
 
-@pytest.mark.parametrize('batch,outputs,channels,height,width', [
-    (2, 12, 3, 23, 29), (2, 12, 12, 23, 29), (8, 32, 3, 32, 32), (8, 32, 32, 32, 32)])
-def test_weight_gradient_parallelism_keeps_full_warps_and_separate_fp32_operations(batch, outputs, channels, height, width):
-    output = [outputs, channels, 3, 3]
-    base = emit_kernel('conv2d_dw', [{'shape': [batch, outputs, height, width]},
-                                    {'shape': [batch, channels, height, width]}], {'shape': output}, ATTRS)
-    assert base.name.startswith('oa_conv_dw_')
-    assert base.grid == ((outputs*channels*9+3)//4, 1, 1) and base.threads == 128
-    code, _, _, _, registers = generate(parse_module(base.ptx).kernels[base.name], 'sm_80', 'opt')
-    assert registers <= 64
-    assert any(text.startswith('FMUL ') for text, _ in code)
-    assert any(text.startswith('FADD ') for text, _ in code)
-    assert not any(text.startswith(('FFMA ', 'ATOM', 'RED')) for text, _ in code)
+def output_size(shape_x, shape_w, a):
+    (_, _, h, w), (_, _, kh, kw) = shape_x, shape_w
+    (sh, sw), (ph, pw), (dh, dw) = a['stride'], a['padding'], a['dilation']
+    return (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1, (w + 2 * pw - dw * (kw - 1) - 1) // sw + 1
 
 
-@pytest.mark.parametrize('shape', [[2, 12, 23, 29], [8, 32, 32, 32]])
-@pytest.mark.parametrize('reduce_batch', [False, True])
-def test_nchw_sum_covers_spatial_and_bias_contracts(shape, reduce_batch):
-    out = [1 if reduce_batch else shape[0], shape[1], 1, 1]
-    base = emit_kernel('sum_to', [{'shape': shape}], {'shape': out})
-    assert base.name.startswith('oa_nchw_sum_')
-    assert base.grid == (((out[0]*out[1])+3)//4, 1, 1)
-    assert base.ptx.count('shfl.sync.bfly.b32') == 5
-    assert base.output == tuple(out) and base.attrs == {}
+def taps(shape_x, shape_w, a):
+    """Yield (n, o, y, x, c, r, s, iy, ix) for every in-bounds product."""
+    n, c, h, w = shape_x
+    o, _, kh, kw = shape_w
+    (sh, sw), (ph, pw), (dh, dw) = a['stride'], a['padding'], a['dilation']
+    oh, ow = output_size(shape_x, shape_w, a)
+    for b, k, y, x, ci, r, s in itertools.product(range(n), range(o), range(oh), range(ow),
+                                                   range(c), range(kh), range(kw)):
+        iy, ix = y * sh - ph + r * dh, x * sw - pw + s * dw
+        if 0 <= iy < h and 0 <= ix < w:
+            yield b, k, y, x, ci, r, s, iy, ix
 
 
-@pytest.mark.parametrize('shape,out', [([3, 12, 23, 29], [1, 12, 1, 1]),
-                                    ([2, 12, 23, 29], [1, 1, 1, 1]),
-                                    ([2, 12, 23, 29], [2, 12, 23, 1])])
-def test_unmeasured_reduction_geometry_keeps_existing_route(shape, out):
-    assert emit_kernel('sum_to', [{'shape': shape}], {'shape': out}).name.startswith('oa_model_')
+CASES = [
+    ((2, 3, 9, 11), (4, 3, 3, 3), attrs()),
+    ((2, 3, 9, 11), (4, 3, 3, 3), attrs(stride=2)),
+    ((1, 2, 8, 9), (3, 2, 3, 3), attrs(padding=2, dilation=2)),
+    ((2, 4, 7, 5), (5, 4, 1, 1), attrs(padding=0)),
+    ((1, 5, 6, 6), (3, 5, 2, 3), attrs(stride=2, padding=0)),
+]
 
 
-def test_unmeasured_stride_and_weight_shape_keep_original_convolution():
-    base = emit_kernel('conv2d_dw', [{'shape': [2, 12, 12, 15]}, {'shape': [2, 3, 23, 29]}],
-                       {'shape': [12, 3, 3, 3]}, {**ATTRS, 'stride': [2, 2]})
-    assert base.name.startswith('oa_model_')
-    pointwise = emit_kernel('conv2d_dw', [{'shape': [2, 12, 23, 29]}, {'shape': [2, 3, 23, 29]}],
-                            {'shape': [12, 3, 1, 1]}, {**ATTRS, 'padding': [0, 0]})
-    assert pointwise.name.startswith('oa_model_')
+@pytest.mark.parametrize('shape_x,shape_w,a', CASES)
+def test_implicit_gemm_convolution_forward_dx_and_dw(shape_x, shape_w, a):
+    n, c, h, w = shape_x
+    o, _, kh, kw = shape_w
+    oh, ow = output_size(shape_x, shape_w, a)
+    shape_y = (n, o, oh, ow)
+    x = [((i * 7) % 13 - 6) * .125 for i in range(math.prod(shape_x))]
+    wt = [((i * 5) % 11 - 5) * .25 for i in range(math.prod(shape_w))]
+    bias = [(i % 3 - 1) * .5 for i in range(o)]
+    gy = [((i * 3) % 7 - 3) * .0625 for i in range(math.prod(shape_y))]
+    y_ref, dx_ref, dw_ref = [0.0] * len(gy), [0.0] * len(x), [0.0] * len(wt)
+    for b, k, oy, ox, ci, r, s, iy, ix in taps(shape_x, shape_w, a):
+        yi = ((b * o + k) * oh + oy) * ow + ox
+        xi = ((b * c + ci) * h + iy) * w + ix
+        wi = ((k * c + ci) * kh + r) * kw + s
+        y_ref[yi] += wt[wi] * x[xi]
+        dx_ref[xi] += gy[yi] * wt[wi]
+        dw_ref[wi] += gy[yi] * x[xi]
+    y_ref = [value + bias[(i // (oh * ow)) % o] for i, value in enumerate(y_ref)]
+
+    spec = lambda shape: {'shape': list(shape)}
+    forward = emit_kernel('conv2d', [spec(shape_x), spec(shape_w), spec([o])], spec(shape_y), a)
+    dx = emit_kernel('conv2d_dx', [spec(shape_y), spec(shape_w)], spec(shape_x), a)
+    dw = emit_kernel('conv2d_dw', [spec(shape_y), spec(shape_x)], spec(shape_w), a)
+    for kernel in (forward, dx, dw):
+        assert kernel.name.startswith('oa_conv_') and kernel.threads == 256
+        assert 'fma.rn.f32' in kernel.ptx
+    assert run(forward, [x, wt, bias]) == pytest.approx(y_ref, rel=1e-5, abs=1e-5)
+    assert run(dx, [gy, wt]) == pytest.approx(dx_ref, rel=1e-5, abs=1e-5)
+    assert run(dw, [gy, x]) == pytest.approx(dw_ref, rel=1e-5, abs=1e-5)
+
+
+@pytest.mark.parametrize('splits', [2, 3, 7])
+def test_split_k_weight_gradient_partials_sum_to_the_full_gradient(splits):
+    shape_x, shape_w, a = (2, 3, 9, 11), (4, 3, 3, 3), attrs(stride=2)
+    n, c, h, w = shape_x
+    o, _, kh, kw = shape_w
+    oh, ow = output_size(shape_x, shape_w, a)
+    shape_y = (n, o, oh, ow)
+    x = [((i * 7) % 13 - 6) * .125 for i in range(math.prod(shape_x))]
+    gy = [((i * 3) % 7 - 3) * .0625 for i in range(math.prod(shape_y))]
+    chunk = -(-(n * oh * ow) // splits)
+    partials = [[0.0] * math.prod(shape_w) for _ in range(splits)]
+    for b, k, oy, ox, ci, r, s, iy, ix in taps(shape_x, shape_w, a):
+        term = (b * oh + oy) * ow + ox
+        partials[term // chunk][((k * c + ci) * kh + r) * kw + s] += (
+            gy[((b * o + k) * oh + oy) * ow + ox] * x[((b * c + ci) * h + iy) * w + ix])
+    spec = lambda shape: {'shape': list(shape)}
+    kernel = emit_kernel('conv2d_dw', [spec(shape_y), spec(shape_x)], spec((splits, *shape_w)),
+                         {**a, 'splits': splits})
+    assert kernel.grid[2] == splits
+    expected = [value for partial in partials for value in partial]
+    assert run(kernel, [gy, x]) == pytest.approx(expected, rel=1e-5, abs=1e-5)
+
+
+@pytest.mark.parametrize('shape,out', [([2, 12, 23, 29], [1, 12, 1, 1]), ([2, 12, 23, 29], [2, 12, 1, 1]),
+                                       ([3, 12, 23, 29], [1, 12, 1, 1]), ([2, 12, 23, 29], [1, 1, 1, 1]),
+                                       ([2, 12, 23, 29], [2, 12, 23, 1])])
+def test_every_nchw_reduction_geometry_uses_a_parallel_reduction(shape, out):
+    kernel = emit_kernel('sum_to', [{'shape': shape}], {'shape': out})
+    assert kernel.name.split('_')[1] in ('column', 'warp', 'block')
+    assert kernel.output == tuple(out) and kernel.attrs == {}

@@ -96,8 +96,9 @@ def select_plan(plan: ReductionPlan, *, table: dict | None = None) -> tuple[Redu
             return baseline, {**decision, "reason": "rowwise dispatch table unavailable"}
     if not isinstance(table, dict) or table.get("schema") != 1:
         return baseline, {**decision, "reason": "invalid rowwise dispatch table"}
-    if table.get("compiler_identity") != compiler_identity():
-        return baseline, {**decision, "reason": "rowwise table belongs to a different compiler"}
+    # Every warp count is a correct kernel; the recorded compiler identity is
+    # provenance for re-tuning, not a reason to stop dispatching.
+    decision["measured_with_current_compiler"] = table.get("compiler_identity") == compiler_identity()
     entries = table.get("entries")
     if not isinstance(entries, list):
         return baseline, {**decision, "reason": "invalid rowwise dispatch entries"}

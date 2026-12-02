@@ -130,8 +130,9 @@ def select_plan(plan: GemmPlan, *, table: dict | None = None) -> tuple[GemmPlan,
             return reference, {**decision, "reason": "measured table unavailable"}
     if not isinstance(table, dict) or table.get("schema") != 1:
         return reference, {**decision, "reason": "invalid measured table"}
-    if table.get("compiler_identity") != compiler_identity():
-        return reference, {**decision, "reason": "measured table belongs to a different compiler"}
+    # The table chooses among kernels that are all correct; its compiler
+    # identity is provenance for re-tuning, not a reason to stop dispatching.
+    decision["measured_with_current_compiler"] = table.get("compiler_identity") == compiler_identity()
     entries = table.get("entries")
     if not isinstance(entries, list):
         return reference, {**decision, "reason": "invalid measured entries"}

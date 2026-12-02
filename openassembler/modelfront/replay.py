@@ -21,8 +21,13 @@ class TrainingReplay:
         if isinstance(learning_rate, bool) or not math.isfinite(learning_rate) or learning_rate < 0:
             raise ValueError('learning rate must be finite and nonnegative')
         from .optimizer import optimizer_options
-        if plan.get("index_domains") or plan.get("loss") == "cross_entropy" or optimizer_options(plan.get("optimizer")) != {"name":"sgd"}:
-            raise ValueError("indexed inputs, cross_entropy and nondefault optimizers require direct execution")
+        # Optimizer scalars that change per step (Adam's bias correction) would
+        # be frozen into the capture; the runtime's own graphs patch them.
+        if optimizer_options(plan.get("optimizer")) != {"name":"sgd"}:
+            raise ValueError("nondefault optimizers require direct execution")
+        # Replay skips Runtime.forward's host validation of EmbeddingBag offsets.
+        if plan.get("ragged_domains"):
+            raise ValueError("EmbeddingBag offsets require direct execution")
         self.runtime = Runtime(plan, weights, root)
         self.runtime._checkpoint_replay_owner = True
         self.inputs, self.target = dict(inputs), target
@@ -61,7 +66,7 @@ class TrainingReplay:
                 self._ledger = list(self.runtime.launch_ledger)
             for name, tensor in {**self.inputs, '@target': target,
                                  **{'@weight/' + n: t for n, t in self._weights.items()}}.items():
-                self._external[name] = (tensor, tensor.data_ptr(), tuple(tensor.shape), tensor.device)
+                self._external[name] = (tensor, tensor.data_ptr(), tuple(tensor.shape), tensor.device, tensor.dtype)
             self._versions = {n: t._version for n, t in self._weights.items()}
         except Exception:
             self.close()
@@ -93,14 +98,15 @@ class TrainingReplay:
                 raise RuntimeError('native training replay parameter binding changed; prepare a new replay')
         if torch.cuda.current_stream(runtime._device).cuda_stream != runtime._stream_id:
             raise ValueError('native training replay requires its initialization CUDA stream')
-        for name, (tensor, pointer, shape, device) in self._external.items():
+        for name, (tensor, pointer, shape, device, dtype) in self._external.items():
             if (tensor.data_ptr() != pointer or tuple(tensor.shape) != shape or tensor.device != device
-                    or str(tensor.dtype) != 'torch.float32' or not tensor.is_contiguous()):
+                    or tensor.dtype != dtype or not tensor.is_contiguous()):
                 raise ValueError('native training replay external storage changed: ' + name)
         for name, tensor in self._weights.items():
             if tensor._version != self._versions[name]:
                 raise RuntimeError('native training replay parameter changed outside replay: ' + name)
-        for tensor, _, _, _ in self._external.values():
+        runtime.check_status()
+        for tensor, *_ in self._external.values():
             tensor.record_stream(runtime._stream)
         with torch.cuda.device(runtime._device), runtime._context_scope():
             self._graph.replay()

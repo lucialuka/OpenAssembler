@@ -70,7 +70,8 @@ def test_keyword_matmul_capture_and_out_mutation_rejection():
         capture_model(Mutating(),(torch.ones(2,3),torch.ones(4,3,5),torch.zeros(4,2,5)))
 
 
-@pytest.mark.parametrize('source,target',[((),(2,3)),((3,),(2,3)),((1,3,1),(2,3,5)),((2,1,2,3),(2,4,2,3))])
+@pytest.mark.parametrize('source,target',[((),(2,3)),((3,),(2,3)),((1,3,1),(2,3,5)),((2,1,2,3),(2,4,2,3)),
+                                          ((3,),(1,1,1,2,3)),((2,1,3,1,2),(2,2,3,2,2))])
 def test_broadcast_copy_encodes_and_preserves_bits(source,target):
     from backend_harness import compile_and_diff
     # Signed zero and ordinary finite FP32 values must pass through unmodified.
@@ -86,7 +87,7 @@ def test_broadcast_copy_encodes_and_preserves_bits(source,target):
 @pytest.mark.parametrize('source,target,kind,attrs',[
     ((2,3),(3,2),'f32',{}), ((2,3),(3,),'f32',{}),
     ((3,),(2,3),'i64',{}), ((3,),(2,3),'bool',{}),
-    ((3,),(1,1,1,2,3),'f32',{}), ((3,),(2,3),'f32',{'axis':0}),
+    ((3,),(1,1,1,1,1,1,1,2,3),'f32',{}), ((3,),(2,3),'f32',{'axis':0}),
 ])
 def test_broadcast_copy_rejects_invalid_contracts(source,target,kind,attrs):
     with pytest.raises(ValueError):

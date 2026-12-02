@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from openassembler.emu.operands import Label, Operand, Pred, parse, split_operands
 
@@ -79,7 +78,3 @@ def load_listing(text: str, kernel: str | None = None) -> Program:
             prog.labels[name] = addr
         pending.clear()
     return prog
-
-
-def load_sass_file(path: Path) -> Program:
-    return load_listing(Path(path).read_text())

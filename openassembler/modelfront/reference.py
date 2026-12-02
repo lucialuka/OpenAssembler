@@ -10,6 +10,8 @@ from __future__ import annotations
 import math
 
 from .graph import ModelGraphError, _torch
+from .kernels_pointwise import POINTWISE_OPS, reference as pointwise_reference
+from .kernels_pool import POOL_OPS, reference as pool_reference
 
 
 class CPUReference:
@@ -63,6 +65,16 @@ class CPUReference:
             elif op == "conv2d_dx":
                 result = torch.nn.grad.conv2d_input(dims, xs[1], xs[0], stride=attrs["stride"],
                                                     padding=attrs["padding"], dilation=attrs["dilation"], groups=1)
+            elif op == "conv2d_dw" and attrs.get("splits", 1) > 1:
+                # Partial z sums the reduction terms (n, oh, ow) in chunk z.
+                splits, kh, kw = attrs["splits"], dims[-2], dims[-1]
+                columns = torch.nn.functional.unfold(xs[1], (kh, kw), dilation=attrs["dilation"],
+                                                     padding=attrs["padding"], stride=attrs["stride"])
+                columns = columns.permute(1, 0, 2).reshape(columns.shape[1], -1)
+                gradient = xs[0].permute(1, 0, 2, 3).reshape(xs[0].shape[1], -1)
+                chunk = -(-gradient.shape[1] // splits)
+                result = torch.stack([self._matrix(gradient[:, z*chunk:(z+1)*chunk], columns[:, z*chunk:(z+1)*chunk].t())
+                                      for z in range(splits)]).reshape(dims)
             elif op == "conv2d_dw":
                 result = torch.nn.grad.conv2d_weight(xs[1], dims, xs[0], stride=attrs["stride"],
                                                      padding=attrs["padding"], dilation=attrs["dilation"], groups=1)
@@ -125,6 +137,10 @@ class CPUReference:
                 result = xs[0].t().contiguous()
             elif op == "permute":
                 result = xs[0].permute(attrs["axes"]).contiguous()
+            elif op in POINTWISE_OPS:
+                result = pointwise_reference(op, xs, attrs)
+            elif op in POOL_OPS:
+                result = pool_reference(op, xs, attrs, dims)
             elif op == "softmax":
                 result = torch.softmax(xs[0], dim=-1)
             elif op == "softmax_backward":

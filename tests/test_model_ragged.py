@@ -112,6 +112,14 @@ def test_runtime_checks_full_int64_indices(ids):
         rt.forward({'indices': torch.tensor(ids), 'offsets': torch.tensor([0, 2, 3])})
 
 
+def test_graph_replay_rejects_ragged_plans(tmp_path):
+    # Replay bypasses Runtime.forward, the only place bag offsets are validated.
+    from openassembler.modelfront.replay import TrainingReplay
+    plan = capture_model(Bags(), (torch.tensor([1, 6, 1]), torch.tensor([0, 2, 3])))
+    with pytest.raises(ValueError, match='EmbeddingBag offsets require direct execution'):
+        TrainingReplay(plan, {}, tmp_path, {}, None)
+
+
 @pytest.mark.parametrize('options', [{'mode': 'max'}, {'padding_idx': 0}, {'sparse': True},
                                      {'scale_grad_by_freq': True}, {'max_norm': 1.0}])
 def test_unsupported_semantics_reject(options):

@@ -153,8 +153,9 @@ def emit_wide_cross_entropy(op, inputs, output, attrs=None):
     rows,width=shapes[0]
     signature=dict(op=op,inputs=shapes,output=out,attrs={})
     name='oa_model_'+hashlib.sha256(canonical(signature)).hexdigest()[:20]
-    lines=[f'.visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 output) {{',
-           '.reg .b32 %r<16>; .reg .b64 %d<12>; .reg .f32 %f<12>; .reg .pred %p<4>;',
+    params = '.param .u64 a0,.param .u64 a1,.param .u64 output' + (',.param .u64 status' if op == 'ce_rows' else '')
+    lines=[f'.visible .entry {name}({params}) {{',
+           '.reg .b32 %r<64>; .reg .b64 %d<16>; .reg .f32 %f<12>; .reg .pred %p<8>;',
            'ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[output];',
            'mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; and.b32 %r2,%r0,31; shr.u32 %r3,%r0,5;',
            f'mad.lo.u32 %r4,%r1,4,%r3; setp.ge.u32 %p0,%r4,{rows}; @%p0 bra done;',
@@ -176,10 +177,12 @@ def emit_wide_cross_entropy(op, inputs, output, attrs=None):
         lines += [f'shfl.sync.bfly.b32 %f2,%f3,{delta},31,0xffffffff;', 'add.rn.f32 %f3,%f3,%f2;']
     lines += ['mul.wide.u32 %d3,%r4,8; add.u64 %d4,%d1,%d3; ld.global.u64 %d5,[%d4]; cvt.u32.u64 %r8,%d5;']
     if op=='ce_rows':
-        lines += ['setp.ne.u32 %p1,%r2,0; @%p1 bra done;',
+        from .kernels_semantics import checked_index
+        checked_index(lines, '%d5', width)
+        lines += ['cvt.u32.u64 %r8,%d5; setp.ne.u32 %p1,%r2,0; @%p1 bra done;',
                   'add.u32 %r7,%r5,%r8; mul.wide.u32 %d3,%r7,4; add.u64 %d4,%d0,%d3; ld.global.f32 %f1,[%d4];',
                   f'lg2.approx.ftz.f32 %f2,%f3; mul.rn.f32 %f2,%f2,{_float(math.log(2))};',
-                  'sub.rn.f32 %f1,%f0,%f1; add.rn.f32 %f1,%f1,%f2;',
+                  'sub.rn.f32 %f1,%f0,%f1; add.rn.f32 %f1,%f1,%f2; @!%p7 mov.f32 %f1,0f7fc00000;',
                   'mul.wide.u32 %d3,%r4,4; add.u64 %d4,%d2,%d3; st.global.f32 [%d4],%f1;']
     else:
         lines += ['rcp.approx.ftz.f32 %f4,%f3; mov.u32 %r6,%r2;', 'grad_loop:',

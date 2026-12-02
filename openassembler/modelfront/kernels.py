@@ -1,8 +1,8 @@
-"""Shape-specialized FP32 baseline kernels for the native tensor graph route.
+"""FP32 kernels for the native tensor graph route.
 
-These deliberately simple kernels establish semantic coverage. They do not use
-tensor cores or claim competitive matrix multiplication performance. In particular
-all indexing avoids the backend's unvalidated runtime division/remainder path.
+Simple elementwise operators are emitted here; matrix products and reductions
+are delegated to the shape-general kernels in ``kernels_general``. Indexing
+uses only constant divisors (no runtime division/remainder).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import struct
 from pathlib import Path
 
 
-MAX_ELEMENTS = 16 * 1024 * 1024
+MAX_ELEMENTS = 1 << 28  # 1 GiB of FP32; element indices stay 32-bit, byte offsets 64-bit
 OPS = frozenset({"linear", "linear_dx", "linear_dw", "bias_grad", "relu",
                  "relu_backward", "add", "mul", "copy", "transpose2d", "fill",
                  "sgd", "mse", "mse_grad", "softmax", "softmax_backward", "gelu", "gelu_backward"})
@@ -75,6 +75,12 @@ def emit_kernel(op, inputs, output, attrs=None):
         return emit_wide_cross_entropy(op,inputs,output,attrs)
     if op in COVERAGE_OPS:
         return emit_coverage_kernel(op, inputs, output, attrs)
+    from .kernels_pointwise import POINTWISE_OPS, emit_pointwise_kernel
+    if op in POINTWISE_OPS:
+        return emit_pointwise_kernel(op, inputs, output, attrs)
+    from .kernels_pool import POOL_OPS, emit_pool_kernel
+    if op in POOL_OPS:
+        return emit_pool_kernel(op, inputs, output, attrs)
     from .kernels_ragged import RAGGED_OPS, emit_ragged_kernel
     if op in RAGGED_OPS:
         return emit_ragged_kernel(op, inputs, output, attrs)
@@ -157,6 +163,14 @@ def emit_kernel(op, inputs, output, attrs=None):
         if key in attrs:
             _float(attrs[key])
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
+    if op in ("linear", "linear_dx", "linear_dw", "bias_grad", "mse"):
+        # Matrix products and reductions use the shape-general kernels; the
+        # stub only carries the validated contract (names derive from it).
+        from .kernels_general import block_sum, column_sum, gemm
+        stub = KernelSpec("", op, shapes, out, attrs, (1, 1, 1), 1, "")
+        if op == "mse":
+            return block_sum(stub, math.prod(shapes[0]), "sqdiff", 1 / math.prod(shapes[0]))
+        return column_sum(stub, *shapes[0]) if op == "bias_grad" else gemm(stub)
     name = "oa_model_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     params = [f".param .u64 a{i}" for i in range(len(shapes))] + [".param .u64 output"]
     if op == "sgd":
@@ -165,98 +179,41 @@ def emit_kernel(op, inputs, output, attrs=None):
              ".reg .b32 %r<16>; .reg .b64 %d<16>; .reg .f32 %f<8>; .reg .pred %p<4>;"]
     for i in range(len(shapes)):
         lines.append(f"ld.param.u64 %d{i},[a{i}];")
-    lines.append("ld.param.u64 %d3,[output];")
-    lines += ["mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
-              "mad.lo.u32 %r2,%r1,128,%r0;"]
+    lines += ["ld.param.u64 %d3,[output];", "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
+              "mad.lo.u32 %r2,%r1,128,%r0;", f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;"]
     grid, threads = ((count+127)//128, 1, 1), 128
 
     def load(base, index, dest):
         lines.extend([f"mul.wide.u32 %d8,{index},4; add.u64 %d9,%d{base},%d8;",
                       f"ld.global.f32 %f{dest},[%d9];"])
 
-    def store(index, value="%f0"):
-        lines.extend([f"mul.wide.u32 %d8,{index},4; add.u64 %d9,%d3,%d8;",
-                      f"st.global.f32 [%d9],{value};"])
-
-    if op in ("linear", "linear_dx", "linear_dw", "transpose2d"):
-        if out[0] > 65535:
-            raise ValueError("matrix output rows exceed CUDA grid-y limit")
+    if op == "transpose2d":
+        # out[r][c] = in[c][r] over a flat 1-D grid (no grid-y row limit).
         rows, cols = out
-        grid = ((cols+127)//128, rows, 1)
-        lines += ["mov.u32 %r3,%ctaid.y;", f"setp.ge.u32 %p0,%r2,{cols}; @%p0 bra done;"]
-        if op == "transpose2d":
-            lines += [f"mad.lo.u32 %r7,%r2,{rows},%r3;"]
-            load(0, "%r7", 0)
-        else:
-            length = k if op == "linear" else n if op == "linear_dx" else m
-            lines += ["mov.f32 %f0,0f00000000; mov.u32 %r6,0;", "loop:"]
-            if op == "linear":
-                lines += [f"mad.lo.u32 %r7,%r3,{k},%r6;", f"mad.lo.u32 %r8,%r2,{k},%r6;"]
-            elif op == "linear_dx":
-                lines += [f"mad.lo.u32 %r7,%r3,{n},%r6;", f"mad.lo.u32 %r8,%r6,{k},%r2;"]
-            else:
-                lines += [f"mad.lo.u32 %r7,%r6,{n},%r3;", f"mad.lo.u32 %r8,%r6,{k},%r2;"]
-            load(0, "%r7", 1); load(1, "%r8", 2)
-            lines += ["mul.rn.f32 %f3,%f1,%f2; add.rn.f32 %f0,%f0,%f3;",
-                      f"add.u32 %r6,%r6,1; setp.lt.u32 %p1,%r6,{length}; @%p1 bra loop;"]
-            if op == "linear" and len(shapes) == 3:
-                load(2, "%r2", 1)
-                lines += ["add.rn.f32 %f0,%f0,%f1;"]
-        lines += [f"mad.lo.u32 %r9,%r3,{cols},%r2;"]
-        store("%r9")
-    elif op in ("bias_grad", "mse"):
-        length = shapes[0][0] if op == "bias_grad" else math.prod(shapes[0])
-        if op == "mse":
-            grid, threads = (1, 1, 1), 1
-            lines += ["mov.u32 %r2,0;"]
-        lines += [f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
-                  "mov.f32 %f0,0f00000000; mov.u32 %r6,0;", "loop:"]
-        if op == "bias_grad":
-            lines += [f"mad.lo.u32 %r7,%r6,{shapes[0][1]},%r2;"]
-            load(0, "%r7", 1)
-        else:
-            load(0, "%r6", 1); load(1, "%r6", 2)
-            lines += ["sub.rn.f32 %f1,%f1,%f2; mul.rn.f32 %f1,%f1,%f1;"]
-        lines += ["add.rn.f32 %f0,%f0,%f1;", f"add.u32 %r6,%r6,1; setp.lt.u32 %p1,%r6,{length}; @%p1 bra loop;"]
-        if op == "mse":
-            lines += [f"mul.rn.f32 %f0,%f0,{_float(1/length)};"]
-        store("%r2")
+        lines += [f"div.u32 %r3,%r2,{cols}; rem.u32 %r4,%r2,{cols}; mad.lo.u32 %r7,%r4,{rows},%r3;"]
+        load(0, "%r7", 0)
     else:
-        lines += [f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;"]
         for i in range(min(len(shapes), 2)):
             load(i, "%r2", i)
-        if op == "fill":
-            lines += [f"mov.f32 %f0,{_float(attrs.get('value', 1.0))};"]
-        elif op == "relu":
-            lines += ["max.f32 %f0,%f0,0f00000000;"]
-        elif op == "relu_backward":
-            lines += ["setp.gt.f32 %p1,%f1,0f00000000; selp.f32 %f0,%f0,0f00000000,%p1;"]
-        elif op in ("add", "mul"):
-            if len(shapes) == 1:
-                lines += [f"mov.f32 %f1,{_float(attrs['scalar'])};"]
-            lines += [f"{op}.rn.f32 %f0,%f0,%f1;"]
-        elif op == "sgd":
-            lines += ["ld.param.f32 %f2,[rate]; mul.rn.f32 %f1,%f1,%f2; sub.rn.f32 %f0,%f0,%f1;"]
-        elif op == "mse_grad":
-            lines += [f"sub.rn.f32 %f0,%f0,%f1; mul.rn.f32 %f0,%f0,{_float(2/count)};"]
-            if len(shapes) == 3:
-                lines += ["ld.global.f32 %f1,[%d2]; mul.rn.f32 %f0,%f0,%f1;"]
-        store("%r2")
-    lines += ["done:", "ret;", "}"]
-    kernel = KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
-    if op in ("linear", "linear_dx", "linear_dw"):
-        from .kernels_matmul import select as select_matrix_kernel
-        return select_matrix_kernel(kernel)
-    if op == 'mse':
-        from .kernels_training import warp_mse
-        from .kernels_loss import ORDERED_MSE_ELEMENTS, PARALLEL_MSE_SHAPES, ordered_mse, parallel_mse
-        elements=math.prod(shapes[0])
-        if shapes[0] in PARALLEL_MSE_SHAPES:return warp_mse(kernel)
-        if elements in ORDERED_MSE_ELEMENTS:return ordered_mse(kernel)
-    if op == 'bias_grad':
-        from .kernels_training import BIAS_REDUCTION_SHAPES, bias_reduce
-        if shapes[0] in BIAS_REDUCTION_SHAPES:return bias_reduce(kernel)
-    return kernel
+    if op == "fill":
+        lines += [f"mov.f32 %f0,{_float(attrs.get('value', 1.0))};"]
+    elif op == "relu":
+        lines += ["max.f32 %f0,%f0,0f00000000;"]
+    elif op == "relu_backward":
+        lines += ["setp.gt.f32 %p1,%f1,0f00000000; selp.f32 %f0,%f0,0f00000000,%p1;"]
+    elif op in ("add", "mul"):
+        if len(shapes) == 1:
+            lines += [f"mov.f32 %f1,{_float(attrs['scalar'])};"]
+        lines += [f"{op}.rn.f32 %f0,%f0,%f1;"]
+    elif op == "sgd":
+        lines += ["ld.param.f32 %f2,[rate]; mul.rn.f32 %f1,%f1,%f2; sub.rn.f32 %f0,%f0,%f1;"]
+    elif op == "mse_grad":
+        lines += [f"sub.rn.f32 %f0,%f0,%f1; mul.rn.f32 %f0,%f0,{_float(2/count)};"]
+        if len(shapes) == 3:
+            lines += ["ld.global.f32 %f1,[%d2]; mul.rn.f32 %f0,%f0,%f1;"]
+    lines += ["mul.wide.u32 %d8,%r2,4; add.u64 %d9,%d3,%d8;", "st.global.f32 [%d9],%f0;",
+              "done:", "ret;", "}"]
+    return KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
 
 
 def tensor_specs(plan):
@@ -464,13 +421,13 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
               "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
               "cubin": cubin_path.relative_to(root).as_posix(), "cubin_sha256": hashlib.sha256(raw).hexdigest(),
               "kernels": records, "steps": steps,
-              "numerical_contract": "FP32 separate multiply/add; deterministic shape-selected reductions; finite bounded inputs; no tensor-core substitution"}
+              "numerical_contract": "FP32 storage; FP32 FMA matrix accumulation in K order; deterministic parallel reductions; finite bounded inputs; no tensor-core substitution"}
     recipes = tensor_recipes(plan,specs)
     if recipes:
         from .kernels_tensor import build_tensor_kernels
         ledger["tensor_kernels"] = build_tensor_kernels(root,recipes.values(),sass_listings=sass_listings)
         ledger["tensor_recipes"] = {name:recipe_record(recipe) for name,recipe in recipes.items()}
-        ledger["numerical_contract"] = "FP16 RNE operands and FP32 tensor accumulation/output; straight-through cast derivative; deterministic shape-selected FP32 reductions"
+        ledger["numerical_contract"] = "FP16 RNE operands and FP32 tensor accumulation/output; straight-through cast derivative; deterministic parallel FP32 reductions"
     (root / "plan.json").write_bytes(canonical(plan))
     (root / "native-ledger.json").write_bytes(canonical(ledger))
     if weights is not None:

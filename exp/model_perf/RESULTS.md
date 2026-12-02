@@ -14,19 +14,27 @@ retains the original numerical and measurement contracts.
 
 ### Implemented selection
 
-The [CNN experiment](cnn_reductions.py) maps four independent output reductions
+> **Superseded (December 2026).** The shape-gated kernels below were replaced
+> by shape-general implementations: register-tiled GEMM, deterministic
+> reductions and implicit-GEMM convolution in
+> [`kernels_general.py`](../../openassembler/modelfront/kernels_general.py) and
+> [`kernels_conv.py`](../../openassembler/modelfront/kernels_conv.py). The
+> campaign scripts that measured the shape-gated kernels were removed with
+> them; their recorded evidence stays under `evidence/`.
+
+The CNN experiment (`cnn_reductions.py`, removed) mapped four independent output reductions
 to four warps per CTA. Each lane accumulates every 32nd term, followed by five
-fixed butterfly shuffles. The [production implementation](../../openassembler/modelfront/kernels_conv_reductions.py)
-selects only the four measured 3×3 convolution-weight-gradient geometries and
+fixed butterfly shuffles. The production implementation (`kernels_conv_reductions.py`, removed)
+selected only the four measured 3×3 convolution-weight-gradient geometries and
 spatial/batch-spatial sums for NCHW `(2,12,23,29)` and `(8,32,32,32)`.
 Stride/padding/dilation must be `(1,1)/(1,1)/(1,1)` for the convolution path.
 Other geometries keep the preceding route. There are no atomics or extra
 launches. Reduction association changes; the existing tolerances remain fixed.
 
-The [matrix experiment](register_matmul.py) gives each thread eight ordered
+The matrix experiment (`register_matmul.py`, removed) gave each thread eight ordered
 FP32 accumulators, with a 32×32×8 CTA tile and 2,176 bytes of static shared
-storage. The [production implementation](../../openassembler/modelfront/kernels_register_matmul.py)
-selects effective linear `(M,N,K)` dimensions `(256,768,256)`, `(128,768,128)`
+storage. The production implementation (`kernels_register_matmul.py`, removed)
+selected effective linear `(M,N,K)` dimensions `(256,768,256)`, `(128,768,128)`
 and `(256,256,768)`, including optional post-product bias. Separate multiply/add
 instructions preserve K order; no FMA, TF32, FP16 conversion or Tensor Core
 operation is introduced. Small, odd and neighboring shapes retain their old
@@ -126,15 +134,14 @@ are unchanged.
 Reproduce from the repository root:
 
 ```sh
-modal run exp/model_perf/modal_run.py --phase cnn-kernels
-modal run exp/model_perf/modal_run.py --phase matrix-register
-modal run exp/model_perf/modal_run.py --phase cnn-integrated
-modal run exp/model_perf/modal_run.py --phase matrix-integrated
-modal run exp/model_perf/modal_run.py --phase matrix-model
 modal run exp/model_perf/modal_run.py --phase cnn-tests
-python -m exp.model_perf.audit_whole_stack_perf --cnn exp/model_perf/runs/CNN_RUN --model exp/model_perf/runs/MODEL_RUN --matrix exp/model_perf/runs/MATRIX_RUN --output audit.json
 python -m pytest -q --ignore=tests/whole_stack_tests
 ```
+
+The `cnn-kernels`, `matrix-*` and `cnn-integrated` phases and the
+`audit_whole_stack_perf` audit measured the retired shape-gated kernels and were
+removed with them. Current whole-stack comparisons against eager PyTorch and
+Inductor/Triton run through `exp/triton_parity/run_modal.py`.
 
 Remaining priorities are concrete. Standard CNN profiler activities are now
 dominated by convolution input gradients (~2.51 and 0.53 ms) and the second

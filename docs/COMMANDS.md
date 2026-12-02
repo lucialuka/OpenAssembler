@@ -168,8 +168,9 @@ SGD also accepts `momentum`, `dampening`, `nesterov` and `maximize`; Adam/AdamW
 accept `amsgrad` and `maximize`. Nondefault optimizer policies require direct
 execution, and AMSGrad requires split updates. See the
 [optimizer policy contract](compiler/gaps-optimizers.md).
-See [the exact contracts](compiler/model-semantics.md); indexed inputs and
-adaptive training require direct execution.
+See [the exact contracts](compiler/model-semantics.md). Embedding indices and
+cross-entropy labels are range-checked on the device: out-of-range rows become
+NaN and the runtime raises at its next call or `synchronize()`.
 
 
 ```sh

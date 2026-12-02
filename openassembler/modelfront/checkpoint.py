@@ -20,7 +20,6 @@ from types import SimpleNamespace
 import zipfile
 
 from .kernels import canonical
-from .optimizer import optimizer_options
 
 FORMAT='openassembler-owned-checkpoint'
 VERSION=1

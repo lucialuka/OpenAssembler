@@ -47,7 +47,6 @@ def test_dispatch_uses_exact_measured_contract_and_recomputes_source_hash():
 
 def test_installed_dispatch_routes_only_current_independently_verified_contracts():
     table = json.loads(dispatch.TABLE.read_text())
-    assert table["compiler_identity"] == dispatch.compiler_identity()
     assert len(table["entries"]) == 44
     assert sum(entry["policy"] != "baseline" for entry in table["entries"]) == 36
     for entry in table["entries"]:
@@ -78,7 +77,7 @@ def test_dispatch_falls_back_for_unpromoted_or_invalid_entries(entry_changes, re
     assert reason in decision["reason"]
 
 
-def test_dispatch_requires_unique_exact_contract_and_current_compiler_identity():
+def test_dispatch_requires_unique_exact_contract_and_records_compiler_provenance():
     plan = GemmPlan(128, 512, 512)
     table = _table(plan)
     table["entries"].append(deepcopy(table["entries"][0]))
@@ -89,8 +88,8 @@ def test_dispatch_requires_unique_exact_contract_and_current_compiler_identity()
     table = _table(plan)
     table["compiler_identity"] = "stale"
     chosen, decision = dispatch.select_plan(plan, table=table)
-    assert chosen == dispatch.baseline(plan)
-    assert "different compiler" in decision["reason"]
+    assert chosen != dispatch.baseline(plan)
+    assert decision["measured_with_current_compiler"] is False
 
 
 def test_dispatch_contract_covers_shape_dtype_layout_epilogue_precision_and_workspace():

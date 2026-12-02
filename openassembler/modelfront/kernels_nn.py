@@ -28,8 +28,11 @@ def emit_nn_kernel(op, inputs, output, attrs=None):
         raise ValueError("neural operator requires matching FP32 tensor shapes and exact input count")
     if attrs:
         raise ValueError(f"unsupported {op} attributes: {sorted(attrs)}")
-    if op.startswith("softmax") and (not out or out[-1] > 1024):
-        raise ValueError("native softmax requires last-dimension width in [1,1024]")
+    if op.startswith("softmax") and not out:
+        raise ValueError("native softmax requires a last dimension")
+    if op.startswith("softmax") and out[-1] > 1024:
+        from .kernels_general import wide_rows
+        return wide_rows(KernelSpec("", op, shapes, out, attrs, (1, 1, 1), 1, ""))
     signature = {"op":op,"inputs":shapes,"output":out,"attrs":attrs}
     name = "oa_model_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     params = [f".param .u64 a{i}" for i in range(len(shapes))]+[".param .u64 output"]
@@ -155,8 +158,8 @@ def _emit_sigmoid_kernel(op, inputs, output, attrs=None):
 def _emit_norm_kernel(op,inputs,output,attrs=None):
     from .kernels import KernelSpec,_float,canonical,shape_of
     shapes=tuple(shape_of(x) for x in inputs);out=shape_of(output);attrs=dict(attrs or {})
-    if not shapes or not shapes[0] or shapes[0][-1]>1024:
-        raise ValueError("native normalization needs a last dimension of width 1..1024")
+    if not shapes or not shapes[0]:
+        raise ValueError("native normalization needs a last dimension")
     width=shapes[0][-1];rows=math.prod(shapes[0][:-1]);chunks=(width+31)//32;tail=width%32
     if op.startswith("layernorm"):
         if set(attrs)-{"epsilon"}:raise ValueError("unsupported LayerNorm attributes")
@@ -172,26 +175,23 @@ def _emit_norm_kernel(op,inputs,output,attrs=None):
         elif op=="channel_mul":valid=len(shapes)==2 and out==shapes[0] and shapes[1]==(width,)
         else:valid=len(shapes) in (2,3) and out==shapes[0] and all(s==(width,) for s in shapes[1:])
         if not valid:raise ValueError(f"{op} has invalid tensor shapes")
+    base=KernelSpec("",op,shapes,out,attrs,(1,1,1),1,"")
+    if op in ("channel_sum","channel_grad"):
+        from .kernels_general import column_sum
+        return column_sum(base,rows,width,product=op=="channel_grad")
+    if op.startswith("layernorm") and width>1024:
+        from .kernels_general import wide_rows
+        return wide_rows(base,epsilon=epsilon)
     name="oa_model_"+hashlib.sha256(canonical({"op":op,"inputs":shapes,"output":out,"attrs":attrs})).hexdigest()[:20]
     params=[f".param .u64 a{i}" for i in range(len(shapes))]+[".param .u64 output"]
     lines=[f".visible .entry {name}({','.join(params)}) {{",
            ".reg .b32 %r<16>; .reg .b64 %d<16>; .reg .f32 %f<150>; .reg .pred %p<4>;"]
     for i in range(len(shapes)):lines+=[f"ld.param.u64 %d{i},[a{i}];"]
     lines+=["ld.param.u64 %d3,[output]; mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;"]
-    if op in ("channel_sum","channel_grad"):
-        grid,threads=((width+127)//128,1,1),128
-        lines += [f"mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{width}; @%p0 bra done;",
-                  "mov.u32 %r3,0; mov.f32 %f0,0f00000000;", "loop:",
-                  f"mad.lo.u32 %r4,%r3,{width},%r2; mul.wide.u32 %d4,%r4,4; add.u64 %d5,%d0,%d4;",
-                  "ld.global.f32 %f1,[%d5];"]
-        if op=="channel_grad":lines += ["add.u64 %d6,%d1,%d4; ld.global.f32 %f2,[%d6]; mul.rn.f32 %f1,%f1,%f2;"]
-        lines += ["add.rn.f32 %f0,%f0,%f1;",f"add.u32 %r3,%r3,1; setp.lt.u32 %p1,%r3,{rows}; @%p1 bra loop;",
-                  "mul.wide.u32 %d4,%r2,4; add.u64 %d5,%d3,%d4; st.global.f32 [%d5],%f0;"]
-    elif op in ("channel_affine","channel_mul"):
-        if rows>65535:raise ValueError("channel rows exceed CUDA grid-y")
-        grid,threads=((width+127)//128,rows,1),128
-        lines += [f"mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{width}; @%p0 bra done;",
-                  f"mov.u32 %r3,%ctaid.y; mad.lo.u32 %r4,%r3,{width},%r2;",
+    if op in ("channel_affine","channel_mul"):
+        grid,threads=((rows*width+127)//128,1,1),128
+        lines += [f"mad.lo.u32 %r4,%r1,128,%r0; setp.ge.u32 %p0,%r4,{rows*width}; @%p0 bra done;",
+                  f"rem.u32 %r2,%r4,{width};",
                   "mul.wide.u32 %d4,%r4,4; add.u64 %d5,%d0,%d4; add.u64 %d6,%d3,%d4;",
                   "mul.wide.u32 %d7,%r2,4; add.u64 %d8,%d1,%d7;",
                   "ld.global.f32 %f0,[%d5]; ld.global.f32 %f1,[%d8]; mul.rn.f32 %f0,%f0,%f1;"]

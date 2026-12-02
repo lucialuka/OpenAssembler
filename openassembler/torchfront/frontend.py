@@ -4,15 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import base64
-import os
 from pathlib import Path, PurePosixPath
 import shlex
 import tomllib
 import zipfile
 import io
-import subprocess
-import sys
-import tempfile
 import time
 
 from .archive import MAX_BYTES, MAX_FILES, pack, unpack
@@ -118,18 +114,6 @@ def safe_name(root: Path) -> str:
     import re
     name = re.sub(r'[^A-Za-z0-9_.-]+', '-', Path(root).resolve().name).strip('-.') or 'application'
     return name[:80]
-
-
-def decode_result(text: str) -> dict:
-    try:
-        result = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ApplicationError(f"application worker returned invalid JSON: {exc}") from None
-    if not isinstance(result, dict):
-        raise ApplicationError('application worker response must be a JSON object')
-    if 'error' in result:
-        raise ApplicationError(result['error'][-16000:])
-    return result
 
 
 def artifact_files(blob: bytes) -> dict[str, bytes]:

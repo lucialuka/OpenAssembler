@@ -134,8 +134,8 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     execution = model.get('execution', 'direct')
     if execution not in ('direct', 'cuda_graph') or (execution == 'cuda_graph' and mode != 'training'):
         raise ModelError('model.execution must be direct or cuda_graph; cuda_graph requires training mode')
-    if execution=='cuda_graph' and (any(t!='f32' for t in dtypes) or values['loss']!='mse' or policy!={'name':'sgd'}):
-        raise ModelError('indexed inputs, cross_entropy and nondefault optimizers require direct execution')
+    if execution=='cuda_graph' and policy!={'name':'sgd'}:
+        raise ModelError('nondefault optimizers require direct execution')
     if type(model.get('optimizer_fusion',False)) is not bool:raise ModelError('optimizer_fusion must be true or false')
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')

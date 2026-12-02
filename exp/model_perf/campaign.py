@@ -123,26 +123,14 @@ def environment():
 
 def main(phase):
     Path('results').mkdir(exist_ok=True)
-    if phase in ('matrix-register', 'matrix-integrated'):
-        from exp.model_perf.matrix_campaign import run
-        run(phase)
-        return
     if phase=='cnn-tests':
-        names=['tests/test_model_conv2d.py','tests/test_model_parallel_cnn.py','tests/test_model_register_matmul.py',
+        names=['tests/test_model_conv2d.py','tests/test_model_parallel_cnn.py',
                'tests/test_model_training_kernels.py','tests/test_model_graph.py','tests/test_model_runtime.py',
                'tests/test_model_semantics.py','tests/whole_stack_tests/test_contracts.py']
         worker=subprocess.run([sys.executable,'-m','pytest','-q',*names],capture_output=True,text=True,timeout=600)
         Path('results/result.json').write_text(json.dumps({'passed':worker.returncode==0,'returncode':worker.returncode,
                                                          'output':worker.stdout+worker.stderr},indent=2))
         assert worker.returncode==0,worker.stdout+worker.stderr
-        return
-    if phase=='cnn-kernels':
-        from exp.model_perf.cnn_kernel_gate import run
-        run()
-        return
-    if phase in ('cnn-reductions', 'cnn-integrated', 'matrix-model'):
-        from exp.model_perf.cnn_campaign import run
-        run(phase)
         return
     if phase=='bias-epilogue':
         from exp.model_perf.bias_epilogue_gate import run

@@ -1,5 +1,6 @@
 """Independent CPU algebra checks for the native FX program and its derivatives."""
 import copy
+import math
 import json
 import sys
 import types
@@ -218,10 +219,17 @@ def test_native_mse_backward_and_sgd_match_cpu_reference():
     assert "training" not in base
 
 
-@pytest.mark.parametrize("bad", [torch.nn.ELU(), torch.nn.Dropout()])
+@pytest.mark.parametrize("bad", [torch.nn.ELU(), torch.nn.Mish()])
 def test_unsupported_operator_fails_with_fx_node(bad):
     with pytest.raises(ModelGraphError, match="unsupported native model node"):
         capture_model(torch.nn.Sequential(bad), (torch.randn(2, 3),))
+
+
+def test_training_dropout_needs_a_matching_rng_but_eval_dropout_is_identity():
+    with pytest.raises(ModelGraphError, match="device RNG"):
+        capture_model(torch.nn.Sequential(torch.nn.Dropout()), (torch.randn(2, 3),))
+    plan = capture_model(torch.nn.Sequential(torch.nn.Dropout()).eval(), (torch.randn(2, 3),))
+    assert [step["kernel"] for step in plan["steps"]] == ["copy"]
 
 
 def test_broadcast_supported_but_mutation_dtype_and_advanced_indices_fail_closed():
@@ -446,8 +454,8 @@ def test_rank_two_matmul_and_tanh_gelu_derivatives():
 
     plan = assert_matches_autograd(Products(), (torch.randn(3, 5), torch.randn(5, 7)))
     assert any(s["kernel"] == "gelu_backward" for s in plan["backward"]["steps"])
-    with pytest.raises(ModelGraphError, match="approximate='tanh'"):
-        capture_model(torch.nn.Sequential(torch.nn.GELU()), (torch.randn(2, 3),))
+    plan = capture_model(torch.nn.Sequential(torch.nn.GELU()), (torch.randn(2, 3),))
+    assert [s["kernel"] for s in plan["steps"]] == ["gelu_erf"]
 
 
 def test_batched_product_registry_shapes_and_launches():
@@ -458,10 +466,10 @@ def test_batched_product_registry_shapes_and_launches():
                          ("bmm_dx", [(2, 3, 7), (2, 5, 7)], (2, 3, 5)),
                          ("bmm_dw", [(2, 3, 7), (2, 3, 5)], (2, 5, 7))]:
         kernel = emit_kernel(op, [spec(s) for s in ins], spec(out))
-        assert kernel.grid == (1, out[1], 2)
+        assert kernel.name.startswith("oa_gemm_") and kernel.grid == (1, 1, 2)
         assert "div." not in kernel.ptx and "rem." not in kernel.ptx
     permutation = emit_kernel("permute", [spec((2, 3, 5, 7))], spec((2, 5, 3, 7)), {"axes": [0, 2, 1, 3]})
-    assert permutation.grid == (1, 3, 10)
+    assert permutation.grid == (math.ceil(2 * 3 * 5 * 7 / 128), 1, 1)
     with pytest.raises(ValueError, match="shapes disagree"):
         emit_kernel("bmm", [spec((2, 3, 5)), spec((1, 5, 7))], spec((2, 3, 7)))
 
@@ -480,7 +488,7 @@ def test_functional_layernorm_preserves_epsilon_and_rejects_multi_axis():
 
     plan = assert_matches_autograd(Norm(), (torch.randn(2, 3, 7),))
     assert next(s for s in plan["steps"] if s["kernel"] == "layernorm")["attrs"] == {"epsilon": 0.003}
-    with pytest.raises(ModelGraphError, match="last-dimension"):
+    with pytest.raises(ModelGraphError, match="last dimension"):
         capture_model(torch.nn.Sequential(torch.nn.LayerNorm([3, 7])), (torch.randn(2, 3, 7),))
 
 

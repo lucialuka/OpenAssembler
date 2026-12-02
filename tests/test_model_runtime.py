@@ -279,3 +279,48 @@ def test_tensor_mode_recipes_replace_every_linear_forward_and_backward():
     assert all(s.get("tensor") for s in steps)
     assert len(tensor_recipes(p,specs))==3
     assert not any(k.op in ("linear","linear_dx","linear_dw") for k in kernels.values())
+
+
+def test_repeated_launch_sequences_replay_as_one_graph(monkeypatch):
+    from openassembler.modelfront import runtime as module
+    p = plan()
+    _, steps, kernels = prepare(p)
+    ledger = {"cubin_sha256": "verified", "kernels": {name: {"registers": 16, "text_sha256": "native-text"}
+                                                      for name in kernels}}
+    monkeypatch.setattr(module, "validate_bundle", lambda root, plan=None: (p, ledger, b"verified-cubin"))
+    events = []
+
+    class Driver:
+        def __init__(self):
+            self.cu = SimpleNamespace(cuLaunchKernel=self.launch, cuGraphCreate=None)
+        def load(self, raw): return 1
+        def function(self, mod, name): return C.c_void_p(2)
+        def func_attrs(self, fn): return {"binary_version": 80, "num_regs": 16}
+        def ck(self, result, what): assert result == 0
+        def memset_async(self, *args): pass
+        def launch(self, *args): events.append("launch"); return 0
+        def kernel_graph(self, launches): events.append(("build", len(launches))); return "g", "exec", ["node"] * len(launches)
+        def launch_graph(self, executable, stream): events.append("graph")
+        def set_kernel_node(self, *args): events.append("patch")
+        def destroy_graph(self, *args): events.append("destroy")
+        def unload(self, module): pass
+
+    monkeypatch.setattr("openassembler.gpu.cuda_driver.Driver", Driver)
+    runtime = Runtime(p, {}, "/unused", torch=Torch())
+    runs = []
+    original_run = runtime._run
+    monkeypatch.setattr(runtime, "_run", lambda *args: runs.append(1) or original_run(*args))
+    x = Tensor([3])
+    outputs = [runtime.forward({"x": x}) for _ in range(3)]
+    assert events == ["launch", "launch", ("build", 1), "graph"]
+    assert len(runs) == 2  # the third call replays the graph without re-deriving launches
+    assert outputs[2].keys() == outputs[1].keys() and len(runtime.launch_ledger) == 1
+    events.clear()
+    runtime.forward({"x": Tensor([3])})  # a different input address is never replayed
+    assert events == ["launch"] and len(runs) == 3
+    events.clear()
+    runtime.forward({"x": x})  # back to the recorded addresses: replay, then fast path again
+    runtime.forward({"x": x})
+    assert events == ["graph", "graph"] and len(runs) == 4
+    runtime.close()
+    assert "destroy" in events
