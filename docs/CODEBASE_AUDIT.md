@@ -44,6 +44,47 @@ Failures should identify the missing operation or source rather than silently
 execute a different compiler's output. General superiority to NVIDIA is a goal,
 not an established property of these bounded implementations.
 
+## December 2026 review: general kernels, runtime overhead, coverage
+
+**Over-defensive gating removed.** Fast FP32 kernels used to be admitted only for
+individually measured shapes (`kernels_register_matmul.py`,
+`kernels_conv_reductions.py`, `kernels_loss.py` and the
+`native_model_matrix_dispatch.json` table); every other shape fell back to
+serial loops. These are replaced by shape-general implementations in
+`modelfront/kernels_general.py` (register-tiled FP32 GEMM with 128×128, 64×64
+and 32×32 tiles, software-pipelined fragments and register prefetch;
+deterministic block/column/warp reductions; CTA-per-row softmax/LayerNorm) and
+`kernels_conv.py` (implicit-GEMM convolution forward, input and split-K weight
+gradients). Kernel limits that only protected the retired naive kernels are
+gone: linear/bmm/permute/concat/LayerNorm-affine have no 65,535-row grid-y
+bound, softmax/LayerNorm/attention accept any row width, and tensors may hold
+2^28 elements. GEMM/rowwise dispatch tables no longer reject themselves when
+the compiler identity changes; decisions record whether they were measured
+with the current compiler.
+
+**Compiler fix.** The selector guarded pure ALU temporaries inside predicated
+regions, which made them partial definitions live from kernel entry and
+inflated register pressure (pipelined GEMM: 192 → 128 registers after the fix).
+
+**Runtime host overhead.** `runtime.py` prepares launches once (cached parameter
+blocks, bound context/stream, memoized runtime-emitted kernels), replays a
+repeated launch sequence per phase as an explicit CUDA graph with scalar
+patching (bit-identical to direct launches on A100), and validates embedding
+indices and cross-entropy labels on the device instead of synchronizing on the
+host. `TrainingReplay` (`execution = "cuda_graph"`) consequently accepts
+indexed inputs and cross-entropy.
+
+**Coverage.** See the [operator reference](reference/supported-operators.md):
+pointwise activations (`kernels_pointwise.py`), pooling (`kernels_pool.py`),
+eval-mode BatchNorm, Dropout in eval mode, view/expand ops and erf GELU.
+
+**Dead code removed.** `ra.materialize_widemul`, `ra.Group`,
+`frontend.to_ptx`, `emu.probe.run_probe_file`, `emu.program.load_sass_file`,
+`torchfront.frontend.decode_result`, `modelfront/kernels_matmul.py`, the naive
+FP32 matrix/reduction PTX that `emit_kernel` generated and then discarded,
+unused imports, and the `exp/model_perf` campaign scripts that measured the
+retired shape-gated kernels (their evidence JSON is kept).
+
 ## FP16 BMM and attention
 
 The [experiment record](../exp/attention_half/RESULTS.md) covers both matrix

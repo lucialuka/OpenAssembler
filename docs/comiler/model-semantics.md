@@ -16,10 +16,10 @@ source identities. No vendor GPU compute fallback is introduced.
 |---|---|---|
 | Broadcasting | FP32 add/multiply with trailing-axis broadcasting, rank 0..4; backward reduces each replicated dimension to its original operand shape | No implicit dtype conversion |
 | Batch-broadcast products | Rank 2..4 matmul normalizes compatible batch axes through copies/BMM and reduces replicated gradients; [contract and A100 evidence](gaps-model.md) | Exact positive shapes and existing resource/half-recipe bounds; `bmm` still requires equal batches; extra copy cost is not a speed claim |
-| Attention | `F.scaled_dot_product_attention`, FP32 rank 3/4, matching batch/head axes, rectangular Q/K/V; Boolean broadcast mask (`True` participates), or upper-left causal mask; explicit finite scale or default inverse square root | Width 1..1024; dropout zero, no GQA or additive floating mask; existing matrix resource limits remain |
+| Attention | `F.scaled_dot_product_attention`, FP32 rank 3/4, matching batch/head axes, rectangular Q/K/V; Boolean broadcast mask (`True` participates), or upper-left causal mask; explicit finite scale or default inverse square root | Any key length (warp-per-row softmax up to 1,024, CTA-per-row beyond); dropout zero, no GQA or additive floating mask |
 | Fully masked rows | Zero probability, output contribution and score gradient | General softmax NaN/Inf semantics are unchanged |
 | Embedding | `nn.Embedding` / `F.embedding`, external contiguous int64 indices, FP32 table, dense deterministic duplicate-index gradient | No padding index, max-norm mutation, sparse gradients or frequency scaling |
-| Cross-entropy | Rank-two FP32 `[rows,classes]` logits, int64 `[rows]` labels, stable log-sum-exp, unweighted mean; classes 1..1024 | No ignored labels, class weights, label smoothing or probability targets |
+| Cross-entropy | Rank-two FP32 `[rows,classes]` logits, int64 `[rows]` labels, stable log-sum-exp, unweighted mean; any class count (streaming rows above 1,024); labels checked on the device | No ignored labels, class weights, label smoothing or probability targets |
 | SGD extensions | Momentum/dampening/Nesterov, coupled decay and maximize; [contract and evidence](gaps-optimizers.md) | Direct execution for nondefault policies; no parameter groups |
 | Adam | FP32 master weights/moments, bias correction, coupled weight decay, configurable betas, positive epsilon outside square root; AMSGrad/maximize via [extended policy](gaps-optimizers.md) | No differentiation through updates or parameter groups; AMSGrad uses split updates |
 | AdamW | Same state with decoupled weight decay | No silent epsilon/precision changes; fusion is an explicit option |
@@ -72,10 +72,13 @@ misses through a declared host factory, maximum context and build budget,
 with source/state/hardware validation. It adds no automatic padding or serving
 policy.
 
-Indexed inputs, cross-entropy and nondefault optimizers currently require direct
-execution. CUDA graph training replay rejects them explicitly: CPU bounds
-validation and host step advancement cannot safely be captured as static GPU
-work. The optimizer microbenchmark captures only a fixed-coefficient update,
+Embedding indices and cross-entropy labels are validated on the device, so
+they need no host synchronization and work under CUDA graph replay: an
+out-of-range value yields NaN for that row (never an out-of-bounds read) and
+sets a status word that the runtime raises on at its next call or
+`synchronize()`. Nondefault optimizers require direct execution with
+`TrainingReplay`, because Adam's per-step bias correction would be frozen into
+the capture; the runtime's own per-phase graphs patch those scalars. The optimizer microbenchmark captures only a fixed-coefficient update,
 which does not establish support for full adaptive-training replay.
 
 ## Production use

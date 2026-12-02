@@ -7,7 +7,6 @@ This numerical contract differs from the scalar FP32 graph and is opt-in.
 from __future__ import annotations
 from dataclasses import dataclass, asdict
 import hashlib
-import json
 from pathlib import Path
 
 from .kernels import canonical, shape_of

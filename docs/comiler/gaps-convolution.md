@@ -20,19 +20,25 @@ channel counts and output dimensions must agree exactly. String padding,
 nonzero padding modes, grouped/depthwise and transposed convolutions remain
 unsupported.
 
-Forward computes cross-correlation. Backward gathers contributions separately
-for each input or weight element. Bias gradients use the existing reduction
-route. Each gradient element has one writer and deterministic serial FP32
-accumulation. Parameter reuse and graph joins use existing gradient accumulation.
-Convolution uses FP32 under both model math modes. The optional FP16 matrix
-policy continues to apply to the separately admitted linear and matrix products.
+Forward computes cross-correlation as an implicit GEMM: the register-tiled
+FP32 GEMM of `kernels_general.py` reads its B operand through a gather
+(`kernels_conv.py`) that maps a reduction index to (channel, kernel row,
+kernel column) and an output column to (batch, output pixel), zero-filling
+padding taps. The input gradient is the same GEMM over the transposed weight
+and a stride-aware gather of the output gradient. The weight gradient reduces
+over batch × output pixels; when that reduction is long relative to the number
+of output tiles it is split across `splits` CTA slices that write partial
+results, which a deterministic `sum_to` then adds in a fixed order. Bias
+gradients use the parallel NCHW reduction. No atomics are used, so results are
+deterministic. Convolution uses FP32 under both model math modes.
 
-Existing finite-input/intermediate semantics, 16,777,216-element buffer limit,
-exact shapes and contiguous storage rules apply. Spatial coordinate arithmetic
-must fit signed int32, including intermediate padded coordinates. This direct
-implementation supplies a correctness baseline for compact CNN workloads.
-Large-model throughput, Tensor Core convolution, pooling, BatchNorm, AMP and
-dynamic shapes require further work.
+Finite-input/intermediate semantics, the 2^28-element tensor bound, exact
+shapes and contiguous storage rules apply. Gathered indices must fit 32-bit
+unsigned arithmetic, including padded coordinates. Max/average pooling and
+eval-mode BatchNorm are covered separately (see the
+[operator reference](../reference/supported-operators.md)); Tensor Core
+convolution, training-mode BatchNorm, AMP and dynamic shapes require further
+work.
 
 ## Use it
 

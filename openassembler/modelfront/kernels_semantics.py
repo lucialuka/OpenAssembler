@@ -1,4 +1,4 @@
-"""Exact-shape mixed-input semantics; deterministic FP32 computation only."""
+"""Mixed-input semantics (broadcast, embeddings, masked softmax, CE, optimizers); deterministic FP32."""
 import hashlib
 import math
 
@@ -6,6 +6,15 @@ SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to',
                        'masked_softmax','ce_rows','ce_grad','mean','adam_m','adam_v','adam_update','adam_fused',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
+# Ops indexing memory with runtime data take a trailing ``status`` pointer.
+STATUS_OPS=frozenset({'embedding','ce_rows'})
+
+
+def checked_index(lines,value,bound):
+    """%p7 := 0 <= value < bound (int64). Out-of-range values are replaced by
+    0 for memory safety, flagged in *status and turned into NaN results."""
+    lines += [f'setp.lt.u64 %p7,{value},{bound}; selp.b64 {value},{value},0,%p7;',
+              '@!%p7 ld.param.u64 %d15,[status]; mov.u32 %r63,1; @!%p7 st.global.u32 [%d15],%r63;']
 
 def broadcast_shape(*shapes):
     rank=max(map(len,shapes));result=[1]*rank
@@ -13,7 +22,7 @@ def broadcast_shape(*shapes):
         for i,dim in enumerate((1,)*(rank-len(shape))+tuple(shape)):
             if result[i] not in (1,dim) and dim!=1:raise ValueError('incompatible broadcast dimensions')
             result[i]=max(result[i],dim)
-    if rank>4:raise ValueError('broadcast rank must be at most four')
+    if rank>8:raise ValueError('broadcast rank must be at most eight')
     return tuple(result)
 
 
@@ -36,7 +45,7 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     elif op=='embedding_grad':
         valid=len(shapes)==2 and types==['i64','f32'] and len(out)==2 and shapes[1]==(*shapes[0],out[1]) and not attrs
     elif op=='masked_softmax':
-        valid=(len(shapes) in (1,2) and types[0]=='f32' and out==shapes[0] and 2<=len(out)<=4 and out[-1]<=1024
+        valid=(len(shapes) in (1,2) and types[0]=='f32' and out==shapes[0] and 2<=len(out)<=4
                and set(attrs)=={'causal'} and type(attrs['causal']) is bool
                and (len(shapes)==1 or types[1]=='bool' and broadcast_shape(shapes[0],shapes[1])==out and not attrs['causal']))
     elif op in ('ce_rows','ce_grad'):
@@ -49,11 +58,18 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         if op=='adam_fused' and attrs.get('amsgrad',False):raise ValueError('AMSGrad requires split optimizer updates')
         valid=attrs['name'] in ('adam','adamw') and len(shapes)==(4 if op in ('adam_update','adam_fused') else 3) and all(s==out for s in shapes) and all(t=='f32' for t in types)
     if not valid:raise ValueError(f'invalid {op} shapes, dtypes or attributes')
+    if op=='masked_softmax' and out[-1]>1024:
+        from .kernels import KernelSpec
+        from .kernels_general import wide_rows
+        return wide_rows(KernelSpec('',op,shapes,out,attrs,(1,1,1),1,''),
+                         causal_length=out[-2] if attrs['causal'] else None,
+                         mask_shape=shapes[1] if len(shapes)==2 else None)
     # Dtypes are fixed by each op contract, hence cannot collide with FP32 operators.
     sig={'op':op,'inputs':shapes,'output':out,'attrs':attrs}
     name='oa_model_'+hashlib.sha256(canonical(sig)).hexdigest()[:20]
     params=[f'.param .u64 a{i}' for i in range(len(inputs))]+['.param .u64 output']
     if op in ('adam_update','adam_fused'):params+=['.param .f32 rate','.param .f32 correction1','.param .f32 correction2']
+    if op in STATUS_OPS:params.append('.param .u64 status')
     lines=[f'.visible .entry {name}({",".join(params)}) {{',
            '.reg .b32 %r<64>; .reg .b64 %d<16>; .reg .f32 %f<120>; .reg .pred %p<8>;']
     for i in range(len(inputs)):lines += [f'ld.param.u64 %d{i},[a{i}];']
@@ -98,11 +114,12 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         reduce('add',64,97)
         lines += [f'max.f32 %f98,%f97,{_float(1e-30)}; rcp.approx.ftz.f32 %f98,%f98;']
         if op=='ce_rows':
-            load(1,'%r4','%d12',8,'u64')
+            load(1,'%r4','%d12',8,'u64');checked_index(lines,'%d12',width)
             lines += ['cvt.u32.u64 %r8,%d12;',f'mad.lo.u32 %r8,%r4,{width},%r8;']
             load(0,'%r8','%f99')
             lines += [f'lg2.approx.ftz.f32 %f100,%f97; mul.rn.f32 %f100,%f100,{_float(math.log(2))};',
-                      'sub.rn.f32 %f0,%f96,%f99; add.rn.f32 %f0,%f0,%f100; setp.ne.u32 %p2,%r2,0; @%p2 bra done;']
+                      'sub.rn.f32 %f0,%f96,%f99; add.rn.f32 %f0,%f0,%f100; @!%p7 mov.f32 %f0,0f7fc00000;',
+                      'setp.ne.u32 %p2,%r2,0; @%p2 bra done;']
             store('%r4')
         else:
             if op=='ce_grad':
@@ -135,8 +152,9 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         elif op=='embedding':
             width=shapes[1][1]
             lines += [f'div.u32 %r3,%r2,{width}; rem.u32 %r4,%r2,{width};']
-            load(0,'%r3','%d12',8,'u64');lines+=['cvt.u32.u64 %r3,%d12;',f'mad.lo.u32 %r3,%r3,{width},%r4;']
-            load(1,'%r3','%f0')
+            load(0,'%r3','%d12',8,'u64');checked_index(lines,'%d12',shapes[1][0])
+            lines+=['cvt.u32.u64 %r3,%d12;',f'mad.lo.u32 %r3,%r3,{width},%r4;']
+            load(1,'%r3','%f0');lines.append('@!%p7 mov.f32 %f0,0f7fc00000;')
         elif op=='embedding_grad':
             width=out[1];tokens=math.prod(shapes[0])
             lines += [f'div.u32 %r3,%r2,{width}; rem.u32 %r4,%r2,{width}; mov.u32 %r5,0; mov.f32 %f0,0f00000000;','loop:']
@@ -180,5 +198,8 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         store('%r2')
     lines += ['done:','ret;','}']
     kernel = KernelSpec(name,op,shapes,out,attrs,grid,threads,'\n'.join(lines)+'\n')
-    from .kernels_conv_reductions import select
-    return select(kernel)
+    from . import kernels_general as general
+    if op=='sum_to':return general.sum_to(kernel)
+    if op=='mean':return general.block_sum(kernel,math.prod(shapes[0]),'x',1/math.prod(shapes[0]))
+    if op=='embedding_grad' and out[1]<=1024:return general.embedding_grad(kernel)
+    return kernel

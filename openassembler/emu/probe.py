@@ -7,7 +7,6 @@ Each thread t reads 16 bytes at in + 16*t and writes 8 bytes at out + 16*t.
 from __future__ import annotations
 
 import struct
-from pathlib import Path
 
 from openassembler.emu.machine import Launch, Machine, Memory
 from openassembler.emu.program import load_listing
@@ -51,7 +50,3 @@ def run_probe(sass_text: str, inputs: list[tuple[int, int, int, int]], k: int, k
     m.run()
     return [(gmem.read(OUT_BASE + 16 * t, 4), gmem.read(OUT_BASE + 16 * t + 4, 4))
             for t in range(len(inputs))]
-
-
-def run_probe_file(path: Path, *args, **kw):
-    return run_probe(Path(path).read_text(), *args, **kw)

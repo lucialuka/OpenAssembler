@@ -29,8 +29,6 @@ def emit_concat_kernel(op, inputs, output, attrs=None):
             raise ValueError("slice axis bounds/shapes disagree")
     outer, inner = math.prod(out[:axis]), math.prod(out[axis+1:])
     width = out[axis] * inner
-    if outer > 65535:
-        raise ValueError("concatenation outer groups exceed grid-y bounds")
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
     name = "oa_model_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     params = [f".param .u64 a{i}" for i in range(len(shapes))] + [".param .u64 output"]
@@ -41,9 +39,10 @@ def emit_concat_kernel(op, inputs, output, attrs=None):
     output_reg = len(shapes)
     offset_reg, address_reg = output_reg+1, output_reg+2
     lines += [f"ld.param.u64 %d{output_reg},[output];",
-              "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mov.u32 %r2,%ctaid.y;",
-              "mad.lo.u32 %r3,%r1,128,%r0;",
-              f"setp.ge.u32 %p0,%r3,{width}; @%p0 bra done;"]
+              "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
+              f"mad.lo.u32 %r6,%r1,128,%r0; setp.ge.u32 %p0,%r6,{outer * width}; @%p0 bra done;",
+              # Flat grid: outer group %r2 and offset %r3 within its row.
+              f"div.u32 %r2,%r6,{width}; rem.u32 %r3,%r6,{width};"]
     if op == "concat":
         begin = 0
         for i, shape in enumerate(shapes):
@@ -62,4 +61,4 @@ def emit_concat_kernel(op, inputs, output, attrs=None):
     lines += ["store:", f"mad.lo.u32 %r6,%r2,{width},%r3;",
               f"mul.wide.u32 %d{offset_reg},%r6,4; add.u64 %d{address_reg},%d{output_reg},%d{offset_reg};",
               f"st.global.f32 [%d{address_reg}],%f;", "done:", "ret;", "}", ""]
-    return KernelSpec(name, op, shapes, out, attrs, ((width+127)//128, outer, 1), 128, "\n".join(lines))
+    return KernelSpec(name, op, shapes, out, attrs, ((outer*width+127)//128, 1, 1), 128, "\n".join(lines))

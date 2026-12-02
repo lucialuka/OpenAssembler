@@ -1,7 +1,16 @@
-"""Guarded reusable launch plans for OA-emitted SM80 model kernels.
+"""Reusable launch plans for OA-emitted SM80 model kernels.
 
 Torch is used only for storage, metadata and CUDA stream access. All graph
-arithmetic, derivatives, loss and updates launch audited OA cubin functions.
+arithmetic, derivatives, loss and updates launch OA cubin functions.
+
+The launch path is built for low host overhead: the CUDA context and stream
+are bound once per public call, each function's launch geometry and ledger
+record are prepared once, and kernel parameter blocks are reused while the
+bound tensor addresses stay the same. Launches of one public call are
+collected and issued together: when the sequence (functions, geometry and
+tensor addresses) equals one seen before, it is replayed as a single CUDA
+graph, with changed scalar arguments (learning rate, Adam bias corrections)
+patched into their graph nodes.
 """
 from __future__ import annotations
 
@@ -10,10 +19,20 @@ import hashlib
 import importlib
 import json
 import math
+import struct
+import threading
 from pathlib import Path
 from contextlib import contextmanager
 
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
+
+
+from .kernels_semantics import STATUS_OPS as _STATUS_OPS
+
+
+def _f32_bits(value):
+    """IEEE binary32 bits of a host scalar, as passed in a kernel parameter slot."""
+    return struct.unpack("<I", struct.pack("<f", value))[0]
 
 
 def _file(root, relative):
@@ -204,6 +223,20 @@ class Runtime:
         self._tensor_bindings = {}
         self._packed_ready = set()
         self._tensor_schedule = None
+        self._external_names = [s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])]
+        self._external_names += [name for name in self.plan.get("outputs", []) if name not in self._external_names]
+        self._prepared = {}
+        self._checked = {}
+        self._parameter_blocks = {}
+        self._emitted = {}
+        self._thread = threading.local()
+        self._stream_handle = None
+        self._graph_capable = False
+        self._graphs = {}
+        self._seen = {}
+        self._last_graph = None
+        self._fast_forward = None
+        self._status = None
         if self.recipes:
             from .tensor_schedule import workspace_plan
             self._tensor_schedule = workspace_plan(self.plan,self.steps,self.recipes)
@@ -218,6 +251,17 @@ class Runtime:
         return cls(plan, weights, root, torch=torch)
 
     def _check(self, tensor, spec, name):
+        # A tensor object that passed with the same storage and shape needs no
+        # re-derivation; any rebinding (new object, storage or shape) re-checks.
+        identity = (tensor.data_ptr(), tuple(tensor.shape))
+        cached = self._checked.get(name)
+        if cached is not None and cached[0] is tensor and cached[1] == identity:
+            return cached[2]
+        device = self._check_layout(tensor, spec, name)
+        self._checked[name] = (tensor, identity, device)
+        return device
+
+    def _check_layout(self, tensor, spec, name):
         dtype = spec.get("dtype", "f32")
         expected = {"f32":"torch.float32", "i64":"torch.int64", "bool":"torch.bool"}.get(dtype)
         if (not getattr(tensor, "is_cuda", False) or str(tensor.dtype) != expected
@@ -248,6 +292,7 @@ class Runtime:
             torch.cuda.current_stream(device)
             self._stream = torch.cuda.current_stream(device)
             self._stream_id = self._stream.cuda_stream
+            self._stream_handle = C.c_void_p(self._stream_id)
             self._driver = Driver()
             if hasattr(self._driver.cu,"cuCtxGetCurrent"):
                 self._driver.cu.cuCtxGetCurrent.argtypes=[C.POINTER(C.c_void_p)]
@@ -256,6 +301,13 @@ class Runtime:
                 self._driver.ck(self._driver.cu.cuCtxGetCurrent(C.byref(self._context)),"native graph current context")
                 if not self._context.value:
                     raise RuntimeError("native model requires the application's active CUDA context")
+            self._graph_capable = callable(getattr(self._driver, "kernel_graph", None)) and \
+                hasattr(self._driver.cu, "cuGraphCreate")
+            from .kernels_semantics import STATUS_OPS
+            if self.plan.get("loss") == "cross_entropy" or any(k.op in STATUS_OPS for k in self.kernels.values()):
+                # Device kernels flag out-of-range indices/labels here (mapped
+                # pinned memory, same address on host and device under UVA).
+                self._status = torch.zeros(1, dtype=torch.int32, pin_memory=True)
             self._module = self._driver.load(self._cubin)
             for name, kernel in self.kernels.items():
                 fn = self._driver.function(self._module, name)
@@ -343,51 +395,151 @@ class Runtime:
             raise RuntimeError(f"native model workspace canary corruption: {bad}")
         return {"passed":True,"allocations":len(self._guards)}
 
-    def _launch(self, kernel, inputs, output, *, lr=None, correction=None):
-        args = [C.c_uint64(t.data_ptr()) for t in [*inputs, output]]
-        if kernel.op in ("sgd", "sgd_update"):
-            rate = kernel.attrs.get("lr", 0.01) if lr is None else lr
-            if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
-                raise ValueError("learning rate must be finite and nonnegative")
-            from .kernels import _float
-            _float(rate)
-            args.append(C.c_float(rate))
-        if kernel.op in ("adam_update", "adam_fused"):
-            args.extend(C.c_float(x) for x in (lr, *correction))
-        params = (C.c_void_p*len(args))(*[C.cast(C.pointer(a), C.c_void_p) for a in args])
-        stream = self.torch.cuda.current_stream(self._device).cuda_stream
-        if stream != self._stream_id:
-            raise ValueError("native runtime workspace is bound to its initialization CUDA stream")
-        # Inputs may have been allocated on another stream. Record their use so
-        # PyTorch's storage allocator cannot recycle them during async launches.
-        for tensor in [*inputs, output]:
-            record_stream = getattr(tensor, "record_stream", None)
-            if record_stream is not None:
-                record_stream(self._stream)
+    def _prepare(self, kernel):
+        record = self._kernel_records[kernel.name]
         launch = kernel.launch
-        with self._context_scope():
-            self._driver.ck(self._driver.cu.cuLaunchKernel(self._functions[kernel.name], *launch["grid"],
-                            launch["threads"], 1, 1, launch["smem"], C.c_void_p(stream), params, None), "native model launch")
-        # Record the actual function selected at the launch boundary. The
-        # bounded latest-run ledger avoids growing with training iterations.
-        self.launches.append({"entry": kernel.name, "compiled_by": "openassembler",
-                              "cubin_sha256": self._kernel_records[kernel.name].get("cubin_sha256",self.ledger["cubin_sha256"]),
-                              "text_sha256": self._kernel_records[kernel.name]["text_sha256"],
-                              "launch": kernel.launch})
+        prepared = (self._functions[kernel.name], *launch["grid"], launch["threads"], launch["smem"],
+                    {"entry": kernel.name, "compiled_by": "openassembler",
+                     "cubin_sha256": record.get("cubin_sha256", self.ledger["cubin_sha256"]),
+                     "text_sha256": record["text_sha256"], "launch": launch})
+        self._prepared[kernel.name] = prepared
+        return prepared
+
+    def _launch(self, kernel, inputs, output, *, lr=None, correction=None):
+        if not getattr(self._thread, "bound", False):
+            with self._launching():
+                return self._launch(kernel, inputs, output, lr=lr, correction=correction)
+        prepared = self._prepared.get(kernel.name) or self._prepare(kernel)
+        function, gx, gy, gz, threads, smem, record = prepared
+        words = [t.data_ptr() for t in inputs]
+        words.append(output.data_ptr())
+        if kernel.op in _STATUS_OPS:
+            words.append(self._status.data_ptr())
+        pointers = len(words)
+        if kernel.op in ("sgd", "sgd_update"):
+            words.append(_f32_bits(kernel.attrs.get("lr", 0.01) if lr is None else lr))
+        elif kernel.op in ("adam_update", "adam_fused"):
+            words.extend(_f32_bits(x) for x in (lr, *correction))
+        key = (kernel.name, *words)
+        block = self._parameter_blocks.get(key)
+        if block is None:
+            if len(self._parameter_blocks) >= 4096:
+                self._parameter_blocks.clear()
+            values = (C.c_uint64 * len(words))(*words)
+            base = C.addressof(values)
+            block = ((C.c_void_p * len(words))(*range(base, base + 8 * len(words), 8)), values)
+            self._parameter_blocks[key] = block
+        self.launches.append(record)
+        pending = getattr(self._thread, "pending", None)
+        if pending is not None:
+            pending.append((key[:pointers + 1], prepared, block))
+            return
+        self._driver.ck(self._driver.cu.cuLaunchKernel(function, gx, gy, gz, threads, 1, 1, smem,
+                                                       self._stream_handle, block[0], None), "native model launch")
+
+    def _issue(self, pending):
+        for _, (function, gx, gy, gz, threads, smem, _), block in pending:
+            self._driver.ck(self._driver.cu.cuLaunchKernel(function, gx, gy, gz, threads, 1, 1, smem,
+                                                           self._stream_handle, block[0], None), "native model launch")
+
+    def _drain(self):
+        """Issue collected launches now (before a direct stream operation)."""
+        pending = getattr(self._thread, "pending", None)
+        if pending:
+            self._issue(pending)
+            pending.clear()
+            self._thread.phase = None  # a split sequence is not replayed as one graph
+
+    def _flush(self, phase):
+        pending = self._thread.pending
+        self._thread.pending = None
+        self._last_graph = None
+        if not pending:
+            return
+        signature = tuple(item[0] for item in pending)
+        graph = self._graphs.get(phase)
+        if phase is not None and graph is not None and graph["signature"] == signature:
+            self._last_graph = graph
+            for index in graph["scalars"]:
+                block = pending[index][2]
+                if block is not graph["blocks"][index]:
+                    function, gx, gy, gz, threads, smem, _ = pending[index][1]
+                    self._driver.set_kernel_node(graph["exec"], graph["nodes"][index], function, (gx, gy, gz),
+                                                 threads, smem, block[0])
+                    graph["blocks"][index] = block
+            self._driver.launch_graph(graph["exec"], self._stream_handle)
+            return
+        self._issue(pending)
+        if phase is None or not self._graph_capable:
+            return
+        if self._seen.get(phase) == signature:
+            if graph is not None:
+                self._driver.destroy_graph(graph["graph"], graph["exec"])
+            handle, executable, nodes = self._driver.kernel_graph(
+                [(function, (gx, gy, gz), threads, smem, block[0])
+                 for _, (function, gx, gy, gz, threads, smem, _), block in pending])
+            self._graphs[phase] = {"signature": signature, "graph": handle, "exec": executable, "nodes": nodes,
+                                   "blocks": [item[2] for item in pending],
+                                   "scalars": [i for i, item in enumerate(pending)
+                                               if len(item[2][1]) > len(item[0]) - 1]}
+            self._last_graph = self._graphs[phase]
+        self._seen[phase] = signature
+
+    def _emit(self, key, op, inputs, output, attrs=None):
+        """Memoized host-side kernel construction for runtime-issued steps."""
+        kernel = self._emitted.get(key)
+        if kernel is None:
+            kernel = self._emitted[key] = emit_kernel(op, inputs, output, attrs)
+        return kernel
 
     @contextmanager
     def _context_scope(self):
         # Autograd may call backward on another CPU thread; driver current
         # contexts are thread local even when torch's device index is unchanged.
-        previous=C.c_void_p()
-        if self._context is not None:
-            self._driver.ck(self._driver.cu.cuCtxGetCurrent(C.byref(previous)),"save CUDA context")
-            self._driver.ck(self._driver.cu.cuCtxSetCurrent(self._context),"bind native graph context")
+        # Nested scopes reuse the outer binding.
+        if self._context is None or getattr(self._thread, "context", False):
+            yield
+            return
+        previous = C.c_void_p()
+        self._driver.ck(self._driver.cu.cuCtxGetCurrent(C.byref(previous)), "save CUDA context")
+        self._driver.ck(self._driver.cu.cuCtxSetCurrent(self._context), "bind native graph context")
+        self._thread.context = True
         try:
             yield
         finally:
-            if self._context is not None:
-                self._driver.ck(self._driver.cu.cuCtxSetCurrent(previous),"restore CUDA context")
+            self._thread.context = False
+            self._driver.ck(self._driver.cu.cuCtxSetCurrent(previous), "restore CUDA context")
+
+    @contextmanager
+    def _launching(self, phase=None):
+        """Bind device, context and stream once for a sequence of launches.
+
+        Launches inside the outermost scope are collected and issued when it
+        closes, as one CUDA graph when ``phase`` repeats a known sequence.
+        """
+        if getattr(self._thread, "bound", False):
+            yield
+            return
+        if self.torch.cuda.current_stream(self._device).cuda_stream != self._stream_id:
+            raise ValueError("native runtime workspace is bound to its initialization CUDA stream")
+        if self._stream_handle.value != (self._stream_id or None):
+            self._stream_handle = C.c_void_p(self._stream_id)
+        self.check_status()
+        with self.torch.cuda.device(self._device), self._context_scope():
+            self._thread.bound = True
+            self._thread.pending, self._thread.phase = [], phase
+            try:
+                yield
+            except BaseException:
+                pending, self._thread.pending = self._thread.pending, None
+                if pending:
+                    self._issue(pending)
+                raise
+            else:
+                self._flush(self._thread.phase)
+            finally:
+                self._thread.bound = False
+                self._thread.pending = None
 
     def _run(self, phase, values):
         for step in self.steps:
@@ -432,27 +584,37 @@ class Runtime:
         devices = {self._check(values[s["name"]], s, s["name"]) for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
         if len(devices) != 1:
             raise ValueError("native graph needs tensors on exactly one CUDA device")
-        # Index validation runs on CPU before *any* native launch or state mutation.
-        # This synchronizing check is visible host overhead, never a GPU fallback.
-        for domain in self.plan.get("index_domains", []):
-            indices = values[domain["name"]].detach().cpu()
-            if bool(((indices < domain["lower"]) | (indices >= domain["upper"])).any()):
-                raise ValueError(f"{domain['name']}: embedding index outside [{domain['lower']}, {domain['upper']})")
+        # Embedding indices are range-checked on the device (see check_status).
         self._initialize(next(iter(devices)))
-        # The fixed captured graph includes all first uses every iteration.
-        # No validity decision survives an SGD update or a changed external input.
-        self._packed_ready.clear()
-        values.update(self.buffers)
-        self.launches = []
-        with self.torch.cuda.device(self._device):
-            self._run("forward", values)
+        # Fast path: when every input/parameter address matches the run that
+        # recorded the current forward graph, every launch word is identical
+        # (forward has no scalar words), so replay it without re-deriving them.
+        key = tuple(values[s["name"]].data_ptr() for s in self.plan.get("inputs", []) + self.plan.get("parameters", []))
+        fast = self._fast_forward
+        if fast is not None and fast[0] == key and self._graphs.get("forward") is fast[1]:
+            with self._launching():
+                self._driver.launch_graph(fast[1]["exec"], self._stream_handle)
+            values = {**fast[2], **values}
+            self.launches = list(fast[3])
+        else:
+            # The fixed captured graph includes all first uses every iteration.
+            # No validity decision survives an SGD update or a changed external input.
+            self._packed_ready.clear()
+            values.update(self.buffers)
+            self.launches = []
+            with self._launching("forward"):
+                self._run("forward", values)
+            graph = self._last_graph
+            externals = {s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
+            self._fast_forward = (key, graph, {k: v for k, v in values.items() if k not in externals},
+                                  list(self.launches)) if graph is not None else None
         self._last = values
         self._forward_epoch += 1
-        # Saved outputs/intermediates can alias user-visible model results.
-        # Protect them as well as external inputs/weights: an in-place edit of
-        # a saved ReLU/softmax result must not silently alter its derivative.
-        self._saved_versions = {name: (t.data_ptr(), getattr(t, "_version", 0))
-                                for name, t in values.items()}
+        # Inputs, weights and returned outputs are the tensors user code can
+        # touch between forward and backward; an in-place edit of any of them
+        # would silently change the derivative.
+        self._saved_versions = {name: (values[name].data_ptr(), getattr(values[name], "_version", 0))
+                                for name in self._external_names}
         self._backward_ready = True
         self._gradients = None
         if require_tape:
@@ -495,6 +657,20 @@ class Runtime:
     def synchronize(self):
         if self._device is not None:
             self._stream.synchronize()
+            self.check_status()
+
+    def check_status(self):
+        """Raise for out-of-range embedding indices or cross-entropy labels.
+
+        Kernels check them on the device without a host round trip: the
+        affected rows become NaN and a status word is set. The error surfaces
+        at the next runtime call or ``synchronize()`` after that kernel ran,
+        like an asynchronous CUDA device assertion.
+        """
+        if self._status is not None and self._status[0].item():
+            self._status.zero_()
+            raise ValueError("embedding index or cross_entropy label outside its valid range "
+                             "(checked on the device; the affected results are NaN)")
 
     def backward(self, seeds=None, *, zero_missing=False):
         if self._last is None or not self._backward_ready:
@@ -515,13 +691,15 @@ class Runtime:
         if set(seeds) - set(spec["seed_grads"]):
             raise ValueError("unknown native gradient output seed")
         values = dict(self._last)
-        with self.torch.cuda.device(self._device):
+        with self._launching("backward"):
             for output, seed in spec["seed_grads"].items():
                 if output in seeds:
                     self._check(seeds[output], self.specs[seed], seed)
                     values[seed] = seeds[output]
                 elif zero_missing or math.prod(shape_of(self.specs[output])) == 1:
-                    self._launch(emit_kernel("fill", [], self.specs[seed], {"value": 0.0 if zero_missing else 1.0}), [], values[seed])
+                    value = 0.0 if zero_missing else 1.0
+                    self._launch(self._emit(("fill", seed, value), "fill", [], self.specs[seed], {"value": value}),
+                                 [], values[seed])
                 else:
                     raise ValueError("non-scalar native outputs require explicit gradient seeds")
             self._run("backward", values)
@@ -608,51 +786,59 @@ class Runtime:
             if (w.data_ptr(),getattr(w,"_version",0))!=self._saved_versions[name]:
                 raise RuntimeError("a native parameter was replaced or modified before optimizer update")
         step=self._optimizer_step+1
-        with self.torch.cuda.device(self._device):
+        with self._launching("update"):
             for name,gradient in self._gradients["parameters"].items():
                 weight=self.weights[name];spec=self.specs[name]
+                kernel=lambda op,arity:self._emit((op,name),op,[spec]*arity,spec,options)
                 if options["name"]=="sgd":
                     if options=={"name":"sgd"}:
-                        self._launch(emit_kernel("sgd",[spec]*2,spec),[weight,gradient],weight,lr=lr)
+                        self._launch(self._emit(("sgd",name),"sgd",[spec]*2,spec),[weight,gradient],weight,lr=lr)
                     else:
                         args=[weight,gradient]
                         if options.get("momentum",0):
                             if name not in self._optimizer_state:
+                                self._drain()
                                 buffer=self._allocate(spec["shape"])
-                                self._launch(emit_kernel("sgd_buffer_init",[spec]*2,spec,options),[gradient,weight],buffer)
+                                self._launch(kernel("sgd_buffer_init",2),[gradient,weight],buffer)
                                 self._optimizer_state[name]={"momentum":buffer}
                             else:
                                 buffer=self._optimizer_state[name]["momentum"]
-                                self._launch(emit_kernel("sgd_buffer",[spec]*3,spec,options),[buffer,gradient,weight],buffer)
+                                self._launch(kernel("sgd_buffer",3),[buffer,gradient,weight],buffer)
                             args.append(buffer)
-                        self._launch(emit_kernel("sgd_update",[spec]*len(args),spec,options),args,weight,lr=lr)
+                        self._launch(kernel("sgd_update",len(args)),args,weight,lr=lr)
                 else:
                     if name not in self._optimizer_state:
+                        self._drain()
                         pair={k:self._allocate(spec["shape"]) for k in optimizer_state_keys(options)}
-                        with self._context_scope():
-                            for value in pair.values():self._driver.memset_async(value.data_ptr(),0,value.numel()*4,self._stream_id)
+                        for value in pair.values():self._driver.memset_async(value.data_ptr(),0,value.numel()*4,self._stream_id)
                         self._optimizer_state[name]=pair
                     pair=self._optimizer_state[name]
                     correction=(lr/(1-options["beta1"]**step),math.sqrt(1-options["beta2"]**step))
                     if self.plan.get("optimizer_fusion", False):
-                        self._launch(emit_kernel("adam_fused",[spec]*4,spec,options),
-                                     [weight,pair["m"],pair["v"],gradient],weight,lr=lr,correction=correction)
+                        self._launch(kernel("adam_fused",4),[weight,pair["m"],pair["v"],gradient],weight,
+                                     lr=lr,correction=correction)
                     else:
                         for suffix in ("m","v"):
-                            self._launch(emit_kernel("adam_"+suffix,[spec]*3,spec,options),
-                                         [pair[suffix],gradient,weight],pair[suffix])
+                            self._launch(kernel("adam_"+suffix,3),[pair[suffix],gradient,weight],pair[suffix])
                         second=pair["v"]
                         if options.get("amsgrad",False):
-                            self._launch(emit_kernel("adam_max",[spec]*2,spec,options),[pair["max_v"],second],pair["max_v"])
+                            self._launch(kernel("adam_max",2),[pair["max_v"],second],pair["max_v"])
                             second=pair["max_v"]
-                        self._launch(emit_kernel("adam_update",[spec]*4,spec,options),
-                                     [weight,pair["m"],second,gradient],weight,lr=lr,correction=correction)
+                        self._launch(kernel("adam_update",4),[weight,pair["m"],second,gradient],weight,
+                                     lr=lr,correction=correction)
                 increment=getattr(getattr(self.torch.autograd,"graph",None),"increment_version",None)
                 if increment:increment(weight)
         self._optimizer_step=step
         self._gradients=None
 
     def train_step(self, inputs, target, lr=None):
+        """One fused training step; repeated steps replay as one CUDA graph."""
+        if self._module is None:
+            return self._train_step(inputs, target, lr)
+        with self._launching("train_step"):
+            return self._train_step(inputs, target, lr)
+
+    def _train_step(self, inputs, target, lr=None):
         if lr is not None:
             from .kernels import _float
             if type(lr) not in (int,float) or not math.isfinite(lr) or lr<0:
@@ -681,22 +867,22 @@ class Runtime:
             input_values=inputs.values() if isinstance(inputs,dict) else inputs
             if any(value.device != target.device for value in input_values):
                 raise ValueError("target and model inputs must share the CUDA device")
-            if ce:
-                labels = target.detach().cpu()
-                if bool(((labels<0)|(labels>=logits_spec["shape"][1])).any()):
-                    raise ValueError("cross_entropy labels outside the class range; ignore_index is unsupported")
             outputs = self.forward(inputs, require_tape=True)
             name, prediction = next(iter(outputs.items()))
             scratch = self._training[name]
-            with self.torch.cuda.device(self._device):
+            with self._launching():
                 if ce:
                     row_spec={"shape":[logits_spec["shape"][0]]}
-                    self._launch(emit_kernel("ce_rows",[logits_spec,target_spec],row_spec),[prediction,target],scratch["rows"])
-                    self._launch(emit_kernel("mean",[row_spec],{"shape":[]}),[scratch["rows"]],scratch["loss"])
-                    self._launch(emit_kernel("ce_grad",[logits_spec,target_spec],logits_spec),[prediction,target],scratch["seed"])
+                    self._launch(self._emit(("ce_rows",name),"ce_rows",[logits_spec,target_spec],row_spec),
+                                 [prediction,target],scratch["rows"])
+                    self._launch(self._emit(("mean",name),"mean",[row_spec],{"shape":[]}),[scratch["rows"]],scratch["loss"])
+                    self._launch(self._emit(("ce_grad",name),"ce_grad",[logits_spec,target_spec],logits_spec),
+                                 [prediction,target],scratch["seed"])
                 else:
-                    self._launch(emit_kernel("mse", [self.specs[name]]*2, {"shape": []}), [prediction, target], scratch["loss"])
-                    self._launch(emit_kernel("mse_grad", [self.specs[name]]*2, self.specs[name]), [prediction, target], scratch["seed"])
+                    self._launch(self._emit(("mse",name),"mse",[self.specs[name]]*2,{"shape":[]}),
+                                 [prediction,target],scratch["loss"])
+                    self._launch(self._emit(("mse_grad",name),"mse_grad",[self.specs[name]]*2,self.specs[name]),
+                                 [prediction,target],scratch["seed"])
             gradients = self.backward({name: scratch["seed"]})
             loss, rate = scratch["loss"], 0.01 if lr is None else lr
         self.update(rate)
@@ -707,6 +893,10 @@ class Runtime:
             with self.torch.cuda.device(self._device):
                 self._stream.synchronize()
                 with self._context_scope():
+                    for graph in self._graphs.values():
+                        self._driver.destroy_graph(graph["graph"], graph["exec"])
+                    self._graphs = {}
+                    self._fast_forward = self._last_graph = None
                     for module in self._tensor_modules:
                         self._driver.unload(module)
                     self._tensor_modules = []

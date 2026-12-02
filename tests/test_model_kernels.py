@@ -18,13 +18,15 @@ def spec(*shape):
     return {"shape": list(shape), "dtype": "f32"}
 
 
-def run(specification, data, *, scalar_rate=0.125):
+def run(specification, data, *, scalar_rate=0.125, statuses=None):
     text = ".version 8.7\n.target sm_80\n.address_size 64\n" + specification.ptx
     module = parse_module(text)
     code, labels, _, _, _ = generate(module.kernels[specification.name], "sm_80", "opt")
     prog = load_listing(listing(code, labels))
     addresses = {f"a{i}": 0x10000*(i+1) for i in range(len(data))}
     addresses["output"] = 0x80000
+    if ".param .u64 status" in specification.ptx:
+        addresses["status"] = 0xF0000
     params = b"".join(struct.pack("<Q", ptr) for ptr in addresses.values())
     if specification.op == "sgd":
         addresses["rate"] = struct.unpack("<I", struct.pack("<f", scalar_rate))[0]
@@ -36,6 +38,8 @@ def run(specification, data, *, scalar_rate=0.125):
         for i, values in enumerate(data):
             memory.write_bytes(addresses[f"a{i}"], struct.pack("<"+"f"*len(values), *values))
         memory.write_bytes(addresses["output"], b"\xa5"*(4*n+16))
+        if "status" in addresses:
+            memory.write_bytes(addresses["status"], bytes(4))
         for x, y, z in itertools.product(*(range(g) for g in specification.grid)):
             if mode == "ptx":
                 run_kernel(module, specification.name, PLaunch(block=(specification.threads,1,1),
@@ -48,8 +52,11 @@ def run(specification, data, *, scalar_rate=0.125):
         for i, values in enumerate(data):
             assert bytes(memory.read(addresses[f"a{i}"]+j,1) for j in range(4*len(values))) == struct.pack("<"+"f"*len(values), *values)
         results.append(got)
-    assert results[1] == results[0]
-    assert results[2] == results[0]
+        if statuses is not None:
+            statuses.append(memory.read(addresses["status"], 4))
+    bits = [struct.pack(f"<{n}f", *values) for values in results]
+    assert bits[1] == bits[0]
+    assert bits[2] == bits[0]
     return results[0]
 
 
@@ -88,44 +95,81 @@ def test_linear_forward_dx_dw_and_bias_gradient():
     assert run(emit_kernel("bias_grad",[spec(m,n)],spec(n)),[gy])==db
 
 
-@pytest.mark.parametrize('size', [112, 136, 513])
-def test_ordered_mse_preserves_scalar_fp32_sum_in_ptx_sass_and_poisoned_execution(size):
+@pytest.mark.parametrize('size', [1, 33, 112, 513, 4099])
+def test_mse_is_one_deterministic_block_reduction_for_every_size(size):
     a = [(i % 19 - 9)*.125 for i in range(size)]
     b = [(i % 7 - 3)*.0625 for i in range(size)]
-    rounded = lambda value: struct.unpack('<f', struct.pack('<f', value))[0]
-    expected = 0.0
-    for x,y in zip(a,b):
-        delta = rounded(x-y)
-        expected = rounded(expected + rounded(delta*delta))
-    expected = rounded(expected * rounded(1/size))
     kernel = emit_kernel('mse', [spec(size)]*2, spec())
-    assert kernel.threads == 32
-    assert run(kernel,[a,b]) == [expected]
+    assert kernel.name.startswith('oa_block_sum_') and kernel.grid == (1, 1, 1)
+    assert 32 <= kernel.threads <= 1024 and kernel.threads % 32 == 0
+    expected = sum((x - y)**2 for x, y in zip(a, b)) / size
+    assert run(kernel, [a, b])[0] == pytest.approx(expected, rel=2e-6)
 
 
-@pytest.mark.parametrize('size', [1, 33, 111, 137, 514, 16385])
-def test_mse_unmeasured_or_rejected_sizes_keep_the_serial_policy(size):
-    kernel = emit_kernel('mse', [spec(size)]*2, spec())
-    assert kernel.threads == 1 and 'shfl' not in kernel.ptx
+@pytest.mark.parametrize('shape,out', [((96, 40), (40,)), ((3, 5, 7), (5, 1)), ((4, 6, 9), (4, 1, 1)),
+                                       ((2, 3, 8, 5), (3, 1, 5)), ((300,), ())])
+def test_sum_to_selects_a_parallel_reduction_for_every_layout(shape, out):
+    data = [((i * 7) % 23 - 11) * .03125 for i in range(math.prod(shape))]
+    kernel = emit_kernel('sum_to', [spec(*shape)], spec(*out))
+    assert kernel.name.split('_')[1] in ('column', 'warp', 'block')
+    padded = (1,) * (len(shape) - len(out)) + tuple(out)
+    expected = [0.0] * math.prod(out)
+    for flat, value in enumerate(data):
+        index, rest = 0, flat
+        coords = []
+        for dim in reversed(shape):
+            coords.append(rest % dim); rest //= dim
+        for coord, dim in zip(reversed(coords), padded):
+            index = index * dim + (coord if dim != 1 else 0)
+        expected[index] += value
+    assert run(kernel, [data]) == pytest.approx(expected, rel=1e-6, abs=1e-6)
 
 
-def test_parallel_mse_is_limited_to_the_measured_16k_contract():
-    kernel = emit_kernel('mse', [spec(128,128)]*2, spec())
-    assert kernel.name.startswith('oa_warp_mse_')
-    assert kernel.threads == 1024 and kernel.grid == (1,1,1)
-    assert '.shared .align 4 .b8 partials[128];' in kernel.ptx
-    assert 'add.rn.f32' in kernel.ptx
-    assert emit_kernel('mse', [spec(16385)]*2, spec()).threads == 1
-    assert emit_kernel('mse', [spec(64,256)]*2, spec()).threads == 1
+@pytest.mark.parametrize('bad', [[], [3, 11]])
+def test_embedding_checks_indices_on_device_without_out_of_bounds_reads(bad):
+    tokens, vocab, width = 13, 9, 5
+    indices = [(i * 4) % vocab for i in range(tokens)]
+    for position in bad:
+        indices[position] = vocab + position if position % 2 else -position
+    table = [((i * 3) % 7 - 3) * .5 for i in range(vocab * width)]
+    kernel = emit_kernel('embedding', [{'shape': [tokens], 'dtype': 'i64'}, spec(vocab, width)], spec(tokens, width))
+    packed = [x for v in indices for x in struct.unpack('<ff', struct.pack('<q', v))]
+    statuses = []
+    got = run(kernel, [packed, table], statuses=statuses)
+    for t, v in enumerate(indices):
+        row = got[t * width:(t + 1) * width]
+        if t in bad:
+            assert all(math.isnan(x) for x in row)
+        else:
+            assert row == table[v * width:(v + 1) * width]
+    assert statuses == [int(bool(bad))] * 3
 
 
-def test_matrix_candidates_require_exact_measured_contracts_and_oa_source_identity():
-    selected = emit_kernel('linear',[spec(17,8),spec(16,8),spec(16)],spec(17,16),
-                           {'m':17,'n':16,'k':8})
-    assert selected.name.startswith('oa_ptr_') and selected.threads == 128
-    assert selected.grid == (1,17,1)
-    assert emit_kernel('linear',[spec(17,8),spec(16,8)],spec(17,16)).name.startswith('oa_model_')
-    assert emit_kernel('linear',[spec(17,8),spec(16,8)],spec(17,16),{'m':17,'n':16,'k':8}).name.startswith('oa_model_')
+def test_embedding_gradient_accumulates_each_row_in_token_order():
+    tokens, vocab, width = 45, 7, 40
+    indices = [(i * 5) % vocab for i in range(tokens)]
+    grad = [((i * 3) % 17 - 8) * .0625 for i in range(tokens * width)]
+    kernel = emit_kernel('embedding_grad', [{'shape': [tokens], 'dtype': 'i64'}, spec(tokens, width)],
+                         spec(vocab, width))
+    assert kernel.name.startswith('oa_embedding_grad_')
+    expected = [0.0] * (vocab * width)
+    for t, v in enumerate(indices):
+        for c in range(width):
+            expected[v * width + c] += grad[t * width + c]
+    packed = [struct.unpack('<ff', struct.pack('<q', v)) for v in indices]
+    assert run(kernel, [[x for pair in packed for x in pair], grad]) == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize('m,n,k,bias,tile', [(17,16,8,True,'32x32'), (37,192,96,False,'32x32'),
+                                              (512,768,256,True,'64x64'), (2048,2048,64,False,'128x128')])
+def test_every_linear_shape_uses_the_general_register_tiled_gemm(m,n,k,bias,tile):
+    from openassembler.modelfront.kernels_general import GEMM_TILES
+    specs = [spec(m,k),spec(n,k)] + ([spec(n)] if bias else [])
+    selected = emit_kernel('linear',specs,spec(m,n),{'m':m,'n':n,'k':k})
+    bm, bn = GEMM_TILES[tile][:2]
+    assert selected.name.startswith('oa_gemm_') and selected.threads == 256
+    assert selected.grid == (-(-n//bn), -(-m//bm), 1)
+    assert 'fma.rn.f32' in selected.ptx and 'div.' not in selected.ptx and 'rem.' not in selected.ptx
 
 
 def test_model_cache_excludes_vendor_donor_binary_files():
@@ -138,10 +182,11 @@ def test_model_cache_excludes_vendor_donor_binary_files():
     assert not _cacheable('native_tensor/stage/.build/report.json')
 
 
-def test_transpose_and_reshape_no_runtime_division():
+def test_transpose_and_reshape_divide_only_by_constants():
+    import re
     values=list(range(15))
     kernel=emit_kernel("transpose2d",[spec(3,5)],spec(5,3))
-    assert "div." not in kernel.ptx and "rem." not in kernel.ptx
+    assert all(re.fullmatch(r"\d+",operand) for operand in re.findall(r"(?:div|rem)\.u32 [^;]*,([^,;]+);",kernel.ptx))
     assert run(kernel,[values])==[values[r*5+c] for c in range(5) for r in range(3)]
     assert run(emit_kernel("copy",[spec(3,5)],spec(15)),[values])==values
 
@@ -161,11 +206,18 @@ def test_loss_and_gradient_include_tail_and_upstream():
     ("transpose2d",[spec(3,5)],spec(3,5),{}),
     ("copy",[spec(3,5)],spec(14),{}),
     ("fill",[],spec(5),{"value":float("nan")}),
-    ("linear",[spec(65536,1),spec(1,1)],spec(65536,1),{}),
 ])
 def test_unsupported_contracts_reject(op,ins,out,attrs):
     with pytest.raises(ValueError):
         emit_kernel(op,ins,out,attrs)
+
+
+def test_matrix_kernels_have_no_grid_row_limit():
+    rows=1<<17
+    linear=emit_kernel("linear",[spec(rows,8),spec(4,8)],spec(rows,4))
+    assert linear.name.startswith("oa_gemm_") and max(linear.grid)*128>=rows
+    transpose=emit_kernel("transpose2d",[spec(4,rows)],spec(rows,4))
+    assert transpose.grid[1:]==(1,1) and transpose.grid[0]*transpose.threads>=4*rows
 
 
 def test_invalid_plan_use_def_rejects():

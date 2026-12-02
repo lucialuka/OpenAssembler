@@ -57,6 +57,11 @@ class I:
     v: int
 
 
+# Opcodes that cannot fault and have no effect besides their register results.
+_PURE_ALU = ("MOV ", "IADD3 ", "IADD3.X ", "IMAD ", "IMAD.WIDE", "IMAD.HI", "IMAD.SHL", "IMAD.MOV",
+             "LOP3.LUT ", "SHF.", "IMNMX", "SEL ", "LEA ", "LEA.HI ", "PRMT ", "ISETP.", "FSEL ")
+
+
 @dataclass
 class Op:
     """One SASS instruction over virtual registers.
@@ -113,11 +118,26 @@ class Selector:
 
     def emit(self, fmt, defs=(), uses=(), **kw) -> Op:
         g = getattr(self, "cur_guard", None)
-        if g is not None and "guard" not in kw and not kw.get("label"):
+        if g is not None and "guard" not in kw and not kw.get("label") and not self._pure_temporary(fmt, defs, kw):
             kw["guard"] = g
         op = Op(fmt, list(defs), list(uses), **kw)
         self.ops.append(op)
         return op
+
+    def _pure_temporary(self, fmt, defs, kw) -> bool:
+        """A non-faulting ALU op that only defines fresh temporaries needs no guard.
+
+        Guarding it would make its result a partial definition, which liveness
+        must treat as live from kernel entry. Writes to PTX registers (homes),
+        memory operations and control flow keep the instruction guard.
+        """
+        if kw.get("side") or kw.get("target") or not fmt.startswith(_PURE_ALU):
+            return False
+        flat = list(_flat(defs))
+        if not flat or not all(isinstance(d, (V, PV)) for d in flat):
+            return False
+        homes = getattr(self, "homes", {})
+        return not homes or not set(flat) & set(_flat(homes.values()))
 
     def bind(self, name: str, v) -> None:
         """PTX register `name` := v. For home registers, emit a real copy into the home."""
@@ -140,13 +160,16 @@ class Selector:
             if h is None:
                 h = self.homes[name] = self.new()
             last = self.ops[-1] if self.ops else None
+            guard = getattr(self, "cur_guard", None)
             if (isinstance(v, V) and last is not None and last.defs == [v] and not last.label
-                    and last.guard == getattr(self, "cur_guard", None)
+                    and (last.guard == guard or last.guard is None and guard is not None and not last.side)
                     and v not in _flat(self.env.values())
                     and v not in _flat(self.homes.values())):
                 # The value was just computed by the previous op and nothing has read it:
-                # write the home directly instead of computing into a temp + copying.
+                # write the home directly (under the instruction guard) instead of
+                # computing into a temp + copying.
                 last.defs = [h]
+                last.guard = guard
             elif v != h:
                 self.emit("MOV {d0}, {s0}", [h], [v], copy=isinstance(v, V))
             self.env[name] = h
@@ -162,12 +185,14 @@ class Selector:
             if not isinstance(home, PV):
                 raise NotSupported(f"mixed predicate/register assignments to {name}")
             last = self.ops[-1] if self.ops else None
+            guard = getattr(self, "cur_guard", None)
             if (last is not None and last.defs == [value] and not last.label
-                    and last.guard == getattr(self, "cur_guard", None)
+                    and (last.guard == guard or last.guard is None and guard is not None and not last.side)
                     and value not in self.env.values()):
                 # The new predicate has no other reader: compute straight into
-                # the home, preserving the original instruction and its guard.
+                # the home under the original instruction guard.
                 last.defs = [home]
+                last.guard = guard
             elif value != home:
                 self.emit("PLOP3.LUT {p0}, PT, {q0}, PT, PT, 0xf0, 0x0",
                           [home], [(value, False)])
@@ -275,16 +300,6 @@ class Selector:
         if not isinstance(operand, Var):
             raise NotSupported(f"64-bit operand {operand}")
         return self.pair(operand.name)
-
-    # wide multiply kept symbolic until used, so add.s64 can fuse into IMAD.WIDE ----
-
-    def materialize_widemul(self, name, v):
-        _, a, b, unsigned = v
-        lo, hi = self.new(), self.new()
-        self.emit(f"IMAD.WIDE{'.U32' if unsigned else ''} {{d0}}, {{s0}}, {{s1}}, RZ",
-                  [(lo, hi)], [a, b])
-        self.env[name] = (lo, hi)
-        return lo, hi
 
     # instruction selection -----------------------------------------------------------
 
@@ -1181,13 +1196,6 @@ def coalesce(ops: list[Op]) -> list[Op]:
         op.uses = [sub(u) for u in op.uses]
         out.append(op)
     return out
-
-
-@dataclass
-class Group:
-    regs: tuple          # tuple of V, consecutive + aligned to len
-    start: int
-    end: int
 
 
 def _groups(ops):

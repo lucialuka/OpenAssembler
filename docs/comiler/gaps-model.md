@@ -27,8 +27,9 @@ batch-broadcast rank above four, noncontiguous external inputs, empty dimensions
 flattening route retains its broader input-rank admission. Tensor storage remains FP32.
 Explicit `f16_rne_f32_accum` independently rounds the expanded matrix operands
 and each derivative product as before; flattened batch <=32 and logical matrix
-dimensions <=512 remain its separate recipe limits. Every buffer retains the
-existing 16,777,216-element limit and CUDA grid bounds. There is no dynamic
+dimensions <=512 remain its separate recipe limits. Every buffer may hold up to
+2^28 elements; batched products are bounded by the CUDA grid-z limit (65,535
+flattened batches). There is no dynamic
 specialization or new encoding.
 
 Materializing expanded operands costs memory and launches. This is semantic

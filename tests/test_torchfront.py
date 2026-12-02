@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "testcases" / "test_whole_repo"
 
 
+@pytest.mark.skipif(not EXAMPLE.is_dir(), reason="testcases/ is a git-ignored local corpus")
 def test_transformer_repo_dry_run_selects_its_configured_workload(tmp_path, capsys):
     out = tmp_path / "output"
     assert main(["compile", str(EXAMPLE), "--frontend", "torch", "--out-dir", str(out), "--verify", "--dry-run"]) == 1

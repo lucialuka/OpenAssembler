@@ -42,21 +42,11 @@ def test_small_tile_policy_does_not_override_other_precision_shapes_or_selected_
         assert got == p and decision == d
 
 
-@pytest.mark.parametrize(
-    "shape,selected",
-    [
-        ((128, 128), True),
-        ((128, 256), True),
-        ((127, 128), False),
-        ((128, 129), False),
-        ((256, 128), False),
-    ],
-)
-def test_parallel_bias_reduction_is_exact_shape_only(shape, selected):
+@pytest.mark.parametrize("shape", [(128, 128), (128, 256), (127, 128), (128, 129), (256, 128), (3, 5)])
+def test_bias_gradient_is_one_column_reduction_for_every_shape(shape):
     k = emit_kernel("bias_grad", [spec(*shape)], spec(shape[1]))
-    assert k.name.startswith("oa_bias_reduce_") is selected
-    if selected:
-        assert k.grid == ((shape[1] + 31) // 32, 1, 1) and k.threads == 128
+    assert k.name.startswith("oa_column_sum_")
+    assert k.grid == ((shape[1] + 31) // 32, 1, 1) and k.threads == 256
 
 
 def test_warp_mse_preserves_scalar_output_and_rejects_invalid_contracts():

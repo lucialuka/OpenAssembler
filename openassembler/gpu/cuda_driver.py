@@ -35,6 +35,13 @@ class DeviceInfo:
     mem_bytes: int
 
 
+class KernelNodeParams(C.Structure):
+    """CUDA_KERNEL_NODE_PARAMS (v1 layout, used by the unversioned graph entry points)."""
+    _fields_ = [("func", C.c_void_p), ("gridDimX", C.c_uint), ("gridDimY", C.c_uint), ("gridDimZ", C.c_uint),
+                ("blockDimX", C.c_uint), ("blockDimY", C.c_uint), ("blockDimZ", C.c_uint),
+                ("sharedMemBytes", C.c_uint), ("kernelParams", C.c_void_p), ("extra", C.c_void_p)]
+
+
 class Driver:
     def __init__(self, lib: str = "libcuda.so.1"):
         self.cu = cu = C.CDLL(lib)
@@ -52,6 +59,14 @@ class Driver:
         cu.cuEventElapsedTime.argtypes = [C.POINTER(C.c_float), vp, vp]
         cu.cuEventRecord.argtypes = [vp, vp]
         cu.cuEventSynchronize.argtypes = [vp]
+        node = C.POINTER(KernelNodeParams)
+        cu.cuGraphCreate.argtypes = [C.POINTER(vp), C.c_uint]
+        cu.cuGraphAddKernelNode.argtypes = [C.POINTER(vp), vp, C.POINTER(vp), sz, node]
+        cu.cuGraphInstantiateWithFlags.argtypes = [C.POINTER(vp), vp, C.c_ulonglong]
+        cu.cuGraphLaunch.argtypes = [vp, vp]
+        cu.cuGraphExecKernelNodeSetParams.argtypes = [vp, vp, node]
+        cu.cuGraphExecDestroy.argtypes = [vp]
+        cu.cuGraphDestroy.argtypes = [vp]
         self.ck(cu.cuInit(0), "cuInit")
         self.dev = C.c_int()
         self.ck(cu.cuDeviceGet(C.byref(self.dev), 0), "cuDeviceGet")
@@ -140,6 +155,44 @@ class Driver:
             r = self.cu.cuFuncGetAttribute(C.byref(v), a, fn)
             out[k] = v.value if r == 0 else None
         return out
+
+    # ---- graphs -------------------------------------------------------------------
+
+    def kernel_graph(self, launches):
+        """Instantiate a linear-chain graph of kernel launches.
+
+        ``launches``: (function, (gx, gy, gz), threads, smem, params) with params
+        a ``void*[]`` whose values the driver copies when each node is added.
+        Returns (graph, exec, nodes).
+        """
+        graph, previous, nodes = C.c_void_p(), None, []
+        self.ck(self.cu.cuGraphCreate(C.byref(graph), 0), "cuGraphCreate")
+        try:
+            for function, grid, threads, smem, params in launches:
+                node = C.c_void_p()
+                spec = KernelNodeParams(function, *grid, threads, 1, 1, smem, C.cast(params, C.c_void_p), None)
+                dependencies = (C.c_void_p * 1)(previous) if previous is not None else None
+                self.ck(self.cu.cuGraphAddKernelNode(C.byref(node), graph, dependencies, int(previous is not None),
+                                                     C.byref(spec)), "cuGraphAddKernelNode")
+                nodes.append(node)
+                previous = node
+            executable = C.c_void_p()
+            self.ck(self.cu.cuGraphInstantiateWithFlags(C.byref(executable), graph, 0), "cuGraphInstantiate")
+        except Exception:
+            self.cu.cuGraphDestroy(graph)
+            raise
+        return graph, executable, nodes
+
+    def set_kernel_node(self, executable, node, function, grid, threads, smem, params):
+        spec = KernelNodeParams(function, *grid, threads, 1, 1, smem, C.cast(params, C.c_void_p), None)
+        self.ck(self.cu.cuGraphExecKernelNodeSetParams(executable, node, C.byref(spec)), "cuGraphExecKernelNodeSetParams")
+
+    def launch_graph(self, executable, stream) -> None:
+        self.ck(self.cu.cuGraphLaunch(executable, stream), "cuGraphLaunch")
+
+    def destroy_graph(self, graph, executable) -> None:
+        self.cu.cuGraphExecDestroy(executable)
+        self.cu.cuGraphDestroy(graph)
 
     def launch(self, fn, grid, block, args: list, smem: int = 0, time_it: bool = False) -> float | None:
         """args: list of ctypes scalars. Returns kernel time in ms if time_it."""
