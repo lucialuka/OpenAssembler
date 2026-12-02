@@ -79,6 +79,10 @@ as an implemented OA operation.
 
 - [Masked attention and persistent model state](model-semantics.md): broadcasting,
   integer embeddings/CE, Adam/AdamW, cache ownership, CLI and A100 gates.
+- [Ragged embedding bags](gaps-ragged.md): sum/mean, checked int64 offsets,
+  empty bags, deterministic dense duplicate gradients and complete A100 training.
+- [Original CUDA ragged backward](gaps-cuda-ragged.md): full int64-to-FP32
+  conversion, wide unary operations, global FP32 atomics and A100 source controls.
 - [Batch-broadcast matrix products](gaps-model.md): rank-two through rank-four
   normalization, replicated-axis gradients, A100 ownership and regression repair.
 - [Sigmoid and static tensor reductions](gaps-operators.md): bounded FP32

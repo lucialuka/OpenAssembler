@@ -501,6 +501,26 @@ class Selector:
                 self.emit("IADD3.X {d0}, {s0}, {s1}, RZ, {q0}, !PT", [hi], [xh, inverted, (carry, False)])
             self.bind(a[0].name, (lo, hi))
             return
+        if op == "cvt" and m[-2:] in (("f32","s64"),("f32","u64")):
+            source = self.wide(self.operand64(a[1]))
+            result = self.new()
+            suffix = ".RZ" if m[0] == "rz" else ""
+            self.emit(f"I2F.{m[-1].upper()}{suffix} {{d0}}, {{s0}}", [result], [source], var_lat=True)
+            self.bind(a[0].name, result)
+            return
+        if t in ("b64","s64") and op in ("not","neg"):
+            source = self.operand64(a[1])
+            inverted = (self.new(), self.new())
+            for destination, value in zip(inverted, source):
+                self.emit("LOP3.LUT {d0}, {s0}, RZ, RZ, 0x0f, !PT", [destination], [value])
+            if op == "not":
+                self.bind(a[0].name, inverted)
+            else:
+                low, high, carry = self.new(), self.new(), self.newp()
+                self.emit("IADD3 {d0}, {p0}, {s0}, 0x1, RZ", [low,carry], [inverted[0]])
+                self.emit("IADD3.X {d0}, {s0}, RZ, RZ, {q0}, !PT", [high], [inverted[1],(carry,False)])
+                self.bind(a[0].name, (low,high))
+            return
         if op == "cvt" and len(m) == 2 and all(x in ("s32", "u32", "s64", "u64") for x in m):
             dst, src = m
             if dst.endswith("64") and src.endswith("32"):
@@ -881,7 +901,7 @@ class Selector:
             self.bind(a[0].name, d)
 
     def atomic_global(self, ins):
-        """Only admitted GPU-scope relaxed 32-bit integer RMW/reduction forms."""
+        """Admitted integer RMW/reductions and GPU-relaxed global FP32 addition."""
         returning = ins.op == "atom"
         address = ins.args[1] if returning else ins.args[0]
         shared = "shared" in ins.mods
@@ -900,9 +920,13 @@ class Selector:
         operation = ins.mods[-2]
         sources = ins.args[2:] if returning else ins.args[1:]
         values = [self.reg32(value) for value in sources]
-        if returning:
+        floating = ins.mods[-1] == "f32"
+        if returning or floating:
             result = self.new()
-            if shared:
+            if floating:
+                self.emit(f"ATOMG.E.ADD.F32.FTZ.RN.STRONG.GPU PT, {{d0}}, [{{s0}}.64{offset}], {{s1}}",
+                          [result], [base,*values], var_lat=True, side=True)
+            elif shared:
                 self.emit(f"ATOMS.{operation.upper()} {{d0}}, [{{s0}}{offset}], {{s1}}",
                           [result], [base,*values], var_lat=True, side=True)
             elif operation == "cas":
@@ -911,7 +935,8 @@ class Selector:
             else:
                 self.emit(f"ATOMG.E.{operation.upper()}.STRONG.GPU PT, {{d0}}, [{{s0}}.64{offset}], {{s1}}",
                           [result], [base, *values], var_lat=True, side=True)
-            self.bind(ins.args[0].name, result)
+            if returning:
+                self.bind(ins.args[0].name, result)
             if semantics in ("acquire","acq_rel"):
                 self.emit("CCTL.IVALL", [], [], side=True)
         else:

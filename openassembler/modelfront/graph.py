@@ -176,7 +176,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
         functional.conv2d: "conv2d",
         functional.layer_norm: "layernorm",
-        functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
+        functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
         torch.cat: "concat", torch.concat: "concat",
         torch.tanh: "tanh", functional.tanh: "tanh", torch.exp: "exp", torch.log: "log", torch.abs: "abs",
         torch.pow: "pow", operator.pow: "pow", torch.clamp: "clamp", torch.clip: "clamp",
@@ -188,7 +188,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
         functional.max_pool2d: "max_pool2d", functional.avg_pool2d: "avg_pool2d",
         functional.batch_norm: "batch_norm",
     }
-    module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding,
+    module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding, torch.nn.EmbeddingBag,
                   torch.nn.Tanh, torch.nn.LeakyReLU, torch.nn.Hardtanh, torch.nn.Softplus, torch.nn.Hardsigmoid,
                   torch.nn.Hardswish, torch.nn.modules.dropout._DropoutNd, torch.nn.AdaptiveAvgPool2d,
                   torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm)
@@ -404,7 +404,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
             continue
 
         module = traced.get_submodule(node.target) if node.op == "call_module" else None
-        op = ("embedding" if isinstance(module, torch.nn.Embedding) else
+        op = ("embedding_bag" if isinstance(module, torch.nn.EmbeddingBag) else
+              "embedding" if isinstance(module, torch.nn.Embedding) else
               "linear" if isinstance(module, torch.nn.Linear) else
               "conv2d" if isinstance(module, torch.nn.Conv2d) else
               "silu" if isinstance(module, torch.nn.SiLU) else
@@ -600,6 +601,37 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
             if plan["buffers"][x]["dtype"] != "f32" or node.kwargs.get("out") is not None:
                 fail(node, "sigmoid requires FP32 input without out= mutation or dtype conversion")
             emit("sigmoid", [x], name)
+        elif op == "embedding_bag":
+            get = lambda i, k, default=None: node.args[i] if len(node.args)>i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            if module is not None:
+                w = parameter(node.target + ".weight", node)
+                offsets = get(1, "offsets")
+                mode, last = module.mode, module.include_last_offset
+                unsupported = (module.max_norm is not None or module.sparse or module.scale_grad_by_freq
+                               or module.padding_idx is not None or get(2, "per_sample_weights") is not None)
+            else:
+                w = tensor(get(1, "weight"), node)
+                offsets = get(2, "offsets")
+                mode, last = get(6, "mode", "mean"), get(9, "include_last_offset", False)
+                unsupported = (get(3, "max_norm") is not None or get(7, "sparse", False)
+                               or get(5, "scale_grad_by_freq", False) or get(10, "padding_idx") is not None
+                               or get(8, "per_sample_weights") is not None)
+            if unsupported or mode not in ("sum", "mean") or type(last) is not bool or offsets is None:
+                fail(node, "EmbeddingBag requires 1D int64 indices/offsets, sum/mean, dense gradients, no padding, max_norm, frequency scaling or per-sample weights")
+            offsets = tensor(offsets, node)
+            attrs = {"mode": mode, "include_last_offset": last}
+            from .kernels_ragged import emit_ragged_kernel, ragged_domains
+            try:
+                emit_ragged_kernel("embedding_bag", [plan["buffers"][v] for v in (x, offsets, w)], plan["buffers"][name], attrs)
+            except ValueError as error:
+                fail(node, str(error))
+            if x not in {v["name"] for v in plan["inputs"]} or offsets not in {v["name"] for v in plan["inputs"]}:
+                fail(node, "EmbeddingBag indices and offsets must be external validated inputs")
+            emit("embedding_bag", [x, offsets, w], name, attrs)
+            domain = {"name": x, "lower": 0, "upper": plan["buffers"][w]["shape"][0]}
+            if domain not in plan.setdefault("index_domains", []): plan["index_domains"].append(domain)
+            plan["ragged_domains"] = ragged_domains(plan, plan["buffers"])
         elif op == "embedding":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             if module is not None:
@@ -1051,6 +1083,8 @@ def _differentiate(plan, trainable):
         elif op == "permute":
             axes = attrs["axes"]
             accumulate(args[0], emit("permute", [dy], shapes[0], {"axes": [axes.index(i) for i in range(len(axes))]}))
+        elif op == "embedding_bag":
+            accumulate(args[2], emit("embedding_bag_grad", [args[0],args[1],dy], shapes[2], attrs))
         elif op == "embedding":
             accumulate(args[1], emit("embedding_grad", [args[0],dy], shapes[1]))
         elif op == "broadcast_to":

@@ -36,7 +36,7 @@ The [machine-readable register](../../compiler_exp/gap_closure/gap-register.json
 | G26 | Hard resource bounds exclude common large ML shapes | open |
 | G27 | Attention feature coverage remains bounded after masked/causal SDPA | open |
 | G28 | Attention is decomposed and materializes quadratic intermediates | open |
-| G29 | Embedding does not provide general gather/scatter/index semantics | open |
+| G29 | Embedding does not provide general gather/scatter/index semantics | [partial: dense sum/mean ragged bags](gaps-ragged.md) |
 | G30 | Embedding gradient and broadcast-reduction scaling is a performance gap | open |
 | G31 | Loss support is still MSE plus a narrow cross-entropy contract | [partial](gaps-whole-stack-coverage.md) |
 | G32 | Autograd interoperability is first-order and bounded | open |

@@ -573,8 +573,6 @@ def _testp(it, ln, ins):
 def _atom(it, ln, ins):
     t = ty(ins)
     n = bits(t)
-    if is_float(t):
-        raise NotModeled("float atomics")
     args = list(ins.args)
     d = args.pop(0) if ins.op == "atom" else None
     a, b, *rest = args
@@ -582,6 +580,15 @@ def _atom(it, ln, ins):
     addr = it.addr(ln, a)
     old = mem.read(addr, n // 8)
     bv = it.get(ln, b, n)
+    if is_float(t):
+        if t != "f32" or ins.mods not in (("global","add","f32"),("relaxed","gpu","global","add","f32")):
+            raise NotModeled("float atomics outside global add.f32")
+        # PTX global FP32 atomic addition rounds to nearest and flushes
+        # subnormal inputs/results to signed zero. The old return is raw bits.
+        value = fp.add(fp.decode(old,fp.F32,ftz=True),fp.decode(bv,fp.F32,ftz=True),"RN")
+        mem.write(addr,4,fp.encode(value,fp.F32,"RN",ftz=True))
+        if d is not None: it.put(ln,d,old,32)
+        return
     so, sb = (sext(old, n), sext(bv, n)) if signed(t) else (old, bv)
     op = next(m for m in ins.mods if m in ("add", "min", "max", "and", "or", "xor", "exch", "inc", "dec", "cas"))
     new = {"add": old + bv, "min": min(so, sb), "max": max(so, sb), "and": old & bv, "or": old | bv,

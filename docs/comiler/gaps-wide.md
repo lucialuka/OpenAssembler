@@ -1,5 +1,10 @@
 # Wide scalar arithmetic, shifts and comparisons
 
+The December 1 [CUDA ragged backward extension](gaps-cuda-ragged.md) adds
+full-width signed/unsigned int64-to-FP32 RN/RZ conversion, `neg.s64` and `not.b64`,
+including aligned pair allocation and a hardware-validated asynchronous source
+lifetime repair. Other wide floating conversions retain their separate limits.
+
 Status: implemented
 
 ## Gap and proposed lowering

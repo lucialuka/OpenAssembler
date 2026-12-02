@@ -30,7 +30,9 @@ def scalar_forms():
     for t in ('b32','b64'):
         for op in ('and','or','xor'): add(op,t,3)
     for op in ('and','or','xor'): add(op,'pred',3)
-    for t in ('b32','pred'): add('not',t,2)
+    for t in ('b32','b64','pred'): add('not',t,2)
+    add('neg','s64',2)
+    for rounding,src in product(('rn','rz'),('s64','u64')): add('cvt',rounding+'.f32.'+src,2)
     add('mov','pred',2)
     for t in ('s32','u32'):
         for op in ('min','max'): add(op,t,3)
@@ -72,7 +74,7 @@ def scalar_forms():
             if t in ('b32','u32','s32','f32'):
                 for width in ('v2.','v4.'): add('ld','global.'+cache+width+t,2)
     for prefix in ('global.','relaxed.gpu.global.'):
-        for dtype in ('u32','s32'):
+        for dtype in ('u32','s32','f32'):
             add('atom',prefix+'add.'+dtype,3)
             add('red',prefix+'add.'+dtype,2)
         add('atom',prefix+'exch.b32',3)
@@ -118,9 +120,13 @@ def validate_scalar(ins):
         returning = ins.op == 'atom'
         address = a[1] if returning else a[0]
         sources = a[2:] if returning else a[1:]
+        floating = ins.mods[-1] == 'f32'
+        valid_sources = all(isinstance(value,Var) or
+                            (isinstance(value,ImmF) and value.width == 32 if floating else isinstance(value,ImmI))
+                            for value in sources)
         if (returning and not isinstance(a[0],Var) or not isinstance(address,Addr)
-                or address.off % 4 or any(not isinstance(value,(Var,ImmI)) for value in sources)):
-            raise ContractError(f'{name}: requires a register result, naturally aligned address and scalar integer sources')
+                or address.off % 4 or not valid_sources):
+            raise ContractError(f'{name}: requires a register result, naturally aligned address and scalar {"FP32" if floating else "integer"} sources')
     elif ins.op in ('ld','st'):
         address, value = (a[1], a[0]) if ins.op=='ld' else (a[0], a[1])
         if not isinstance(address, Addr):
@@ -137,5 +143,7 @@ def validate_scalar(ins):
             raise ContractError(f'{name}: destination must be a register')
         if ins.op != 'mov' and any(not isinstance(x,(Var,ImmI,ImmF)) for x in a[1:]):
             raise ContractError(f'{name}: requires scalar source operands')
+    if ins.op == 'cvt' and ins.mods[-2:] in (('f32','s64'),('f32','u64')) and not isinstance(a[1],(Var,ImmI)):
+        raise ContractError(f'{name}: requires an integer source register or literal')
     if ins.op in ('shl','shr') and isinstance(a[2],ImmI) and a[2].value < 0:
         raise ContractError(f'{name}: negative shift count')

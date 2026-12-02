@@ -25,6 +25,9 @@ class TrainingReplay:
         # be frozen into the capture; the runtime's own graphs patch them.
         if optimizer_options(plan.get("optimizer")) != {"name":"sgd"}:
             raise ValueError("nondefault optimizers require direct execution")
+        # Replay skips Runtime.forward's host validation of EmbeddingBag offsets.
+        if plan.get("ragged_domains"):
+            raise ValueError("EmbeddingBag offsets require direct execution")
         self.runtime = Runtime(plan, weights, root)
         self.runtime._checkpoint_replay_owner = True
         self.inputs, self.target = dict(inputs), target

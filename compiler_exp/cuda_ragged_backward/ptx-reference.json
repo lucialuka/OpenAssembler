@@ -1,0 +1,12 @@
+{
+  "url": "https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-atom",
+  "sha256": "3a4fe2a0dff0320a46e140b52d913839c8cd3dc0227b9809a46e116ab5b0a0a3",
+  "terms": [
+    "uctions, but perform them atomically. The atom.add.f32 operation without .noftz , flushes subnormal inputs and results to sign-preserving zero on global memory but supports subnormal inputs and results and doesn\u2019t flush them to zero on shared memory. atom.add.f16 , atom",
+    "lushes subnormal inputs and results to sign-preserving zero on global memory but supports subnormal inputs and results and doesn\u2019t flush them to zero on shared memory. atom.add.f16 , atom.add.f16x2 , atom.add.bf16 and atom.add.bf16x2 operations require the .noftz qualif",
+    "pe3 d, [a], b{, cache_policy}; .space = { .global, .shared{::cta, ::cluster} }; .sem = { .relaxed, .acquire, .release, .acq_rel }; .scope = { .cta, .cluster, .gpu, .sys }; .op = { .and, .or, .xor, .add, .inc, .dec, .min, .max }; .level::cache_hint = { .L2::cache_hint };",
+    ".op.noftz{.level::cache_hint}.vec_32_bit.packed_type d, [a], b{, cache_policy}; .sem = { .relaxed, .acquire, .release, .acq_rel }; .scope = { .cta, .cluster, .gpu, .sys }; .op = { .add, .min, .max }; .half_word_type = { .f16, .bf16 }; .packed_type = { .f16x2, .bf16x2 };",
+    "for thread-to-thread communication. Syntax Atomic operation with scalar type: atom{.sem}{.scope}{.space}.op{.level::cache_hint}.type d, [a], b{, cache_policy}; atom{.sem}{.scope}{.space}.cas.type1 d, [a], b, c; atom{.sem}{.scope}{.space}.exch{.level::cache_hint}.type2 d",
+    "{.sem}{.scope}{.space}.op{.level::cache_hint}.type d, [a], b{, cache_policy}; atom{.sem}{.scope}{.space}.cas.type1 d, [a], b, c; atom{.sem}{.scope}{.space}.exch{.level::cache_hint}.type2 d, [a], b {, cache_policy}; atom{.sem}{.scope}{.space}.add.noftz{.level::cache_hint"
+  ]
+}

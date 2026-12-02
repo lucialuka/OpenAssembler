@@ -41,8 +41,10 @@ hardware outcomes and source identities. Numerical gates use the original report
 `rtol=2e-4` and `atol=2e-5`. The original input report and workloads receive no
 mathematical substitutions. [Experiment record](../../compiler_exp/whole_stack_coverage/README.md)
 
-The remaining report priorities include ragged EmbeddingBag and its CUDA
-int64/FP32-atomic derivative, custom-op integration, wider storage/dtype/RNG
+The subsequent [ragged cycle](gaps-ragged.md) adds native sum/mean EmbeddingBag
+and dense derivatives. The [CUDA backward cycle](gaps-cuda-ragged.md) admits the
+original int64/FP32-atomic derivative. Remaining report priorities include
+custom-op integration, wider storage/dtype/RNG
 semantics and execution-region performance. Correctness coverage does not supply
 new performance ratios for the historical benchmark.
 
@@ -75,7 +77,8 @@ poison primitive workspace before initialization. Their failed top-level reports
 remain retained. The independent audit requires every model/step/state check
 and profiler record, then combines them with the successful supplementary
 primitive and current-kernel runs. The historical report's unsupported ragged
-models and CUDA bag derivative remain open.
+models are covered by the subsequent [ragged cycle](gaps-ragged.md); the original
+CUDA bag derivative is covered by its [separate cycle](gaps-cuda-ragged.md).
 
 The completed [integration record](../../compiler_exp/whole_stack_coverage/validation.json)
 binds production/test sources and all evidence hashes. The installed-wheel gate

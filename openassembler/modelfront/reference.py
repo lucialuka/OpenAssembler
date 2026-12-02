@@ -90,6 +90,16 @@ class CPUReference:
                 result = xs[0] * (1 - xs[1]) * xs[1]
             elif op == "embedding":
                 result = torch.nn.functional.embedding(xs[0],xs[1])
+            elif op == "embedding_bag":
+                result = torch.nn.functional.embedding_bag(xs[0], xs[2], xs[1], **attrs)
+            elif op == "embedding_bag_grad":
+                result = torch.zeros(dims)
+                for bag in range(xs[2].shape[0]):
+                    begin = int(xs[1][bag])
+                    end = int(xs[1][bag+1]) if bag+1 < xs[1].numel() else xs[0].numel()
+                    if end > begin:
+                        seed = xs[2][bag] / (end-begin) if attrs["mode"] == "mean" else xs[2][bag]
+                        result.index_add_(0, xs[0][begin:end], seed.expand(end-begin, -1))
             elif op == "embedding_grad":
                 result = torch.zeros(dims)
                 result.index_add_(0,xs[0].reshape(-1),xs[1].reshape(-1,dims[1]))

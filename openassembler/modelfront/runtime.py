@@ -585,6 +585,17 @@ class Runtime:
         if len(devices) != 1:
             raise ValueError("native graph needs tensors on exactly one CUDA device")
         # Embedding indices are range-checked on the device (see check_status).
+        # EmbeddingBag indices and offsets have no device check yet, so ragged
+        # plans validate them on the host before any launch or state mutation.
+        if self.plan.get("ragged_domains"):
+            from .kernels_ragged import validate_offsets
+            bag_indices = {domain["indices"] for domain in self.plan["ragged_domains"]}
+            for domain in self.plan.get("index_domains", []):
+                if domain["name"] in bag_indices:
+                    indices = values[domain["name"]].detach().cpu()
+                    if bool(((indices < domain["lower"]) | (indices >= domain["upper"])).any()):
+                        raise ValueError(f"{domain['name']}: embedding index outside [{domain['lower']}, {domain['upper']})")
+            validate_offsets(self.plan, values)
         self._initialize(next(iter(devices)))
         # Fast path: when every input/parameter address matches the run that
         # recorded the current forward graph, every launch word is identical

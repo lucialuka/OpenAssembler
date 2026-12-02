@@ -35,7 +35,9 @@ Accepted cases cover bounded Linear/activations/reductions/layouts/concat and
 explicitly half-rounded products. The dated corpus rejected sigmoid and general
 sum; [the November 21 extension](gaps-operators.md) now admits bounded FP32
 sigmoid and static sum/mean without relabeling that earlier evidence. Current
-rejections include slicing, division, exact GELU/dropout; FP16/noncontiguous/NaN
+rejections in that dated corpus include slicing and division, which now have
+[bounded implementations](gaps-whole-stack-coverage.md). Exact GELU/dropout,
+FP16/noncontiguous/NaN
 examples; half BMM batch 33 or dimension 513; and half dual-linear dimension
 513. Current half BMM still requires matching batch shapes, batch count at most
 32 and positive M/N/K at most 512. No resource limit is raised merely to turn
@@ -77,6 +79,13 @@ custom extensions, arbitrary model repositories, paged caches and a
 whole-native character-Transformer performance row remain open. A passing host Transformer test module
 is not an OA execution or performance result. BMM resource expansion needs its
 own design and hardware evidence, rather than deleting admission bounds.
+
+The December 1 [ragged model cycle](gaps-ragged.md) adds FP32 sum/mean
+EmbeddingBag with complete int64 input validation and dense first-order
+gradients. Both original recommender scales pass complete three-update A100
+training checks. The [subsequent CUDA cycle](gaps-cuda-ragged.md) admits the
+original custom backward's scalar/atomic forms with complete A100 controls.
+General gather/scatter and efficient sparse aggregation remain separate work.
 
 For each workstream, stage credible candidate implementations under
 `compiler_exp/`, freeze contracts before measurement, and retain failed gates.

@@ -101,7 +101,7 @@ def test_atomic_state_return_values_predication_and_tails(case, mode, level):
     'atom.relaxed.cta.global.add.u32 %old,[%address],%value;',
     'atom.acquire.cta.shared.add.u32 %old,[%address],%value;',
     'atom.global.add.u64 %old,[%address],%value;',
-    'atom.global.add.f32 %old,[%address],%value;',
+    'atom.global.add.noftz.f32 %old,[%address],%value;',
     'atom.global.cas.b32 %old,[%address],%value;',
     'atom.global.add.u32 %old,[%address+1],%value;',
     'red.global.add.u32 [%address],{%value,%compare};'])
