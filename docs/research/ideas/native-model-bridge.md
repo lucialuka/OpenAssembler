@@ -2,6 +2,21 @@
 
 Status: implemented
 
+The December 1 [ragged embedding extension](../../compiler/gaps-ragged.md)
+adds sum/mean `nn.EmbeddingBag` and functional forms with external int64
+indices/offsets, empty bags and deterministic dense duplicate gradients.
+The [experiment](../../../compiler_exp/ragged_embedding/README.md) preserves
+the report's original recommender models and tolerances. Both original scales
+pass three A100 updates and full AdamW state checks, accompanied by independent
+native ownership and exact encoded-output audits. Backward work scales with
+vocabulary × width × tokens; sparse aggregation efficiency, general indexing
+and custom CUDA atomic/conversion coverage remain open.
+
+The subsequent [original CUDA backward cycle](../../compiler/gaps-cuda-ragged.md)
+validates the report's custom derivative and its four scalar/atomic forms.
+Automatic custom-op graph insertion remains separate from that source-level
+compilation success.
+
 [Repeated kernel profiling](../../compiler/gaps-profiling.md) can audit the final N existing verified iterations, retaining per-contract samples/resources and separately labeled profiler-free whole-step samples. It adds no optimizer updates and establishes no speed ratio.
 
 Unsupported FX nodes and later semantic/shape checks now include the user

@@ -1,0 +1,140 @@
+....................................................F..............      [100%]
+=================================== FAILURES ===================================
+_________________ test_unsupported_semantics_reject[options4] __________________
+
+options = {'max_norm': 1.0}
+
+    @pytest.mark.parametrize('options', [{'mode': 'max'}, {'padding_idx': 0}, {'sparse': True},
+                                         {'scale_grad_by_freq': True}, {'max_norm': 1.0}])
+    def test_unsupported_semantics_reject(options):
+        with pytest.raises(ModelGraphError, match='EmbeddingBag'):
+>           capture_model(Bags(**options), (torch.tensor([1, 6, 1]), torch.tensor([0, 2, 3])))
+
+compiler_exp/ragged_embedding/test_ragged_embedding.py:105: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = Bags(
+  (emb): EmbeddingBag(7, 5, max_norm=1.0, mode='mean')
+)
+example_inputs = (tensor([1, 6, 1]), tensor([0, 2, 3]))
+
+    def capture_model(model, example_inputs, *, math_mode="fp32"):
+        """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
+    
+        Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
+        affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
+        rank-two through rank-four permutation and concatenation, broadcast arithmetic,
+        dense int64 embeddings and Boolean/causal SDPA. Linear accepts
+        any positive leading dimensions; flattening is explicit in the plan.
+        Storage, scalar arithmetic and gradients are FP32. The explicit optional
+        f16_rne_f32_accum mode rounds each matrix product's operands independently
+        to half; batched products retain their independently bounded operand contract.
+        Branches and parameter aliases receive explicit gradient accumulation.
+        """
+        torch = _torch()
+        if math_mode not in ("fp32", "f16_rne_f32_accum"):
+            raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+        if not isinstance(model, torch.nn.Module):
+            raise ModelGraphError("model factory must return a torch.nn.Module")
+        if isinstance(example_inputs, torch.Tensor):
+            example_inputs = (example_inputs,)
+        elif isinstance(example_inputs, (tuple, list)):
+            example_inputs = tuple(example_inputs)
+        else:
+            raise ModelGraphError("example_inputs must be a tensor or a sequence of tensors")
+        if not example_inputs:
+            raise ModelGraphError("capture requires at least one tensor input")
+        model_state = [*model.named_parameters(), *model.named_buffers()]
+        for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
+            if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
+                    or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
+                    or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
+                dtypes = "FP32, int64 index or Boolean mask" if label == "input" else "FP32"
+                raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
+            if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
+                raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+        spans = []
+        for name, tensor in model_state:
+            begin, end = tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
+            if any(id(tensor) != identity and begin < old_end and old_begin < end
+                   for old_begin, old_end, identity in spans):
+                raise ModelGraphError(f"{name}: distinct model tensors with overlapping storage are unsupported")
+            spans.append((begin, end, id(tensor)))
+        captured = copy.deepcopy(model)
+        before_state = {name: value.detach().clone() for name, value in
+                        [*captured.named_parameters(), *captured.named_buffers()]}
+        try:
+            # Never execute shape propagation against the caller's mutable state.
+            tracer = torch.fx.Tracer()
+            tracer.record_stack_traces = True
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        except Exception as exc:
+            import traceback
+            frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
+                      if '/torch/' not in frame.filename.replace('\\', '/')
+                      and Path(frame.filename).resolve() != Path(__file__).resolve()]
+            where = f' at {frames[-1].filename}:{frames[-1].lineno} in {frames[-1].name}' if frames else ''
+            raise ModelGraphError(f"FX capture failed{where}: {exc}") from exc
+        functional = torch.nn.functional
+        function_ops = {
+            operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
+            operator.sub: "sub", torch.sub: "sub", operator.truediv: "divide", torch.div: "divide",
+            operator.neg: "neg", torch.neg: "neg", torch.square: "square",
+            torch.sqrt: "sqrt", torch.rsqrt: "rsqrt", functional.silu: "silu",
+            torch.chunk: "chunk", torch.split: "split",
+            torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
+            torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
+            torch.sum: "sum", torch.mean: "mean",
+            torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
+            operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
+            torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
+            functional.conv2d: "conv2d",
+            functional.layer_norm: "layernorm",
+            functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
+            torch.cat: "concat", torch.concat: "concat",
+        }
+        module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding, torch.nn.EmbeddingBag)
+        methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax"}
+        shape_ops = {operator.getitem, getattr}
+        for node in traced.graph.nodes:
+            supported = node.op in ("placeholder", "get_attr", "output")
+            if node.op == "call_module":
+                supported = isinstance(traced.get_submodule(node.target), module_ops)
+            elif node.op == "call_function":
+                supported = node.target in function_ops or node.target in shape_ops
+            elif node.op == "call_method":
+                supported = node.target in methods
+            if not supported:
+                raise ModelGraphError(_node_error(node, f"unsupported native model node {node.format_node()}"))
+        try:
+            from torch.fx.passes.shape_prop import ShapeProp
+            with torch.no_grad():
+                ShapeProp(traced).propagate(*(x.detach().clone() for x in example_inputs))
+        except Exception as exc:
+            # ShapeProp retains the failing node in its error. Its stack_trace now
+            # also identifies the user's call site, including call_module nodes.
+            raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
+        for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
+            if name not in before_state or not torch.equal(value.detach(), before_state[name]):
+>               raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
+E               openassembler.modelfront.graph.ModelGraphError: emb.weight: model state mutation during capture is unsupported
+
+compiler_exp/ragged_embedding/candidate-graph.py:201: ModelGraphError
+
+During handling of the above exception, another exception occurred:
+
+options = {'max_norm': 1.0}
+
+    @pytest.mark.parametrize('options', [{'mode': 'max'}, {'padding_idx': 0}, {'sparse': True},
+                                         {'scale_grad_by_freq': True}, {'max_norm': 1.0}])
+    def test_unsupported_semantics_reject(options):
+>       with pytest.raises(ModelGraphError, match='EmbeddingBag'):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E        Regex: 'EmbeddingBag'
+E        Input: 'emb.weight: model state mutation during capture is unsupported'
+
+compiler_exp/ragged_embedding/test_ragged_embedding.py:104: AssertionError
+=========================== short test summary info ============================
+FAILED compiler_exp/ragged_embedding/test_ragged_embedding.py::test_unsupported_semantics_reject[options4]
+1 failed, 66 passed in 8.48s

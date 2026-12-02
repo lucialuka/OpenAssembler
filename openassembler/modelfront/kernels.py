@@ -75,6 +75,9 @@ def emit_kernel(op, inputs, output, attrs=None):
         return emit_wide_cross_entropy(op,inputs,output,attrs)
     if op in COVERAGE_OPS:
         return emit_coverage_kernel(op, inputs, output, attrs)
+    from .kernels_ragged import RAGGED_OPS, emit_ragged_kernel
+    if op in RAGGED_OPS:
+        return emit_ragged_kernel(op, inputs, output, attrs)
     from .kernels_semantics import SEMANTIC_OPS, emit_semantic_kernel
     if op in SEMANTIC_OPS:
         return emit_semantic_kernel(op, inputs, output, attrs)
@@ -307,12 +310,15 @@ def prepare(plan):
     expected_domains=[]
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
-        if step.get('kernel')=='embedding':
-            index,weight=step['inputs']
+        if step.get('kernel') in ('embedding','embedding_bag'):
+            index,weight=step['inputs'][0],step['inputs'][-1]
             if index not in external_inputs:raise ValueError('embedding indices must be external validated inputs')
             domain={'name':index,'lower':0,'upper':specs[weight]['shape'][0]}
             if domain not in expected_domains:expected_domains.append(domain)
     if plan.get('index_domains',[])!=expected_domains:raise ValueError('embedding index domains differ from executable graph')
+    from .kernels_ragged import ragged_domains
+    if plan.get('ragged_domains', []) != ragged_domains(plan, specs):
+        raise ValueError('EmbeddingBag offset domains differ from executable graph')
     if type(plan.get('optimizer_fusion',False)) is not bool:raise ValueError('optimizer_fusion must be boolean')
     aliases = validate_aliases(plan)
     validate_storage(plan)

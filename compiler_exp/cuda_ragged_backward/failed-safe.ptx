@@ -1,0 +1,16 @@
+.version 8.7
+.target sm_80
+.address_size 64
+.visible .entry convert_rn_s64(.param .u64 output,.param .u64 input,.param .u32 n,.param .u64 choice) {
+.reg .b64 %o,%i,%p,%q,%v,%save,%choice; .reg .u32 %t,%c,%lane,%n,%j; .reg .f32 %f<4>; .reg .pred %tail,%take;
+ld.param.u64 %o,[output]; ld.param.u64 %i,[input]; ld.param.u32 %n,[n]; ld.param.u64 %choice,[choice];
+mov.u32 %t,%tid.x; mov.u32 %c,%ctaid.x; mad.lo.u32 %lane,%c,32,%t;
+setp.ge.u32 %tail,%lane,%n; @%tail bra done;
+mul.wide.u32 %p,%lane,8; add.u64 %p,%i,%p; ld.global.u64 %v,[%p]; mov.b64 %save,%v;
+cvt.rn.f32.s64 %f0,%v; cvt.rn.f32.s64 %f1,%choice;
+cvt.rn.f32.s64 %f2,-9223372036854775807; mov.b32 %f3,324508639;
+neg.s64 %v,%v; rem.u32 %j,%lane,2; setp.eq.u32 %take,%j,0;
+@%take cvt.rn.f32.s64 %f3,%save;
+mul.wide.u32 %q,%lane,16; add.u64 %q,%o,%q;
+st.global.f32 [%q],%f0; st.global.f32 [%q+4],%f1; st.global.f32 [%q+8],%f2; st.global.f32 [%q+12],%f3;
+done: ret; }

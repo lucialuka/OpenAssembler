@@ -468,7 +468,9 @@ def schedule(code: list[Out], labels: dict | None = None, model: str = "safe") -
         # instruction's mappings. A read-barrier allocation must not erase a
         # just-published write mapping when its old generation is also waited.
         wbar = take() if o.var_lat else 7
-        rbar = take() if _opname(o.text) in MEM_ASYNC and o.reads else 7
+        head = o.text.split()[1 if o.text.startswith("@") else 0]
+        wide_conversion = head.startswith("I2F.") and bool(set(head.split(".")) & {"S64","U64"})
+        rbar = take() if (_opname(o.text) in MEM_ASYNC or wide_conversion) and o.reads else 7
         for b in (wbar, rbar):
             if b in live:
                 wait |= 1 << b

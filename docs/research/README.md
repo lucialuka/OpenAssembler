@@ -101,6 +101,17 @@ with the original models and numerical policy. Saved complete-state/binary
 audits accompany the results; native model and matrix gaps against Inductor
 and Triton remain explicit.
 
+The December 1 [ragged coverage cycle](../compiler/gaps-ragged.md) extends the
+[native model dossier](ideas/native-model-bridge.md) with sum/mean EmbeddingBag,
+checked int64 offsets and deterministic dense gradients. Both unchanged
+recommender scales pass three complete A100 training updates; efficient sparse
+aggregation and the original custom CUDA backward remain separate work.
+
+The subsequent [CUDA backward cycle](../compiler/gaps-cuda-ragged.md) closes the
+four concrete conversion/unary/atomic rejection points in that original source.
+Its first A100 failure exposed an asynchronous wide-conversion source hazard;
+the corrected candidate passes 414 OA/ptxas launches and full original gradients.
+
 The role/shape coverage audit is under
 [`exp/shape_coverage`](../../exp/shape_coverage/README.md). That study remains a
 contract and measurement matrix. The separate completed

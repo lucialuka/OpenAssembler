@@ -1,0 +1,91 @@
+........................................................................ [ 62%]
+.................................F........F.                             [100%]
+=================================== FAILURES ===================================
+_ test_unvalidated_rounding_types_scopes_and_operands_reject[cvt.rn.f32.s64 %f,0d3ff0000000000000;] _
+
+operation = 'cvt.rn.f32.s64 %f,0d3ff0000000000000;'
+
+    @pytest.mark.parametrize('operation',[
+        'cvt.rm.f32.s64 %f,%v;', 'cvt.rn.f32.s64 %f,0d3ff0000000000000;',
+        'cvt.rn.f64.s64 %v,%v;', 'neg.u64 %v,%v;', 'not.s64 %v,%v;',
+        'atom.shared.add.f32 %f,[%address],%f;', 'atom.acquire.gpu.global.add.f32 %f,[%address],%f;',
+        'atom.relaxed.sys.global.add.f32 %f,[%address],%f;', 'atom.global.add.f64 %f,[%address],%f;',
+        'atom.global.add.f32 %f,[%address+1],%f;', 'atom.global.add.f32 %f,[%address],0d3ff0000000000000;',
+        'red.release.gpu.global.add.f32 [%address],%f;'])
+    def test_unvalidated_rounding_types_scopes_and_operands_reject(operation):
+        source=f'''.version 8.7
+    .target sm_80
+    .address_size 64
+    .entry invalid(.param .u64 p){{
+    .reg .b64 %address,%v; .reg .f32 %f;
+    ld.param.u64 %address,[p]; mov.u64 %v,0; mov.f32 %f,0f00000000;
+    {operation} st.global.f32 [%address],%f; ret; }}'''
+        with pytest.raises(ra.NotSupported,match='contract|requires'):
+>           generate(parse_module(source).kernels['invalid'],'sm_80','safe')
+                     ^^^^^^^^^^^^^^^^^^^^
+
+compiler_exp/cuda_ragged_backward/test_ragged_scalars.py:55: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+openassembler/ptx/parse.py:483: in parse_module
+    kernel = _parse_body(name, _parameters(raw_params, name,attributes,allow_narrow=True), body,
+openassembler/ptx/parse.py:525: in _parse_body
+    k.body.append(parse_instr(stmt, line))
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+openassembler/ptx/parse.py:456: in parse_instr
+    args = _literal_operands(op,mods,args,line)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+openassembler/ptx/parse.py:288: in _literal_operands
+    return[convert(value,index,dtype)for index,value in enumerate(args)]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+value = ImmF(bits=4607182418800017408, width=64), index = 1, context = 's64'
+
+    def convert(value,index,context):
+        if isinstance(value,Vec):
+            # Pack/unpack .b64 contains two .b32 source components.
+            component='b32'if op=='mov'and context=='b64'else context
+            return Vec(tuple(convert(part,index,component)for part in value.elems))
+        if isinstance(value,ImmI)and context in('f32','f64')and index>0 and not(op=='selp'and index==3):
+            raise SyntaxError(f'PTX line {line}: {op}.{context} requires a floating literal, not an integer literal')
+        if not isinstance(value,ImmF):return value
+        if (index==0 or op=='selp'and index==3 or op in('shl','shr')and index==2):
+            raise SyntaxError(f'PTX line {line}: floating literal is invalid at operand {index} of {op}')
+        if context=='f32':return ImmF(_literal_f32(value.bits),32)if value.width==64 else value
+        if context=='f64':
+            # A raw 0f literal retains its exact 32 bits for mov.f64: the
+            # observed wider move zero-extends them rather than converting.
+            return ImmF(value.bits,64)if op in('mov','st')and value.width==32 else value
+        if context in('b32','b64')and value.width==int(context[1:]):return value
+>       raise SyntaxError(f'PTX line {line}: floating literal width {value.width} is invalid for {op}.{context or "untyped"}')
+E       SyntaxError: PTX line 7: floating literal width 64 is invalid for cvt.s64
+
+openassembler/ptx/parse.py:287: SyntaxError
+_ test_unvalidated_rounding_types_scopes_and_operands_reject[atom.global.add.f32 %f,[%address],0d3ff0000000000000;] _
+
+operation = 'atom.global.add.f32 %f,[%address],0d3ff0000000000000;'
+
+    @pytest.mark.parametrize('operation',[
+        'cvt.rm.f32.s64 %f,%v;', 'cvt.rn.f32.s64 %f,0d3ff0000000000000;',
+        'cvt.rn.f64.s64 %v,%v;', 'neg.u64 %v,%v;', 'not.s64 %v,%v;',
+        'atom.shared.add.f32 %f,[%address],%f;', 'atom.acquire.gpu.global.add.f32 %f,[%address],%f;',
+        'atom.relaxed.sys.global.add.f32 %f,[%address],%f;', 'atom.global.add.f64 %f,[%address],%f;',
+        'atom.global.add.f32 %f,[%address+1],%f;', 'atom.global.add.f32 %f,[%address],0d3ff0000000000000;',
+        'red.release.gpu.global.add.f32 [%address],%f;'])
+    def test_unvalidated_rounding_types_scopes_and_operands_reject(operation):
+        source=f'''.version 8.7
+    .target sm_80
+    .address_size 64
+    .entry invalid(.param .u64 p){{
+    .reg .b64 %address,%v; .reg .f32 %f;
+    ld.param.u64 %address,[p]; mov.u64 %v,0; mov.f32 %f,0f00000000;
+    {operation} st.global.f32 [%address],%f; ret; }}'''
+>       with pytest.raises(ra.NotSupported,match='contract|requires'):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE <class 'openassembler.backend.ra.NotSupported'>
+
+compiler_exp/cuda_ragged_backward/test_ragged_scalars.py:54: Failed
+=========================== short test summary info ============================
+FAILED compiler_exp/cuda_ragged_backward/test_ragged_scalars.py::test_unvalidated_rounding_types_scopes_and_operands_reject[cvt.rn.f32.s64 %f,0d3ff0000000000000;]
+FAILED compiler_exp/cuda_ragged_backward/test_ragged_scalars.py::test_unvalidated_rounding_types_scopes_and_operands_reject[atom.global.add.f32 %f,[%address],0d3ff0000000000000;]
+2 failed, 114 passed in 2.69s

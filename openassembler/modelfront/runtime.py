@@ -438,6 +438,8 @@ class Runtime:
             indices = values[domain["name"]].detach().cpu()
             if bool(((indices < domain["lower"]) | (indices >= domain["upper"])).any()):
                 raise ValueError(f"{domain['name']}: embedding index outside [{domain['lower']}, {domain['upper']})")
+        from .kernels_ragged import validate_offsets
+        validate_offsets(self.plan, values)
         self._initialize(next(iter(devices)))
         # The fixed captured graph includes all first uses every iteration.
         # No validity decision survives an SGD update or a changed external input.

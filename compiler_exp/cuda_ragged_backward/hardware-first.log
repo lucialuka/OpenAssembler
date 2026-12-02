@@ -1,0 +1,61 @@
+✓ Initialized. View run at 
+https://modal.com/apps/qingyang-lucas-fang/main/ap-YaNgX05VeoS8GsKDsgfn46
+✓ Created objects.
+├── ✓ Uploaded 
+│   /Users/lucasfang/Desktop/OpenAssembler/compiler_exp/cuda_ragged_backward/run
+│   _modal.py
+└── ✓ Created Function execute.
+
+==========
+== CUDA ==
+==========
+
+CUDA Version 12.8.1
+
+Container image Copyright (c) 2016-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+This container image and its contents are governed by the NVIDIA Deep Learning Container License.
+By pulling and using the container, you accept the terms and conditions of this license:
+https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license
+
+A copy of this license is made available in this container at /NGC-DL-CONTAINER-LICENSE for your convenience.
+
+/Users/lucasfang/Desktop/OpenAssembler/compiler_exp/cuda_ragged_backward/hardware-20261201T123055Z.json work/convert_rn_s64/safe/cubin/source.cubin  (convert_rn_s64: 53 instructions, opt-level=safe, regs=16)
+work/convert_rn_s64/safe/sass/source.sass  (SASS listing from nvdisasm)
+work/convert_rn_s64/mined/cubin/source.cubin  (convert_rn_s64: 53 instructions, opt-level=mined, regs=16)
+work/convert_rn_s64/mined/sass/source.sass  (SASS listing from nvdisasm)
+work/convert_rn_s64/sched/cubin/source.cubin  (convert_rn_s64: 53 instructions, opt-level=sched, regs=16)
+work/convert_rn_s64/sched/sass/source.sass  (SASS listing from nvdisasm)
+work/convert_rn_s64/opt/cubin/source.cubin  (convert_rn_s64: 53 instructions, opt-level=opt, regs=16)
+work/convert_rn_s64/opt/sass/source.sass  (SASS listing from nvdisasm)
+ /usr/local/lib/python3.12/site-packages/torch/_subclasses/functional_tensor.py:276: UserWarning: Failed to initialize NumPy: No module named 'numpy' (Triggered internally at /pytorch/torch/csrc/utils/tensor_numpy.cpp:81.)
+  cpu = _conversion_method_template(device=torch.device("cpu"))
+warning: convert_rn_s64: 3 instruction(s) disassemble differently than we encoded them, e.g. 'LOP3.LUT R8, R4, RZ, RZ, 0x0f, !PT' -> 'LOP3.LUT R8, R4, RZ, RZ, 0xf, !PT'
+warning: convert_rn_s64: 3 instruction(s) disassemble differently than we encoded them, e.g. 'LOP3.LUT R8, R4, RZ, RZ, 0x0f, !PT' -> 'LOP3.LUT R8, R4, RZ, RZ, 0xf, !PT'
+warning: convert_rn_s64: 3 instruction(s) disassemble differently than we encoded them, e.g. 'LOP3.LUT R8, R4, RZ, RZ, 0x0f, !PT' -> 'LOP3.LUT R8, R4, RZ, RZ, 0xf, !PT'
+warning: convert_rn_s64: 3 instruction(s) disassemble differently than we encoded them, e.g. 'LOP3.LUT R8, R4, RZ, RZ, 0x0f, !PT' -> 'LOP3.LUT R8, R4, RZ, RZ, 0xf, !PT'
+Traceback (most recent call last):
+  File "/tmp/oa-cuda-ragged-6vrse1mu/hardware_gate.py", line 63, in run
+    validation=check(case,before,actual,n=count,mode=mode)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/oa-cuda-ragged-6vrse1mu/fixtures.py", line 126, in check
+    assert actual['output']==(pack32(wanted) if case['kind']=='conversion' else pack64(wanted)),case['name']
+AssertionError: convert_rn_s64
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/tmp/oa-cuda-ragged-6vrse1mu/hardware_gate.py", line 133, in run
+    if not report['passed']:raise RuntimeError(error or ('wrong row count',len(rows)))
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: {'type': 'AssertionError', 'message': 'convert_rn_s64'}
+
+Passed False rows 19 {'type': 'AssertionError', 'message': 'convert_rn_s64'}
+Stopping app - uncaught exception raised locally: RuntimeError('CUDA ragged hardware gate failed').
+╭───────────────────── Traceback (most recent call last) ──────────────────────╮
+│ /Users/lucasfang/Desktop/OpenAssembler/compiler_exp/cuda_ragged_backward/run │
+│ _modal.py:51 in main                                                         │
+│                                                                              │
+│   50 │   print('Passed',report.get('passed'),'rows',len(report.get('results' │
+│ ❱ 51 │   if result['returncode']or not report.get('passed'):raise RuntimeErr │
+│   52                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+RuntimeError: CUDA ragged hardware gate failed

@@ -12,6 +12,7 @@ and validation; this table is an orientation index.
 | Matrix products | Rank 2–4 matmul with compatible batch-axis broadcasting; bmm requires equal batches. FP16-RNE operands with FP32 accumulation have separate shape and packing bounds. | [Batch-broadcast contract](../compiler/gaps-model.md), [FP16 batch products](../../exp/attention_half/RESULTS.md) |
 | Shape and layout | Reshape/view/flatten, rank 2–4 permutation/concatenation, static chunk/split and basic indexing materialized as contiguous tensors with gradients | [Model bridge](../research/ideas/native-model-bridge.md), [model semantics](../compiler/model-semantics.md) |
 | Embedding and indices | Dense FP32 embedding table with int64 indices and checked index bounds | [Model semantics](../compiler/model-semantics.md) |
+| Ragged embedding bags | FP32 sum/mean bags with external 1D int64 indices/offsets, empty bags and dense duplicate-index gradients; direct inference/backward/training | [Ragged contract](../compiler/gaps-ragged.md) |
 | Attention | Bounded FP32 scaled dot-product attention with Boolean broadcast or causal masking, zero dropout and supported rank-3/4 shapes | [Model semantics](../compiler/model-semantics.md) |
 | Loss and updates | MSE or mean cross-entropy with streaming reduction above 1,024 classes; SGD extensions and explicit Adam/AdamW policies with stated limits | [Optimizers](../compiler/gaps-optimizers.md), [model semantics](../compiler/model-semantics.md), [checkpoints](../compiler/gaps-checkpoints.md) |
 

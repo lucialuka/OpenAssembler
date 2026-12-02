@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "seed": 281126,
+  "precision": "FP32 storage/compute, TF32 disabled; declared approximate GPU exp/rsqrt for custom kernels",
+  "kernel_rtol": 0.0001,
+  "kernel_atol": 0.00001,
+  "model_rtol": 0.0002,
+  "model_atol": 0.00002,
+  "correctness_steps": 3,
+  "samples": 15,
+  "kernel_repetitions": 32,
+  "model_repetitions": 3,
+  "warmups": 3,
+  "cases": [
+    {"repo": "residual_regression", "small": {"batch": 37, "width": 96, "hidden": 192}, "standard": {"batch": 256, "width": 256, "hidden": 768}, "loss": "mse", "optimizer": "sgd", "lr": 0.001},
+    {"repo": "cnn_energy", "small": {"batch": 2, "height": 23, "width": 29, "channels": 12}, "standard": {"batch": 8, "height": 32, "width": 32, "channels": 32}, "loss": "mse", "optimizer": "sgd", "lr": 0.001},
+    {"repo": "gated_forecaster", "small": {"batch": 37, "width": 64, "hidden": 160, "outputs": 8}, "standard": {"batch": 128, "width": 128, "hidden": 384, "outputs": 16}, "loss": "mse", "optimizer": "adamw", "lr": 0.0003},
+    {"repo": "causal_decoder", "small": {"batch": 2, "length": 37, "width": 96, "heads": 4, "vocab": 2048}, "standard": {"batch": 4, "length": 129, "width": 192, "heads": 6, "vocab": 4096}, "loss": "cross_entropy", "optimizer": "adamw", "lr": 0.0003},
+    {"repo": "ragged_recommender", "small": {"bags": 37, "vocab": 2048, "width": 48, "max_length": 11}, "standard": {"bags": 256, "vocab": 16384, "width": 80, "max_length": 31}, "loss": "mse", "optimizer": "adamw", "lr": 0.0003},
+    {"repo": "geometric_attention", "small": {"points": 97, "dimensions": 3, "width": 16}, "standard": {"points": 513, "dimensions": 3, "width": 32}, "loss": "mse", "optimizer": "sgd", "lr": 0.001}
+  ]
+}

@@ -1,5 +1,10 @@
 # Native 32-bit atomics, reductions and bounded ordering
 
+The December 1 [CUDA ragged backward extension](gaps-cuda-ragged.md) additionally
+admits GPU-relaxed global FP32 atomic add/reduction, signed FTZ, raw old-value
+returns and independent A100 contention and original CUDA/PTX controls. Earlier
+sections below describe their dated integer/ordering scope.
+
 Status: implemented
 
 ## Gap and exact contract
