@@ -36,7 +36,7 @@ It does not validate the original return paths or original source graph and does
 not provide GPU execution evidence.
 
 The canonical current contract is the
-[helper dossier](../../../docs/compiler/gaps-python.md). General G04/G06 remain
+[helper dossier](../../../docs/KERNELS.md). General G04/G06 remain
 open beyond the already admitted static helper/tuple control subset.
 
 ```sh

@@ -43,7 +43,7 @@ assumed ptxas would reproduce the baseline wrap; it instead matched the Python
 reference. All six retained ptxas results match Python while OA still reproduces
 four boundary counterexamples. The toolkit/native/emulator divergence remains
 unresolved and is not hidden by a relaxed candidate gate or universal PTX claim.
-The [canonical dossier](../../../docs/compiler/gaps-range-control.md) retains the
+The [canonical dossier](../../../docs/KERNELS.md) retains the
 remaining promotion gates. Production is unchanged.
 
 After promotion, [frozen replay](baseline-replay.json) checks all 72 exact original

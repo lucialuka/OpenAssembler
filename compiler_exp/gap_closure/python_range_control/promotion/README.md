@@ -1,7 +1,7 @@
 # Original finite ranges and runtime loop else
 
 Status: implemented and integration validated for the bounded original-source contract.
-The canonical [loop-control dossier](../../../../docs/compiler/gaps-range-control.md)
+The canonical [loop-control dossier](../../../../docs/KERNELS.md)
 retains the contract, historical counterexamples and remaining G06 scope.
 
 ## Gap and solution

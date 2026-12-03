@@ -3,7 +3,7 @@
 // quotient. ptxas lowers `div.u32 x, C` to a 13-instruction runtime
 // reciprocal sequence even though C is a literal; our compiler proves a
 // 2-instruction multiply-high replacement correct with z3 instead
-// (openassembler/opt/divconst.py, docs/findings-div-const.md).
+// (openassembler/opt/divconst.py, docs/SM80_NOTES.md).
 //
 //   openassembler compile examples/div_by_const.ptx -o out.cubin --verify
 //

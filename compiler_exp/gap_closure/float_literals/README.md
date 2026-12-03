@@ -31,7 +31,7 @@ binary64-then-binary32 conversion and the retained ptxas listing yield
 production implementation claim.
 
 The canonical methods, production boundaries and current results are in
-[wide scalar and literal semantics](../../../docs/compiler/gaps-wide.md#decimal-and-raw-floating-literal-contexts).
+[wide scalar and literal semantics](../../../docs/KERNELS.md).
 This directory retains the research cycle:
 
 1. `baseline.json` and frozen parser/selector sources reproduce valid decimal

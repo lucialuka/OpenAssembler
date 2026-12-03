@@ -2,7 +2,7 @@
 
 Status: original diagnostic baseline retained; bounded entry/ABI/discovery repairs
 are now implemented. Current contracts and validation are maintained in
-[docs/compiler](../../docs/compiler/README.md).
+[docs/compiler](../../docs/STATUS.md#known-gaps).
 
 Discussion date: November 15, 2026. The user accepts CPU host execution plus
 OpenAssembler GPU computation. The user subsequently confirmed OA-only as the

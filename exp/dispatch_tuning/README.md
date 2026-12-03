@@ -161,7 +161,7 @@ installed table is
 [`sm80_rowwise_dispatch.json`](../../openassembler/kernels/sm80_rowwise_dispatch.json).
 It matches exact operation, rows, width, epsilon, layout, dtype/alignment and
 SM80 identity; unknown or stale entries use W4. See the
-[canonical rowwise dossier](../../docs/research/ideas/shape-aware-rowwise-dispatch.md)
+[canonical rowwise dossier](../../docs/RESEARCH.md#shape-aware-rowwise-dispatch)
 for all limitations and the integration/source continuity proof.
 
 For a fresh measurement, use new session names and freeze winners before

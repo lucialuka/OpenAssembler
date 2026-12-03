@@ -1,6 +1,6 @@
 # G17 bounded scalar spill cycle
 
-The [canonical dossier](../../../docs/compiler/gaps-spilling.md) defines the
+The [canonical dossier](../../../docs/KERNELS.md) defines the
 gap, private-slot and partial-definition rules, exact register/frame bounds,
 independent experiments, production path and remaining grouped/predicate work.
 

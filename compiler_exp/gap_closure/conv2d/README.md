@@ -12,7 +12,7 @@ static stride/padding/dilation, and gather-based input/weight gradients. Existin
 sum-to reduction supplies bias gradients. Each output or gradient element has one
 writer. Positive shapes and existing element limits remain, with explicit int32
 spatial-coordinate validation. The canonical supported contract and example are
-in the documentation. [Contract](../../../docs/compiler/gaps-convolution.md)
+in the documentation. [Contract](../../../docs/MODELS.md)
 
 ## Experiments and results
 

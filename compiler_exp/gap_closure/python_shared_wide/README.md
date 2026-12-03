@@ -2,8 +2,8 @@
 
 Status: validated production promotion; full original G03/G09/G15 and 51-gap
 exit gates remain open. The canonical contracts are in the
-[wide-type dossier](../../../docs/compiler/gaps-python-types.md#wide-shared-arrays-and-native-cta-reconvergence)
-and [CTA convergence dossier](../../../docs/compiler/gaps-collectives.md#cta-phase-reconvergence).
+[wide-type dossier](../../../docs/KERNELS.md)
+and [CTA convergence dossier](../../../docs/KERNELS.md).
 
 ## Gap and candidate
 

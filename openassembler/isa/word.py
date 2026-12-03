@@ -54,7 +54,7 @@ def control(w: int) -> Control:
     # active-low: nvdisasm's sm_120 annotations print bit 109 = 0 as
     # "?WAITn_END_GROUP" (warp may switch) and 1 as "?transN". NAK's "yld" names
     # the raw bit, i.e. the opposite convention. ptxas still sets bits 109 and
-    # 122..125 on sm_120 (docs/research/02).
+    # 122..125 on sm_120 (docs/SM80_NOTES.md).
     return Control(
         stall=bits(w, 105, 4),
         yield_=not bits(w, 109, 1),

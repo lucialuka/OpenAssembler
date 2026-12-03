@@ -1,18 +1,18 @@
 # Whole-stack and native-stage evidence
 
 The complete original cross-cutting study is
-[WHOLE_STACK_RESULTS.md](../../docs/research/WHOLE_STACK_RESULTS.md). Per-feature
+[WHOLE_STACK_RESULTS.md](../../docs/RESEARCH.md). Per-feature
 methods, commands and limitations now have canonical dossiers:
 
 | Subject | Canonical dossier | Principal drivers |
 |---|---|---|
-| Synthetic transformer suite | [Whole-transformer evaluation](../../docs/research/ideas/whole-transformer-evaluation.md) | `run.py`, `model.py`, `analyze.py` |
-| Configured CLI capture/replay | [Application capture](../../docs/research/ideas/pytorch-application-capture.md) | `cli_proof/prove.py` |
-| Native forward/dX/dW MLP | [Hybrid MLP](../../docs/research/ideas/native-hybrid-mlp.md) | `native_mlp.py` |
-| Native tensor counters | [Counter profiling](../../docs/research/ideas/tensor-counter-profiling.md) | `native_counters.py` |
-| Serial scalar stages | [ReLU](../../docs/research/ideas/native-relu.md), [GELU](../../docs/research/ideas/native-gelu.md), [Adam-like update](../../docs/research/ideas/fused-adam-like-update.md) | `native_ops.py` |
-| BF16 sensitivity | [Adam epsilon diagnostic](../../docs/research/ideas/adam-epsilon-sensitivity.md) | `bf16_diagnostic.py` |
-| Per-update state trajectory | [Complete-state diagnostics](../../docs/research/ideas/state-verification-diagnostics.md) | `first_divergence.py`, `trajectory_gate.py` |
+| Synthetic transformer suite | [Whole-transformer evaluation](../../docs/RESEARCH.md#whole-transformer-evaluation) | `run.py`, `model.py`, `analyze.py` |
+| Configured CLI capture/replay | [Application capture](../../docs/RESEARCH.md#pytorch-application-capture) | `cli_proof/prove.py` |
+| Native forward/dX/dW MLP | [Hybrid MLP](../../docs/RESEARCH.md#native-hybrid-mlp) | `native_mlp.py` |
+| Native tensor counters | [Counter profiling](../../docs/RESEARCH.md#tensor-counter-profiling) | `native_counters.py` |
+| Serial scalar stages | [ReLU](../../docs/RESEARCH.md#native-relu), [GELU](../../docs/RESEARCH.md#native-gelu), [Adam-like update](../../docs/RESEARCH.md#fused-adam-like-update) | `native_ops.py` |
+| BF16 sensitivity | [Adam epsilon diagnostic](../../docs/RESEARCH.md#adam-epsilon-sensitivity) | `bf16_diagnostic.py` |
+| Per-update state trajectory | [Complete-state diagnostics](../../docs/RESEARCH.md#state-verification-diagnostics) | `first_divergence.py`, `trajectory_gate.py` |
 
 Documentation updated November 11, 2026. The transformer timings here are the
 original eager-PyTorch versus Inductor/Triton study, not native OpenAssembler
@@ -26,7 +26,7 @@ rejected BF16 state gate and bounded native-composition results remain rejected.
 retains the native instruction inventory. The dossiers label which records are
 admitted; a JSON timing beside a failed gate is not a speedup. Historical
 snapshot manifests and superseded prose remain traceable through
-[documentation provenance](../../docs/evidence/documentation-history/README.md).
+[documentation provenance](../../docs/DEVELOPMENT.md).
 Raw source/measurement fingerprints are retained. This directory no longer
 contains duplicate native/attempt/operator narrative reports.
 

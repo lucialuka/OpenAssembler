@@ -1,0 +1,38 @@
+# Re-point Formula/openassembler.rb at every new commit on main, so Homebrew
+# users get it with `openassembler update` (or `brew upgrade`).
+name: Update Homebrew formula
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["Formula/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: homebrew-formula
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Point the formula at the pushed commit
+        run: python tools/bump_formula.py --commit "$GITHUB_SHA"
+      - name: Commit and push
+        run: |
+          if git diff --quiet -- Formula; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Homebrew formula: publish ${GITHUB_SHA::12}" -- Formula
+          git pull --rebase origin main
+          git push origin HEAD:main

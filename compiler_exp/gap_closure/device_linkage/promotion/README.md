@@ -2,7 +2,7 @@
 
 Status: validated production promotion for explicit scalar source libraries;
 the original G16/G10/G42 and full 51-gap exit gates remain partial.
-The canonical [device-function dossier](../../../../docs/compiler/gaps-device-functions.md#explicit-ptx-and-cuda-source-libraries)
+The canonical [device-function dossier](../../../../docs/KERNELS.md)
 owns the current contract and limits. The [preceding study](../README.md)
 retains actual original two-unit compilation/linking and the first 48-launch
 research hypothesis; those observations are not rewritten by this promotion.

@@ -199,7 +199,7 @@ def verify_kernel(module, kname: str, code, labels, ptx_text: str, trials: int) 
         except NotModeled as e:
             return "not-verified", (f"the PTX reference interpreter can't model this kernel ({e}). "
                                     "The cubin was kept, but --verify cannot check it; write your own "
-                                    "test (see docs/FRONTENDS.md, \"What --verify proves\")")
+                                    "test (see docs/KERNELS.md)")
         if mismatches:
             m = mismatches[0]
             return "failed", (f"{m.param}[{m.index}]: ours {m.ours:#x} vs PTX interpreter {m.expected:#x} "
@@ -931,10 +931,9 @@ def _print_source(so: SourceOut, out_dir: Path, opt: Options, single: bool) -> N
         _err(f"{_show(so.src)}: {k.name}: {k.error}" if not single else f"{k.name}: {k.error}")
         if "can't compile this kernel yet" in k.error:
             print("  That PTX construct isn't implemented in openassembler/backend/ra.py. Rewrite the kernel "
-                  "without it, pass --fallback ptxas to keep ptxas's code for this kernel, or see "
-                  "docs/FRONTENDS.md for what is supported.", file=sys.stderr)
+                  "without it; see docs/KERNELS.md for what is supported.", file=sys.stderr)
         elif "encode" in k.error:
-            print("  See docs/FRONTENDS.md (\"Python\" / \"CUDA C/C++\" sections) for what is supported.",
+            print("  See docs/KERNELS.md for what is supported.",
                   file=sys.stderr)
     if not so.kept:
         return
@@ -1051,9 +1050,8 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
             if not candidates:
                 what = ", ".join(f"{n} {k}" for k, n in sorted(skipped.items())) or "no files"
                 _err(f"nothing to compile in {src}: no .ptx with .entry, .cu/.cpp with __global__, "
-                     f"or .py with @kernel (found: {what}). For a PyTorch application, configure "
-                     "[application] frontend=\"torch\" and entrypoint in openassembler.toml; "
-                     "see docs/REPOSITORY_WORKFLOW.md")
+                     f"or .py with @kernel (found: {what}). For a PyTorch model, add a [model] table "
+                     "with entrypoint and input_shapes to openassembler.toml; see docs/MODELS.md")
                 return CompileResult(1)
         out_dir_abs = P.prepare_out_dir(out_dir)
     except P.ProjectError as e:

@@ -25,7 +25,7 @@ independent complete-byte references, then actual ptxas/A100 and integration gat
 
 ## Validation
 
-The [canonical dossier](../../../../docs/compiler/gaps-boolean-helpers.md) records
+The [canonical dossier](../../../../docs/KERNELS.md) records
 this exact logical signature contract. The original [A100 report](candidate-a100-20261124T123953Z.json)
 passes 2,400 launches; the independent [production audit](promotion-audit.json)
 checks 16,220,160 complete bytes and 240 exact native word/register/frame outputs.

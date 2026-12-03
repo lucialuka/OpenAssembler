@@ -19,7 +19,7 @@ from openassembler.ptx.parse import ImmI, Instr, Kernel, Var, Vec
 
 PARAM_BASE = 0x160
 
-# PTX special register -> (S2R name | c[0x0] offset). Offsets from docs/research/02.
+# PTX special register -> (S2R name | c[0x0] offset). See docs/SM80_NOTES.md.
 SREG = {"%tid.x": ("s2r", "SR_TID.X"), "%tid.y": ("s2r", "SR_TID.Y"), "%tid.z": ("s2r", "SR_TID.Z"),
         "%ctaid.x": ("s2r", "SR_CTAID.X"), "%ctaid.y": ("s2r", "SR_CTAID.Y"), "%ctaid.z": ("s2r", "SR_CTAID.Z"),
         "%laneid": ("s2r", "SR_LANEID"), "%lanemask_eq": ("s2r", "SR_EQMASK"),

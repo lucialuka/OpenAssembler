@@ -189,7 +189,7 @@ def run_and_diff(mod: Module, kname: str, sass_code, sass_labels, n_elems: int =
             # pointers are untyped); default to f32 and let ld/st's own width
             # govern what's actually read back -- this matches every example
             # kernel this project ships (fp32 is the compiler's supported
-            # float width, see docs/STATUS.md Gaps).
+            # float width, see docs/KERNELS.md).
             buf = bytearray()
             for _ in range(n_elems):
                 buf += struct.pack("<f", rng.uniform(-8, 8))

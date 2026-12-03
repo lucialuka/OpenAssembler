@@ -4,7 +4,7 @@ Status: retained original research baseline; explicit scalar source-library
 resolution has since been validated and promoted in the
 [promotion study](promotion/README.md). General native device linkage remains open.
 
-The [direct scalar function dossier](../../../docs/compiler/gaps-device-functions.md)
+The [direct scalar function dossier](../../../docs/KERNELS.md)
 implements one-module static specialization. This next G16/G42 baseline starts
 with two actual CUDA translation units: `entry.cu` declares a device helper;
 `helper.cu` defines it. `oracle_probe.py` invokes the original CUDA 12.8 commands

@@ -1,0 +1,131 @@
+# Compiling standalone kernels
+
+OpenAssembler compiles three kernel languages to SM80 SASS with its own
+instruction selection, register allocation, scheduling and encoder:
+
+| Input | How it is compiled |
+|---|---|
+| PTX (`.ptx`) | Parsed directly |
+| Typed Python (`@kernel` functions in `.py` files) | OA's Python frontend emits PTX; the file is parsed, never imported or executed |
+| CUDA C/C++ (`__global__` in `.cu`, `.cuh`, `.cpp`, `.cc`, `.cxx`) | `nvcc --ptx` emits PTX; OA compiles that PTX |
+
+Each is a bounded subset. Anything outside it fails with a diagnostic that points
+at the source line; there is no fallback to ptxas-generated code.
+
+```text
+compile examples/vector_add.py --backend local --out-dir output/first-kernel --verify
+run output/first-kernel --spec examples/run_spec.json --backend modal
+```
+
+`--verify` runs the compiled SASS in OA's emulator and compares it bit for bit
+with the PTX interpreter; it does not need a GPU. `run` launches on a real A100.
+
+## Typed Python kernels
+
+```python
+from openassembler.pyfront import kernel, Array, f32, i32, tid_x, ctaid_x, ntid_x
+
+@kernel
+def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
+    i = tid_x() + ctaid_x() * ntid_x()
+    if i < n:
+        out[i] = a[i] + b[i]
+```
+
+**Supported**
+
+- Parameters: `Array(f32|i32|u32|i64|u64|bool)`, shaped `Buffer`s with checked
+  layouts, and `i32/u32/i64/u64/f32/bool` scalars (bool and 8/16-bit values use
+  byte slots).
+- Integer and float arithmetic, comparisons (including chains such as
+  `0 <= i < n`), bitwise operations, casts, `float()`/`int()`, `min`/`max`/`abs`.
+- `if`/`elif`/`else`, `and`/`or`/`not` with Python short-circuit semantics,
+  `for ... in range(...)` with constant nonzero steps, `while`, `break`,
+  `continue`, loop `else`, early returns.
+- `sqrt` (correctly rounded); `exp`, `log`, `tanh`, `rsqrt` (GPU approximations),
+  also as `math.*`.
+- `shared_array(TYPE, SIZE)` and `syncthreads()`; thread-dependent barriers are
+  rejected.
+- `atomic_add`, `atomic_exchange`, `atomic_compare_exchange` (32-bit, returning the
+  old value).
+- `@device` helpers: pure, typed scalar functions in the same file or a local
+  package, inlined at each call.
+- `Final` numeric and tuple constants, evaluated at compile time, and loops over
+  static tuples.
+- Thread and block indices: `tid_*`, `ctaid_*`, `ntid_*` for x/y/z.
+
+**Semantics that differ from Python**
+
+- Integers have fixed widths and wrap; floats are FP32. Mixed integer/float
+  arithmetic needs an explicit cast.
+- `/` always produces FP32. Integer `//` and `%` follow Python's floor and sign
+  rules; float `//` and `%` are rejected.
+- Integer division by zero follows the GPU's result instead of raising; float
+  division by zero gives IEEE Inf/NaN; `int(f32)` truncates and saturates, with
+  NaN mapping to 0.
+
+**Not supported:** classes, arbitrary function or library calls, recursion,
+dynamic allocation, containers at runtime, f16/f64 scalar arithmetic, dynamic
+`range` steps, and automatic parallelization.
+
+## PTX
+
+PTX containing only scalar code uses the scalar backend; PTX with `ldmatrix`,
+`mma.sync` or `cp.async` uses the restricted tensor backend, whose layout and
+synchronization rules are stricter than "contains an MMA".
+
+**Supported**: bare, `.visible` and `.weak` entries with launch directives
+(`.reqntid`, `.maxntid` are enforced at launch); scalar and pointer parameters
+including 8/16-bit slots; integer, FP32 and conversion arithmetic, with recorded
+ptxas sequences for division, reciprocal, square root and special cases; 64-bit
+`selp` and low-64 `mul`; global loads/stores at 8/16/32/64 bits and vectors;
+shared loads/stores at 8/16/32/64 bits; static per-thread local storage;
+32-bit global atomics with GPU acquire/release and CTA-scope shared atomics;
+full-warp shuffles (`idx`, `up`, `down`, `bfly`); `bar.sync`; direct scalar
+device functions (inlined by static specialization) and source libraries passed
+with `--device-library`; register and predicate spilling when allocation runs out.
+
+**Not supported**: f16/f64 scalar arithmetic, aggregate parameters, partial-warp
+or arbitrary vote/shuffle forms, general memory-ordering and atomic widths,
+indirect calls and a real call ABI, cross-module device linking, and arbitrary
+tensor/async pipelines.
+
+## CUDA C/C++
+
+nvcc parses and optimizes the source (OA does not replace nvcc's C++ frontend);
+the resulting PTX must stay within the PTX subset above. The source's directory is
+on the include path; add `-I DIR` and `--nvcc-flag=...` as needed. Use
+`extern "C"` for predictable entry names or pass the mangled name with `--kernel`.
+Host code, CMake projects and launch sites are not compiled or rewritten.
+
+## Launching a kernel
+
+`run` needs to know each kernel's buffers and launch geometry. Simple 1-D
+elementwise kernels work with the built-in harness; anything else needs a launch
+spec (`--spec launch.json`) naming typed buffers, initialization, arguments in
+ABI order, grid, block, dynamic shared memory and which outputs to compare. The
+format is in [COMMANDS.md](COMMANDS.md#describe-an-actual-launch-with---spec).
+
+## Generated kernels
+
+Two generators produce tuned kernels from an explicit shape contract:
+
+- `gemm`: FP16/BF16 tensor-core `C = A @ B.T` with FP32 accumulation, full tiles
+  (M, N multiples of 128 or 64; K a multiple of 128), optional bias/residual/ReLU
+  epilogue. An exact table picks measured tile, pointer, address and CTA-order
+  policies for 42 contracts; `--autotune local|modal` measures alternatives on
+  your A100.
+- `rowwise`: FP32 softmax and population LayerNorm for widths 1–1024 with
+  measured warps-per-CTA for five contracts.
+
+Both are described flag by flag in [COMMANDS.md](COMMANDS.md). They do not
+automatically replace operations inside model graphs.
+
+## Directory builds
+
+`compile REPO` discovers `.ptx` entries, `__global__` CUDA kernels and `@kernel`
+functions in tracked, non-ignored files, mirrors their paths into `output/`, and
+records source hashes, kernels and resources in `output/manifest.json`. A failed
+build writes `compile-error.json`. Directory builds run up to four sources in
+parallel (`OPENASSEMBLER_BUILD_JOBS`, capped at 8). A repository that also
+contains a model compiles both; see [MODELS.md](MODELS.md).

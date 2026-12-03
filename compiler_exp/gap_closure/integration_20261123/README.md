@@ -14,7 +14,7 @@ exit gates remain intact; broad gaps stay partial or open.
 - [Policy continuity](../foundations_20261121/audit-20261123T082155Z.json):
   all 44 GEMM and five rowwise policies match frozen HEAD and 98 retained native
   executables, including full controls, labels, exits and register counts.
-- [Atomic ordering dossier](../../../docs/compiler/gaps-atomics.md): two final
+- [Atomic ordering dossier](../../../docs/KERNELS.md): two final
   candidate gates pass 472 and 768 launches on separately identified A100
   variants. Complete retained bytes and current native generation are audited.
 - [Fresh checkpoint/optimizer audit](checkpoint-final-audit.json): 28 current
@@ -24,7 +24,7 @@ exit gates remain intact; broad gaps stay partial or open.
   1,360 elements on another A100-SXM4-80GB worker.
 
 The [validation record](validation.json) binds logs, source and evidence hashes.
-The [gap register](../../../docs/compiler/gap-register.md) links each canonical
+The [gap register](../../../docs/STATUS.md#known-gaps) links each canonical
 dossier; experiments and failures remain under their feature directories.
 No performance claim follows from these correctness gates.
 

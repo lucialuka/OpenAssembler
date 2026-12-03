@@ -89,6 +89,6 @@ modal run compiler_exp/cuda_ragged_backward/run_modal.py
 `hardware-*.json` binds transported sources and archive hashes.
 `candidate-audit.json`, `promotion.json` and the production audit bind integrated
 code. The supported contract and remaining limits are in the
-[CUDA ragged dossier](../../docs/compiler/gaps-cuda-ragged.md). This closes the
+[CUDA ragged dossier](../../docs/MODELS.md). This closes the
 report's four concrete backward rejection points; the 51-gap program, automatic
 custom-op integration and broader floating atomics remain open.

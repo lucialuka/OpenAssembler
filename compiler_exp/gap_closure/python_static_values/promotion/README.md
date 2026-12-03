@@ -1,7 +1,7 @@
 # Original-source static numeric and tuple values
 
 Status: production integrated; complete source-exact evidence retained.
-The canonical [static-value dossier](../../../../docs/compiler/gaps-static-values.md)
+The canonical [static-value dossier](../../../../docs/KERNELS.md)
 contains the exact language, source/effect/resource contracts and open G05 scope.
 
 ## Gap to validated production

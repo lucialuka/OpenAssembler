@@ -38,7 +38,7 @@ results do not promote the candidate. Mixed contextual literals, broader nested
 effects, inactive tails/multiple CTAs, dependency/source graph, normal remote and
 wheel/public interface regression gates remain open.
 
-The [canonical dossier](../../../docs/compiler/gaps-comparison-chains.md) retains
+The [canonical dossier](../../../docs/KERNELS.md) retains
 the current experimental contract, evidence and outstanding promotion gates.
 
 After promotion, [frozen rejection replay](baseline-replay.json) checks the

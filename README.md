@@ -49,7 +49,7 @@ The logo appears each time you open the interactive shell. At its prompt, enter
 commands directly. In your own ML repository, omit the path to use the current
 directory: `inspect`, `compile --backend modal --verify`, then
 `run --backend modal`. Your ML environment can stay active; OpenAssembler uses
-its installed compiler runtime. See [using your own repository](docs/HOMEBREW.md#use-your-own-ml-repository).
+its installed compiler runtime. See [getting started](docs/GETTING_STARTED.md).
 
 From a source checkout, try the vector-add example on Modal:
 
@@ -65,12 +65,9 @@ SSH for GPU execution. Type `help`, `help compile`, or press Tab for completion.
 Type `exit` or press Ctrl-D to return to your terminal.
 
 If an old Python environment shadows the Homebrew executable, run `deactivate`
-in your terminal, then launch `openassembler` again. See
-[installation troubleshooting](docs/HOMEBREW.md#an-old-python-environment-shadows-homebrew).
-
-The [first-kernel walkthrough](docs/getting-started/first-kernel.md) explains
-the expected artifacts and launch specification. See the
-[installation guide](docs/getting-started/installation.md) for local Linux, macOS/Colima and SSH requirements.
+in your terminal, then launch `openassembler` again. The
+[getting-started guide](docs/GETTING_STARTED.md) covers local Linux, macOS/Colima
+and SSH setup, the first kernel and model, and troubleshooting.
 
 ## Supported inputs
 
@@ -85,9 +82,9 @@ the expected artifacts and launch specification. See the
 These are bounded compiler contracts. Arbitrary Python programs, unsupported
 operations, host launch rewriting and architectures beyond SM80 are not
 supported. Unsupported GPU operations fail explicitly. The production route
-does not use Triton, Inductor or vendor GPU fallback. Read the
-[supported-input guide](docs/user-guide/supported-inputs.md) before choosing a
-larger workload.
+does not use Triton, Inductor or vendor GPU fallback. See
+[MODELS.md](docs/MODELS.md) for supported PyTorch operations and
+[KERNELS.md](docs/KERNELS.md) for the kernel-language subsets.
 
 ## Build, inspect and run
 
@@ -103,46 +100,39 @@ graph plan, weights and launch metadata. Run loads saved artifacts and does not 
 See the [command reference](docs/COMMANDS.md) for flags, defaults, outputs and
 launch specifications.
 
-For Python model setup, use the
-[model walkthrough](docs/getting-started/first-model.md), the
-[configuration reference](docs/reference/configuration.md), and the
-[operation support table](docs/reference/supported-operators.md).
+For Python models, [MODELS.md](docs/MODELS.md) covers discovery, configuration,
+supported operations, training and the Python API.
 
 ## Architecture and results
 
-PTX, typed Python and CUDA source converge on PTX before OpenAssembler's
-SM80 backend. Python model graphs use a separate CPU capture and graph-lowering
-route. NVIDIA tools provide CUDA parsing and cubin metadata where needed.
-OpenAssembler owns the executable GPU instructions and runtime validates the
-saved module and launch contract. The
-[compilation pipeline guide](docs/architecture/compilation-pipelines.md)
-shows the stages and component ownership.
+PTX, typed Python and CUDA source converge on PTX before OpenAssembler's SM80
+backend. PyTorch models are captured on the CPU with torch FX, differentiated,
+and lowered to OA-generated kernels. NVIDIA tools parse CUDA C/C++ and supply the
+cubin container; every executed instruction is OpenAssembler's. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-On A100, the retained 42-contract GEMM replay shows selected policies improving
-on OpenAssembler's earlier baseline while same-source ptxas remains faster in
-every nominal comparison. The measurements cover specific GEMM contracts, not
-whole-model performance. See the
-[method and results](exp/dispatch_tuning/RESULTS.md) and the
-[current status](docs/STATUS.md).
+On an A100, compiled PyTorch models train and run inference faster than
+TorchInductor/Triton in 19 of 20 measured cases (1.3–5.0×; one case is 0.95×).
+At the single-kernel level, same-source ptxas still produces faster tensor GEMMs.
+See [STATUS.md](docs/STATUS.md) and the
+[whole-model results](exp/triton_parity/RESULTS.md).
 
 ## Documentation
 
-Start at the [documentation home](docs/README.md) for task-based navigation.
+Start at the [documentation home](docs/README.md).
 
 | Reference | Use it for |
 |---|---|
+| [Getting started](docs/GETTING_STARTED.md) | Install, backends, first kernel and model, troubleshooting |
+| [Models](docs/MODELS.md) | PyTorch model compilation, training and runtime |
+| [Kernels](docs/KERNELS.md) | PTX, CUDA C/C++ and typed Python kernel support |
 | [Commands](docs/COMMANDS.md) | CLI syntax, options and outputs |
-| [Repository workflow](docs/REPOSITORY_WORKFLOW.md) | Discovery, configuration, build and replay |
-| [Current status](docs/STATUS.md) | Architecture, support and validation state |
-| [Compiler contracts](docs/compiler/README.md) | Implemented behavior and known gaps |
-| [Research catalogue](docs/research/README.md) | Methods, results, limitations and integration decisions |
-| [Reverse engineering](docs/reverse_eng_results/README.md) | Instruction, encoding and hardware observations |
-| [Development](docs/DEVELOPMENT.md) | Contributor setup and tests |
+| [Status](docs/STATUS.md) | Current results and known gaps |
+| [Development](docs/DEVELOPMENT.md) | Contributor setup, tests and rules |
 
 The compiler and runtime live in openassembler/. Examples are in examples/,
-regressions in tests/, and retained experiments in exp/. See the
-[documentation maintenance rules](docs/development/documentation-guidelines.md)
-when changing supported behavior or evidence.
+regressions in tests/, and experiments with their raw results in exp/ and
+compiler_exp/.
 
 Licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 

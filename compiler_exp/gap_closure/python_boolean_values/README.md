@@ -35,5 +35,5 @@ infinities, signed zeros and subnormals; five actual ptxas controls pass.
 [Ten rejection controls](negative-controls.json) keep mixed kinds, leading-literal
 contexts, Boolean ABI/array, helper effects and convergence limits explicit.
 No GPU execution or production promotion is claimed. The
-[canonical dossier](../../../docs/compiler/gaps-boolean-values.md) records what
+[canonical dossier](../../../docs/KERNELS.md) records what
 must still be resolved before a general Boolean-value production contract.

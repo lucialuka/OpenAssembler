@@ -52,7 +52,7 @@ configurations pass without spills.
 
 Production promotion requires completed A100 byte/native/resource/timing
 audits, normal compiler regressions, policy/application continuity, full suites
-and the canonical [spilling dossier](../../../docs/compiler/gaps-spilling.md).
+and the canonical [spilling dossier](../../../docs/KERNELS.md).
 The original 51-gap program remains incomplete.
 
 The initial `candidate-audit.json` is a numerical/executable rehearsal. Its

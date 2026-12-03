@@ -4,31 +4,15 @@ CLI examples below run inside the shell started with `openassembler`; enter
 commands such as `compile`, `run` and `cnr` without repeating the executable name.
 Homebrew, Python, Modal and SSH setup commands run in your regular terminal.
 
-PTX definitions may use bare, visible or weak entries and supported launch
-directives. Required block dimensions and maximum thread counts are enforced by
-the runner; aggregate parameter ABIs and unsupported headers reject explicitly.
-See [source completeness and launch contracts](compiler/source-completeness.md).
+This is the reference for every `openassembler` command and flag; it is checked
+against the CLI parser by `tools/check_docs.py`. For what each input route
+supports see [MODELS.md](MODELS.md) and [KERNELS.md](KERNELS.md); for installation
+see [GETTING_STARTED.md](GETTING_STARTED.md).
 
-This is the single reference for the public `openassembler` CLI in the current
-checkout. It is checked against `openassembler/cli.py`, the interactive shell,
-and the commands' runtime dispatch. Feature dossiers in the
-[research catalogue](research/README.md) explain experiments and their concrete
-reproduction procedures; [STATUS.md](STATUS.md) describes the current architecture
-and measured support.
-
-Install through [Homebrew](HOMEBREW.md). Contributors can use
-[DEVELOPMENT.md](DEVELOPMENT.md) for toolkit setup and local test prerequisites.
-This reference documents commands, not benchmark claims.
-
-Examples using `examples/` paths assume a source checkout; substitute your own
-repository path when using the installed CLI. Homebrew supplies the required
-Python runtime and the `openassembler` command; no Python environment activation
-is needed. Contributors' `python -m openassembler ...` uses the same CLI in their
-development environment. Compiling native kernels needs NVIDIA's CUDA tools
-(`ptxas`, `nvdisasm`, and `nvcc` for CUDA C/C++); it does not require a GPU.
-Running compiled kernels needs a Linux NVIDIA driver locally or on a remote
-machine. Homebrew includes the Modal client; authenticate it with `modal setup`
-when using `--backend modal`.
+Examples using `examples/` paths assume a source checkout. Compiling needs
+NVIDIA's CUDA tools (`ptxas`, `nvdisasm`, and `nvcc` for CUDA C/C++) locally or on
+the chosen backend; running needs a Linux NVIDIA driver and A100 locally, over
+SSH, or on Modal (`modal setup` once).
 
 ## Native model route and current ownership policy
 
@@ -37,9 +21,9 @@ model frontend; `--frontend model` or `--frontend torch` explicitly selects it.
 Without that file, static model discovery can infer a model and exact shapes for
 FP32 forward inference. It saves a reproducible contract inside the output bundle
 without editing the source repository. This does not compile arbitrary Python
-training programs. See [automatic model discovery](REPOSITORY_WORKFLOW.md#automatic-model-discovery).
-See [the native model contract](research/ideas/native-model-bridge.md) for config,
-operator/numerical/shape scope and Python API. All workload GPU kernels are OA
+training programs. See [automatic model discovery](MODELS.md#selecting-the-model).
+See [MODELS.md](MODELS.md) for configuration,
+operator/numerical/shape scope and the Python API. All workload GPU kernels are OA
 artifacts on local, Modal and SSH workers. `--frontend triton`, `--frontend inductor`
 and `--fallback ptxas` reject. Old `[application]` Inductor bundles cannot replay
 through the production CLI. The legacy application sections below describe the
@@ -80,6 +64,7 @@ run examples/native_model --backend user@a100 --verify-application
 | `gpu run` | Execute the probe corpus on local/SSH/Modal hardware. |
 | `benchmark` | Describe or execute the CLI integration matrix. |
 | `status` | Print the first summary table from `docs/STATUS.md`, or its opening text when no table exists. |
+| `update [--check] [--dry-run]` | Update this installation to the latest published version. |
 
 Every parser level accepts `-h` / `--help`, including
 `fastmm --help`, `fastmm run --help` and
@@ -167,8 +152,8 @@ Model config now accepts per-input `f32`/`i64`/`bool`, integer verification
 SGD also accepts `momentum`, `dampening`, `nesterov` and `maximize`; Adam/AdamW
 accept `amsgrad` and `maximize`. Nondefault optimizer policies require direct
 execution, and AMSGrad requires split updates. See the
-[optimizer policy contract](compiler/gaps-optimizers.md).
-See [the exact contracts](compiler/model-semantics.md). Embedding indices and
+[optimizer policy contract](MODELS.md).
+See [the exact contracts](MODELS.md). Embedding indices and
 cross-entropy labels are range-checked on the device: out-of-range rows become
 NaN and the runtime raises at its next call or `synchronize()`.
 
@@ -205,11 +190,11 @@ FP32 input. Both options also override an explicit model configuration without
 editing it, and reject `--frontend native`. `cnr` accepts the same model options
 as `compile`; `run` uses the saved contract and does not rediscover or compile.
 Discovery never guesses batch sizes, changes precision, or compiles host training
-loops/objectives/optimizers. See the [discovery contract](REPOSITORY_WORKFLOW.md#automatic-model-discovery).
+loops/objectives/optimizers. See the [discovery contract](MODELS.md#selecting-the-model).
 
 For explicit FP16-RNE linear training, `tensor_packing = "dual"` opts into
 per-iteration pack reuse and bounded matrix tails; see
-[configuration and limits](REPOSITORY_WORKFLOW.md#fp16-operand-reuse-and-bounded-matrix-tails).
+[configuration and limits](MODELS.md#numerics).
 `--frontend model` or `--frontend torch` explicitly chooses it. Supported model
 factories run on CPU; OA emits executable GPU computation. `--frontend native`
 selects static source discovery. Triton/Inductor compilation is disabled.
@@ -231,8 +216,8 @@ These options are also accepted by `cnr`.
 | `-I DIR`, `--include DIR` | None | Additional CUDA include directory; repeatable. The source file's directory is included; directory builds also add the discovered repository root. |
 | `--nvcc-flag FLAG` | None | Additional CUDA compiler flag; repeatable. Use `--nvcc-flag=-DNAME=VALUE` when a value begins with `-`. |
 | `--compile-commands FILE` | Source-root `compile_commands.json` when present | Consume recorded NVCC translation-unit flags/working directories, including generated source discovery. Host/link stages are not executed. |
-| `--python-source-root DIR` | Enclosing package root, or the entry directory | Resolve local Python device-helper imports statically within this root; hash exact entry/helper/package sources and preserve imported diagnostics. See [the contract](compiler/gaps-python.md#static-local-package-device-helpers). |
-| `--device-library SOURCE` | None | Link scalar device functions from explicit PTX or CUDA source libraries; repeatable. Preserves per-unit compile/dependency identities. Object/archive/native-stack linking remains unsupported; see [the contract](compiler/gaps-device-functions.md#explicit-ptx-and-cuda-source-libraries). |
+| `--python-source-root DIR` | Enclosing package root, or the entry directory | Resolve local Python device-helper imports statically within this root; hash exact entry/helper/package sources and preserve imported diagnostics. See [the contract](KERNELS.md). |
+| `--device-library SOURCE` | None | Link scalar device functions from explicit PTX or CUDA source libraries; repeatable. Preserves per-unit compile/dependency identities. Object/archive/native-stack linking remains unsupported; see [the contract](KERNELS.md). |
 | `--dump-ptx` | Off | Print generated/input PTX. |
 | `--no-sass` | Off | Omit the readable `nvdisasm` listing; still produce cubins and metadata. |
 | `--backend MODE` | `auto` | Shared build/run destination: `local`, `modal`, `user@host`, or `ssh` with `--host`. Native auto builds locally; models use configuration. |
@@ -258,13 +243,13 @@ Model compilation rejects standalone frontend/selection flags, output renaming,
 nondefault optimization/trial flags and `--job-timeout`; use `--budget`
 for its stage watchdog. `--no-sass` also applies to models and overrides listing
 emission without changing the cubin. The model configuration controls precision, seed, steps,
-verification tolerances and default transport. See the native model dossier.
+verification tolerances and default transport. See [MODELS.md](MODELS.md#configuration).
 
 `[model] profile_iterations` selects the final N existing verification steps for
 profiling (integer 1..`steps`, default 1). Repeated per-kernel samples include
 binary/shape/launch identities and loaded resource counts. Reports label
 profiler-free whole-step samples separately; profiling adds no training updates.
-See the [profiling contract](compiler/gaps-profiling.md).
+See the [profiling contract](MODELS.md).
 
 Native remote builds ship this compiler/data and publish artifacts locally.
 `--backend` applies to both `cnr` stages; `--build-backend` overrides compilation.
@@ -354,9 +339,9 @@ measured baseline retentions. Twenty-four select tile64 variants, including 22
 with copy-address reuse; two select Morton8. The remaining tuned entries use
 128-tile pointer policies. These counts describe the current evidence, not a
 promise that neighboring shapes or a future toolkit have the same fastest
-policy. See the [dispatch dossier](research/ideas/shape-aware-native-gemm-dispatch.md)
+policy. See the [dispatch research entry](RESEARCH.md#shape-aware-native-gemm-dispatch)
 and the [original measured matrix](../exp/dispatch_tuning/RESULTS.md) plus
-[two-contract extension](compiler/memory-latency.md).
+[two-contract extension](SM80_NOTES.md).
 
 To compare the current admitted native policies on a particular A100 and keep
 the result for a later compile:
@@ -424,10 +409,10 @@ covered. The entry ABI is `(u64 X, u64 Y)`; use separate input/output buffers.
 LayerNorm uses population variance and produces normalized values only: no
 affine weight/bias, saved mean/inverse deviation or backward. These explicit
 generators do not automatically replace arbitrary Python loops or operators
-inside captured PyTorch graphs. Tiny cases can regress; read the dossier's
+inside captured PyTorch graphs. Tiny cases can regress; read the research entry's
 timing scope before treating the command as a dispatch recommendation.
 
-The [rowwise dispatch dossier](research/ideas/shape-aware-rowwise-dispatch.md)
+The [rowwise dispatch research entry](RESEARCH.md#shape-aware-rowwise-dispatch)
 lists the five entries, independent replay gates and rejected near-threshold
 candidates. The CLI has no rowwise GPU-autotuning flag; its automatic route is
 the installed exact table, with manual geometry available for new experiments.
@@ -548,11 +533,11 @@ one to three dimensions. Shared bytes are given by `smem`. Each step may also
 specify `source` to disambiguate an entry. Arguments use `buf` plus optional
 byte `offset`, or one scalar key: `i8`, `u8`, `i16`, `u16`, `i32`, `u32`,
 `i64`, `u64`, `f32`, or `bool`. A `bool` key requires a JSON `true`/`false` and
-a matching [logical Boolean source parameter contract](compiler/gaps-boolean-parameters.md);
+a matching [logical Boolean source parameter contract](KERNELS.md);
 integer zero/one and raw byte keys do not acquire that role. Byte/halfword scalar
 arguments must match the actual PTX
 parameter width and fit their signed/unsigned ranges; Boolean JSON values do not
-stand in for integer arguments. The [narrow-entry contract](compiler/gaps-narrow-parameters.md)
+stand in for integer arguments. The [narrow-entry contract](KERNELS.md)
 retains the original-source and actual explicit-launch hardware gates. Offsets must be
 aligned and inside their buffer. Multiple steps describe a pipeline; `compare`
 defaults to all buffers. Spec-level `reps` overrides the CLI repetition count.
@@ -718,6 +703,25 @@ performance study, a cuBLAS tuning search, or proof that every supported CLI
 combination is covered. Toolkit, corpus, network and application prerequisites
 still apply to the rows being executed.
 
+## `update`: get the latest version
+
+```sh
+openassembler update            # upgrade now
+openassembler update --check    # only report whether an update is available
+openassembler update --dry-run  # print the commands that would change anything
+```
+
+How it updates depends on how OpenAssembler was installed:
+
+| Installation | What `update` does |
+|---|---|
+| Homebrew | `brew update`, then `brew upgrade lucialuka/openassembler/openassembler` if the formula is newer |
+| Git checkout (development) | `git fetch`; if the upstream branch has new commits, `git pull --ff-only`, and reinstall the editable package only when `pyproject.toml` changed. Refuses with uncommitted changes or a diverged branch. |
+| Anything else | Prints the `pip install --upgrade` command to run |
+
+Restart the interactive shell after updating. Exit status is 0 when up to date,
+updated, or (with `--check`) when an update is merely available.
+
 ## `status`, diagnostics and exit behavior
 
 `status` has no command-specific options. It displays the first
@@ -734,5 +738,5 @@ Unsupported native compilation fails; vendor GPU fallback is disabled.
 For ambiguous kernels, inspect the manifest and use `--source`/`--kernel`.
 For an incorrect guessed launch, provide `--spec` rather than increasing N at
 random. For a different application shape, edit its configuration and recompile.
-For architecture, numerical and performance limits, consult the feature dossier
-and STATUS; a successful argument parse is not a hardware-support guarantee.
+For architecture, numerical and performance limits, see [MODELS.md](MODELS.md),
+[KERNELS.md](KERNELS.md) and [STATUS.md](STATUS.md); a successful argument parse is not a hardware-support guarantee.

@@ -1,6 +1,6 @@
 # Bounded exact-length decode specialization
 
-The [canonical dossier](../../../docs/compiler/gaps-decode.md) defines G39,
+The [canonical dossier](../../../docs/MODELS.md) defines G39,
 factory/schema/budget/context contracts, failure state and remaining limits.
 The independent policy candidate precedes the staged implementation; CPU and
 A100 gates precede production promotion. Production imports no experiment code.

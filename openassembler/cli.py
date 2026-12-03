@@ -8,6 +8,7 @@
     openassembler cnr [SRC] [compile + run options]     # compile, then run what compiled
     openassembler gemm --m M --n N --k K --dtype f16  # specialized A100 tensor GEMM
     openassembler status                              # headline results (docs/STATUS.md)
+    openassembler update                              # pull the latest version (Homebrew or Git checkout)
     openassembler corpus | check | bench | fastmm | gpu run   # research tooling (tools/*.py)
     openassembler                                     # no arguments: interactive shell
 
@@ -785,6 +786,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     ps = sub.add_parser("status", help="print the headline results from docs/STATUS.md")
     ps.set_defaults(func=cmd_status)
+
+    pup = sub.add_parser("update", help="update this installation to the latest published version")
+    pup.add_argument("--check", action="store_true", help="only report whether an update is available")
+    pup.add_argument("--dry-run", action="store_true", help="print the commands that would change the installation")
+    pup.set_defaults(func=lambda a: __import__("openassembler.update", fromlist=["cmd_update"]).cmd_update(a))
 
     pbench = sub.add_parser("benchmark", help="run or describe the full CLI integration matrix")
     pbench.add_argument("--backend", default="modal", help="GPU backend: modal, local, or user@host")

@@ -1,7 +1,7 @@
 # Typed low64 multiplication: research to production
 
 Status: production integrated; complete source-exact evidence retained. General G03/G11 and the original 51-gap program remain open.
-The canonical [wide scalar dossier](../../../../docs/compiler/gaps-wide.md)
+The canonical [wide scalar dossier](../../../../docs/KERNELS.md)
 contains the user-facing contract.
 
 ## Gap and solution

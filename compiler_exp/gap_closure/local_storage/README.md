@@ -1,6 +1,6 @@
 # G13 native static local storage
 
-The [canonical dossier](../../../docs/compiler/gaps-storage.md) defines the
+The [canonical dossier](../../../docs/KERNELS.md) defines the
 original gap, exact local-frame/address/initialization contract, oracle layout
 observations, candidate, independent validation and remaining limits.
 

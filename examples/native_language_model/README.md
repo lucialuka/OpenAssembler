@@ -18,4 +18,4 @@ including all parameter gradients, weights and optimizer moments. The explicit
 [configuration](openassembler.toml) is deliberately small and exact shape;
 verification example ranges do not weaken runtime index bounds. This example
 does not claim arbitrary language-model repository support or competitive
-whole-model throughput. See the [contracts and evidence](../../docs/compiler/model-semantics.md).
+whole-model throughput. See the [contracts and evidence](../../docs/MODELS.md).

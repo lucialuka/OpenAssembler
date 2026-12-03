@@ -2,7 +2,7 @@
 
 Status: validated production promotion for the scalar direct-call contract;
 G16, G10 and the original 51-gap program remain partial. The canonical
-[device-function dossier](../../../docs/compiler/gaps-device-functions.md)
+[device-function dossier](../../../docs/KERNELS.md)
 owns the contract, methods, commands, evidence and limits.
 
 ## Gap and solution

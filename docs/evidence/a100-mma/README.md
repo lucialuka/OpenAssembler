@@ -1,7 +1,7 @@
 # A100 MMA Evidence Index
 
 This directory retains the selected raw records cited by the
-[per-idea research catalogue](../../research/README.md). The dossiers state
+[per-idea research catalogue](../../RESEARCH.md). The dossiers state
 comparison scope and conclusions; these files keep device identity, checks,
 samples, source hashes and candidate-level details. Removed build caches and
 repeated per-candidate PTX/SASS are not included except for the current

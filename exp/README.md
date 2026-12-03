@@ -3,7 +3,7 @@
 This directory contains isolated research drivers and raw results. It is not an
 alternative documentation tree and is not imported by the production compiler.
 The canonical findings and exact reproduction commands are in the
-[per-idea catalogue](../docs/research/README.md).
+[per-idea catalogue](../docs/RESEARCH.md).
 
 Updated November 11, 2026. The latest production promotion evidence is the
 [completed exact-shape replay](dispatch_tuning/RESULTS.md): 42 GEMM contracts
@@ -36,6 +36,6 @@ levels, promotion requirements and retained documentation provenance.
 
 Superseded narrative reports were removed after their unique findings moved
 into the canonical dossiers. Exact prior text is retained once in
-[documentation provenance](../docs/evidence/documentation-history/README.md);
+[documentation provenance](../docs/DEVELOPMENT.md);
 historical raw success and failure records remain evidence, rather than being
 advertised as tests of the latest compiler.

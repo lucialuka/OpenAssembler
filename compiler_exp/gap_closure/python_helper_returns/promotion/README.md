@@ -82,5 +82,5 @@ Python 3.14.5/no-Torch suite passes **3,477 tests with fifteen skips**. The
 and 240 original source/native regenerations. The [integration record](validation.json)
 binds final source/test/experiment identities, all independent evidence/logs and
 documentation. The full 51-gap program and broader Python/ABI/effect semantics
-remain incomplete. The [canonical dossier](../../../../docs/compiler/gaps-helper-returns.md)
+remain incomplete. The [canonical dossier](../../../../docs/KERNELS.md)
 retains the current contract and limits.

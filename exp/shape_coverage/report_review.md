@@ -144,7 +144,7 @@ total instructions than ptxas. Shared-bank counters improve under load-next,
 but tensor utilization and wait/scoreboard behavior do not support treating
 that counter alone as the cause of the speedup. cuBLAS executes 5.418M total
 instructions and is faster than OA FP16: instruction count alone is not a
-performance model. See the [counter interpretation](../../docs/reverse_eng_results/11_COUNTERS_PERFORMANCE_AND_VALIDATION.md).
+performance model. See the [counter interpretation](../../docs/SM80_NOTES.md).
 
 ### Small-grid tile family
 
@@ -175,7 +175,7 @@ The [predeclared independent small-output replay](a100-role-gemm_20261109T113154
 also passes 33 method/input and 11 graph checks, agrees with the frozen source
 hashes and retains roughly 49% lower OA runtime. The detailed positive and
 negative findings are centralized in the
-[small-tile dossier](../../docs/research/ideas/small-grid-tensor-cta-tiles.md).
+[small-tile dossier](../../docs/RESEARCH.md#small-grid-tensor-cta-tiles).
 
 ## Scheduler and coverage boundaries
 

@@ -1097,7 +1097,7 @@ def f32_from_float(y: float) -> int:
 @alu("FCHK")
 def _fchk(m, th, wp, insn):
     # FCHK P, a, b selects the division slow path. The A100 replay in
-    # docs/compiler/gaps-verification.md measures the small-dividend guard:
+    # docs/SM80_NOTES.md (Arithmetic) records the small-dividend guard:
     # below 2^-102 the fast path's FMA residual can underflow and corrupt a
     # normal quotient. The former [-125,126] dividend range missed this.
     # Retain existing exponent/special checks elsewhere; this operational

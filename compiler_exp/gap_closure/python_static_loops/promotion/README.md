@@ -1,7 +1,7 @@
 # Original-source finite tuple loops
 
 Status: implemented and integration validated for the bounded original-source contract.
-The canonical [tuple-loop dossier](../../../../docs/compiler/gaps-static-loops.md)
+The canonical [tuple-loop dossier](../../../../docs/KERNELS.md)
 contains the language/type/control/resource/source contract and open G05/G06 scope.
 
 The [initial normalized experiment](../README.md) omitted observable loop control.

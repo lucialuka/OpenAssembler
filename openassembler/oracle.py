@@ -71,7 +71,7 @@ def available(tool: str = "ptxas") -> bool:
 
 
 NEEDS_TOOLKIT = ("needs NVIDIA's CUDA toolkit: run env/fetch_cuda.sh "
-                 "(on macOS also `colima start`) -- see REPRODUCING.md")
+                 "(on macOS also `colima start`) -- see docs/DEVELOPMENT.md")
 
 
 def platform_is_macos() -> bool:

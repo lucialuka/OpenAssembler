@@ -18,7 +18,7 @@ bound in that record.
 | G21 model operators | FP32 sigmoid and static rank0..4 sum/mean with exact axis/layout/derivative contracts | [Operator report](../operators/hardware-20261121T124125Z.json): 416 tensor comparisons / 30,576 elements, 100 ownership audits; CLI compile/saved run each 35 checks over five SGD updates |
 | G48 repeated profiling | Configurable final verification iterations, per-contract samples/distributions/resources, separately labeled profiler-free step arrays | [Profiler report](../profiling/hardware-20261121T124038Z.json): inference/direct/graph/default/unverified routes, 108 audited launches, 96 reference checks; no extra training updates |
 
-The canonical [gap register](../../../docs/compiler/gap-register.md) links each
+The canonical [gap register](../../../docs/STATUS.md#known-gaps) links each
 contract dossier. The current scalar ledger has 496 representative forms, all
 selecting, with 490 register-backed and 482 parameter-backed encodes; its
 numerical/toolkit/hardware evidence is explicitly separate from the named

@@ -26,7 +26,7 @@ from openassembler.emu.machine import M32, Unsupported
 from openassembler.emu.operands import Reg
 
 # Fitted to retained finite-input A100 tensor-lane observations; methods and
-# evidence limits are documented in docs/research/REVERSE_ENGINEERING.md.
+# evidence limits are summarized in docs/SM80_NOTES.md (Tensor cores).
 # 1024/1024 lanes bit-exact for each type; the next-best model in the family scores ~70%.
 #   per step of `block` products: every product a*b is aligned at its NOMINAL exponent
 #   e(a)+e(b) (not renormalized), together with the running f32 accumulator; each term

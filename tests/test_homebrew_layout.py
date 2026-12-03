@@ -50,7 +50,7 @@ def test_relocated_source_tree_runs_without_editable_install(tmp_path):
     assert all(command in help_text for command in ("compile", "run", "cnr", "gemm", "rowwise"))
     status = subprocess.run([sys.executable, "-m", "openassembler", "status"],
                             cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
-    assert "Repository regression" in status.stdout
+    assert "| Area | Current state | Evidence |" in status.stdout
     encoder = subprocess.run([sys.executable, '-s', '-P', '-c',
                               "from openassembler.isa.encode import Encoder; assert Encoder('sm_80').encode('NOP')"],
                              cwd=tmp_path, env=env, capture_output=True, text=True)

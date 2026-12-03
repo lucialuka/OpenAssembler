@@ -2,7 +2,7 @@
 
 Strategy (M3 "encoder patches templates"): pick a corpus word with the same
 mnemonic+modifiers and the same operand *kinds*, then rewrite only fields whose
-positions are verified (docs/findings-sm80-encoding.md):
+positions are verified (docs/SM80_NOTES.md):
   guard 12..15, Rd 16..23, Ra 24..31, Rb 32..39 | imm32 32..63 | cbank 38..58, Rc 64..71,
   and the control bits 105..125.
 Operand-slot -> field mapping is *learned* per template group from the corpus:
@@ -55,7 +55,7 @@ def _load_json_tolerant(f: Path) -> dict:
     except json.JSONDecodeError:
         i = t.find("\n{")
         return json.loads(t[i + 1:]) if i >= 0 else {}
-# S2R special-register numbers (docs/research/02: TID 0x21-23, CTAID 0x25-27, LANEID 0, CLOCKLO 0x50)
+# S2R special-register numbers (docs/SM80_NOTES.md: TID 0x21-23, CTAID 0x25-27, LANEID 0, CLOCKLO 0x50)
 # (extended from every S2R in the sm_80 corpus, bits 72..79)
 _SR = {"SR_LANEID": 0x00, "SR_VIRTID": 0x03, "SR_TID.X": 0x21, "SR_TID.Y": 0x22, "SR_TID.Z": 0x23,
        "SR_CTAID.X": 0x25, "SR_CTAID.Y": 0x26, "SR_CTAID.Z": 0x27, "SR_SMEMSZ": 0x32,

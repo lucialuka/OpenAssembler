@@ -40,7 +40,7 @@ cubin/listing/log hashes; it does not establish original-source graph integratio
 The next cycle must bind static values to the original source graph and declare
 which values are compile-time constants versus host-only effects. It must retain
 host application behavior rather than treating every module binding as immutable.
-The canonical [helper dossier](../../../docs/compiler/gaps-python.md) links this
+The canonical [helper dossier](../../../docs/KERNELS.md) links this
 research boundary; broad G05 remains open.
 
 ```sh

@@ -1,6 +1,6 @@
 # Full-warp shuffle research cycle
 
-The [canonical dossier](../../../docs/compiler/gaps-collectives.md) defines G15,
+The [canonical dossier](../../../docs/KERNELS.md) defines G15,
 the exact masks/clamps/participation domain, existing recovered encodings,
 candidate experiments, independent references and remaining limits.
 

@@ -37,7 +37,7 @@ canonicalization, safety and launch-buffer contracts. It remains separately open
 
 ## Validated implementation
 
-The [canonical dossier](../../../../docs/compiler/gaps-boolean-parameters.md) records
+The [canonical dossier](../../../../docs/KERNELS.md) records
 logical predicate versus physical byte roles. Five exact candidate modules now
 implement source annotation/entry decoding, canonical typed verification, normal
 build metadata, deep value/native ownership and public Boolean argument binding.

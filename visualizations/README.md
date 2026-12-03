@@ -1,7 +1,7 @@
 # Architecture illustrations
 
 The authoritative current architecture and implementation status are in
-[STATUS.md](../docs/STATUS.md). The [research catalogue](../docs/research/README.md)
+[STATUS.md](../docs/STATUS.md). The [research catalogue](../docs/RESEARCH.md)
 provides the evidence behind each optimization.
 
 - `openassembler_pipeline.mmd` mirrors the Mermaid architecture in STATUS. It

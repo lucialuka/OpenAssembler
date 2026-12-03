@@ -2,7 +2,7 @@
 
 Status: production integrated; complete source-exact evidence retained.
 The canonical contract and remaining G11 limits are in the
-[wide scalar dossier](../../../docs/compiler/gaps-wide.md#scalar-64-bit-conditional-selection).
+[wide scalar dossier](../../../docs/KERNELS.md).
 
 ## Gap and solution
 

@@ -1,7 +1,7 @@
 # Local-package device helpers: research and production integration
 
 Status: production integrated; complete source-exact evidence retained.
-The canonical [helper dossier](../../../../docs/compiler/gaps-python.md#static-local-package-device-helpers)
+The canonical [helper dossier](../../../../docs/KERNELS.md)
 contains the exact current contract and remaining G04/G42 scope.
 
 The retained [normalization prototype](../README.md) reproduced three source

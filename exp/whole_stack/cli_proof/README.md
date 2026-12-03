@@ -9,9 +9,9 @@ zero new GPU code generation.
 This is an integration/correctness proof, not the main latency estimate and
 not native OpenAssembler SASS attribution. The canonical configuration,
 commands and limitations are in the
-[application-capture dossier](../../../docs/research/ideas/pytorch-application-capture.md).
+[application-capture dossier](../../../docs/RESEARCH.md#pytorch-application-capture).
 The full synthetic-workload methodology is in
-[WHOLE_STACK_RESULTS.md](../../../docs/research/WHOLE_STACK_RESULTS.md).
+[WHOLE_STACK_RESULTS.md](../../../docs/RESEARCH.md).
 
 This is retained historical workflow evidence, not a November 11 model replay
 or a benchmark of the new exact GEMM/rowwise dispatch tables. Those native

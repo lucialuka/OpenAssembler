@@ -3,7 +3,7 @@
 This directory retains the research models and source-inclusive tests for A100
 GEMM traversal. Production implementations live in
 `openassembler/kernels/gemm.py`; this directory is not imported by the compiler.
-The [grouped-N dossier](../../docs/research/ideas/grouped-n-cta-swizzle.md)
+The [grouped-N dossier](../../docs/RESEARCH.md#grouped-n-cta-swizzle)
 owns its current integration status, while the files here preserve the exact
 historical experiment contracts.
 
@@ -61,7 +61,7 @@ favored grouped-N and Morton by about 6–7% over OA m-fast; the wide and square
 cases did not produce a stable grouped-N win.
 
 Later November 9 held-out and production-path confirmations are linked in the
-[canonical dossier](../../docs/research/ideas/grouped-n-cta-swizzle.md).
+[canonical dossier](../../docs/RESEARCH.md#grouped-n-cta-swizzle).
 `measured_dispatch_manifest.json` records exact shape/alignment/workspace
 entries from this run. A `validated-experiment-only` status means both timing
 repeats beat the recorded OA policy for that exact case. It does not extend to

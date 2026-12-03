@@ -52,12 +52,6 @@ class Openassembler < Formula
       libexec.install "aiohttp_socks"
       (libexec / "third_party/aiohttp-socks").install "LICENSE.txt"
     end
-    # Keep existing documentation links working with the source archive's
-    # historical directory spelling.
-    if (libexec / "docs/comiler").directory? && !(libexec / "docs/compiler").exist?
-      (libexec / "docs/compiler").make_relative_symlink(libexec / "docs/comiler")
-    end
-
     (bin / "openassembler").write <<~EOS
       #!/bin/bash
       set -euo pipefail

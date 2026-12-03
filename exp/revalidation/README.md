@@ -6,7 +6,7 @@ OpenAssembler source identity, experiment tests, and A100
 records where a hardware runner still existed. It separates compiler features
 from diagnostics and application studies. This is a source-bound historical
 ledger, not a live inventory of every later compiler change. The current
-[catalogue](../../docs/research/README.md) and each dossier own deployment
+[catalogue](../../docs/RESEARCH.md) and each dossier own deployment
 status; later role/geometry studies are indexed in
 [shape coverage](../shape_coverage/README.md).
 

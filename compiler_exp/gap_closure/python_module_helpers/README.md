@@ -39,7 +39,7 @@ integration and original-source GPU/toolkit validation remain required. It is
 not yet a validated production feature. The [toolkit control](oracle-probe.json)
 accepts the exact normalized three-entry PTX and retains its cubin/listing hashes;
 this does not establish original-source graph integration or GPU execution. The canonical scope is the
-[helper dossier](../../../docs/compiler/gaps-python.md).
+[helper dossier](../../../docs/KERNELS.md).
 
 ```sh
 python compiler_exp/gap_closure/python_module_helpers/baseline.py

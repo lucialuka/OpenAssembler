@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only documentation checks: catalogue, links/anchors and public CLI coverage.
+"""Read-only documentation checks: links/anchors, the STATUS headline table and public CLI coverage.
 
 Uses only the standard library. The optional CLI check imports the workspace's
 argument parser but never dispatches a command, builds a kernel or contacts a GPU.
@@ -7,7 +7,6 @@ argument parser but never dispatches a command, builds a kernel or contacts a GP
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import html
 import json
 from pathlib import Path
@@ -15,8 +14,6 @@ import re
 import sys
 from urllib.parse import unquote, urlsplit
 
-STATUSES = {"implemented", "validated-not-integrated", "tested-not-selected",
-            "untested-or-hardware-unavailable"}
 IGNORED_PARTS = {".git", ".build", ".venv", "__pycache__", ".pytest_cache",
                  "node_modules", "third_party", "third-party"}
 
@@ -121,7 +118,6 @@ class Checker:
         self.errors = []
         self.link_count = 0
         self.anchor_cache = {}
-        self.idea_count = 0
         self.cli_levels = 0
         self.cli_options = 0
 
@@ -152,7 +148,7 @@ class Checker:
         return target.resolve(), fragment
 
     def documents(self):
-        paths = {self.root / "README.md", self.root / "REPRODUCING.md"}
+        paths = {self.root / "README.md"}
         paths.update((self.root / "docs").rglob("*.md"))
         paths.update((self.root / "exp").rglob("README.md"))
         paths.update((self.root / "compiler_exp").rglob("README.md"))
@@ -192,64 +188,6 @@ class Checker:
                     count = len(target.read_text(encoding="utf-8", errors="replace").splitlines())
                     if min(numbers) < 1 or max(numbers) > count:
                         self.fail(document, f"line anchor outside {self.display(target)} ({count} lines): #{fragment}", line)
-
-    def check_catalogue(self):
-        path = self.root / "docs/research/catalogue.json"
-        index = path.with_name("README.md")
-        ideas_dir = path.parent / "ideas"
-        if not path.is_file():
-            self.fail(path, "missing research catalogue")
-            return
-        try:
-            obj = json.loads(path.read_text(encoding="utf-8"))
-        except (ValueError, OSError) as error:
-            self.fail(path, f"cannot read catalogue: {error}")
-            return
-        if not isinstance(obj, dict) or obj.get("schema") != 1 or not isinstance(obj.get("ideas"), list):
-            self.fail(path, "expected schema=1 and an ideas list")
-            return
-        ids, listed = [], []
-        for position, idea in enumerate(obj["ideas"], 1):
-            if not isinstance(idea, dict) or not all(isinstance(idea.get(key), str) and idea[key].strip()
-                                                  for key in ("id", "title", "status", "path", "summary")):
-                self.fail(path, f"idea {position} needs nonempty id/title/status/path/summary strings")
-                continue
-            ids.append(idea["id"])
-            if idea["status"] not in STATUSES:
-                self.fail(path, f"idea {idea['id']}: unknown status {idea['status']!r}")
-            raw = Path(idea["path"])
-            target = ((self.root / raw) if raw.parts[:1] == ("docs",) else path.parent / raw).resolve()
-            listed.append(target)
-            if not target.is_relative_to(ideas_dir.resolve()) or target.suffix != ".md":
-                self.fail(path, f"idea {idea['id']}: dossier must be an .md file under docs/research/ideas")
-            elif not target.is_file():
-                self.fail(path, f"idea {idea['id']}: missing dossier {idea['path']}")
-            else:
-                text = target.read_text(encoding="utf-8")
-                matches = list(re.finditer(r"^[ \t]*(?:\*\*)?Status[ \t]*:[ \t]*(?:\*\*)?([a-z][a-z0-9-]*)", text, re.M))
-                found = [match[1] for match in matches]
-                if found != [idea["status"]]:
-                    line = text.count("\n", 0, matches[0].start()) + 1 if matches else 1
-                    self.fail(target, f"expected one literal Status: {idea['status']}; found {found}", line)
-        for value, count in Counter(ids).items():
-            if count > 1:
-                self.fail(path, f"duplicate idea id {value!r} ({count} entries)")
-        for target, count in Counter(listed).items():
-            if count > 1:
-                self.fail(path, f"dossier listed {count} times: {self.display(target)}")
-        for orphan in sorted(set(ideas_dir.rglob("*.md")) - set(listed)):
-            self.fail(orphan, "dossier is not listed in catalogue.json")
-        if not index.is_file():
-            self.fail(index, "missing research catalogue README")
-        else:
-            linked = set()
-            for destination, _ in destinations(index.read_text(encoding="utf-8")):
-                target = self.local_target(index, destination)
-                if target:
-                    linked.add(target[0])
-            for target in sorted(set(listed) - linked):
-                self.fail(index, f"catalogue README does not link dossier: {self.display(target)}")
-        self.idea_count = len(obj["ideas"])
 
     def check_status(self):
         path = self.root / "docs/STATUS.md"
@@ -303,7 +241,6 @@ def main():
     parser.add_argument("--skip-cli", action="store_true", help="check documents without importing the compiler CLI")
     args = parser.parse_args()
     checker = Checker(args.root)
-    checker.check_catalogue()
     checker.check_status()
     documents = checker.documents()
     for document in documents:
@@ -312,7 +249,7 @@ def main():
         checker.check_cli()
     for message in checker.errors:
         print(message, file=sys.stderr)
-    summary = (f"{len(documents)} Markdown files, {checker.link_count} links, {checker.idea_count} catalogue ideas, "
+    summary = (f"{len(documents)} Markdown files, {checker.link_count} links, "
                f"{checker.cli_levels} CLI parser levels, {checker.cli_options} option/alias occurrences")
     if checker.errors:
         print(f"Documentation check failed: {len(checker.errors)} error(s); checked {summary}", file=sys.stderr)

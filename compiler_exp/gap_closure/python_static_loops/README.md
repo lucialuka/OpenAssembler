@@ -25,7 +25,7 @@ source identity, helper/annotation/loop-carried binding, empty tuples, nested
 control, early exits and expansion limits, then independent original-source
 hardware/build/remote validation before promotion. General iteration and G05/G06
 remain open. The canonical current language is the
-[static-value dossier](../../../docs/compiler/gaps-static-values.md).
+[static-value dossier](../../../docs/KERNELS.md).
 
 ```sh
 python compiler_exp/gap_closure/python_static_loops/probe.py

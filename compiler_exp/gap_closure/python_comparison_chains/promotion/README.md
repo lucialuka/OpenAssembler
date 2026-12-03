@@ -1,7 +1,7 @@
 # Original typed condition comparison chains
 
 Status: implemented and integration validated for the bounded original-source contract.
-The [canonical dossier](../../../../docs/compiler/gaps-comparison-chains.md) retains
+The [canonical dossier](../../../../docs/KERNELS.md) retains
 source/type/effect/resource ownership and remaining G06 scope.
 
 ## Gap and solution

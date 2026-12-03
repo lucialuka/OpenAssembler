@@ -86,4 +86,4 @@ the command in the session log. `hardware-*.json` records the exact source and
 artifact hashes. Large zip archives remain local and Git-ignored. Native checks
 and concise audit ledgers remain tracked. `promotion.json` and the production
 audit bind the integrated code. The implementation contract is in
-[the ragged dossier](../../docs/compiler/gaps-ragged.md).
+[the ragged dossier](../../docs/MODELS.md).

@@ -13,7 +13,7 @@ and preparation combinations per repetition. The initial varargs fixture failure
 is retained alongside the corrected fixed-arity replay.
 
 The canonical interpretation and open implementation work are in
-[coverage priorities](../../docs/compiler/coverage-priorities.md). These are CPU
+[coverage priorities](../../docs/STATUS.md#known-gaps). These are CPU
 capture/planning/PTX-preparation records; this directory does not introduce new
 GPU performance or full-state equivalence claims.
 

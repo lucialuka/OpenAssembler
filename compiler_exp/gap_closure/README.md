@@ -8,12 +8,12 @@ is the original task material, not a current support claim.
 
 | Work | Evidence | Boundary |
 |---|---|---|
-| G01 exact division and G51 seeds | [Verification](verification/), [dossier](../../docs/compiler/gaps-verification.md) | Exact retained counterexample repaired; general FCHK truth remains partial |
-| G02 cross-stage contracts / G12 observations | [1,023-row ledger](contracts/ledger.json), [audit](contracts/audit.json), [dossier](../../docs/compiler/gaps-contracts.md) | 426 declared forms, representative operand domains; numerical/toolkit/GPU coverage explicitly not-run |
-| G04 device helper reuse | [Python candidate/replay](python/), [dossier](../../docs/compiler/gaps-python.md) | Same-file typed straight-line scalar helpers; no general Python/library or device-call ABI |
-| G25 batch-broadcast matmul / G51 diagnostics | [Model candidate/CPU/A100](model/), [dossier](../../docs/compiler/gaps-model.md) | New rank2..4 contiguous broadcast route; existing equal-batch higher ranks retained |
-| G47 compile attribution | [Source/cache probes](measurement/), [dossier](../../docs/compiler/gaps-measurement.md) | Nested worker-local phases; remote startup/transport and per-pass tensor attribution remain open |
-| Installed-policy continuity | [Audit](continuity/), [dossier](../../docs/compiler/gaps-continuity.md) | All 44 GEMM and five rowwise policies match frozen generation and 98 retained session artifacts; no new speed measurement |
+| G01 exact division and G51 seeds | [Verification](verification/), [dossier](../../docs/KERNELS.md) | Exact retained counterexample repaired; general FCHK truth remains partial |
+| G02 cross-stage contracts / G12 observations | [1,023-row ledger](contracts/ledger.json), [audit](contracts/audit.json), [dossier](../../docs/KERNELS.md) | 426 declared forms, representative operand domains; numerical/toolkit/GPU coverage explicitly not-run |
+| G04 device helper reuse | [Python candidate/replay](python/), [dossier](../../docs/KERNELS.md) | Same-file typed straight-line scalar helpers; no general Python/library or device-call ABI |
+| G25 batch-broadcast matmul / G51 diagnostics | [Model candidate/CPU/A100](model/), [dossier](../../docs/MODELS.md) | New rank2..4 contiguous broadcast route; existing equal-batch higher ranks retained |
+| G47 compile attribution | [Source/cache probes](measurement/), [dossier](../../docs/MODELS.md) | Nested worker-local phases; remote startup/transport and per-pass tensor attribution remain open |
+| Installed-policy continuity | [Audit](continuity/), [dossier](../../docs/KERNELS.md) | All 44 GEMM and five rowwise policies match frozen generation and 98 retained session artifacts; no new speed measurement |
 
 The [structural map](repository-map.json) reads and hashes every Git-tracked
 file, with module imports/definitions for Python. It is not a proof of every
@@ -198,7 +198,7 @@ The [wide-select cycle](wide_select/README.md) promotes the exact validated
 noinline and legal typed PTX controls pass 1,480 A100 launches. The independent
 production audit checks 15,155,200 bytes and 148 native comparisons. Initial
 invalid FP64 sources and the focused diagnostic mismatch remain retained.
-The [canonical dossier](../../docs/compiler/gaps-wide.md#scalar-64-bit-conditional-selection)
+The [canonical dossier](../../docs/KERNELS.md)
 keeps the admitted bit-copy contract and broader G11 limits explicit.
 
 ## November 24 low64 multiplication in PTX/CUDA and typed Python
@@ -209,7 +209,7 @@ including helpers/loops/casts and source/parameter squares. Two independent A100
 gates pass 1,560 launches, 15,974,400 complete bytes and 156 native outputs.
 The exact validated selector/admission/frontend sources are production code;
 full integration gates remain separate from the hardware evidence. The
-[canonical dossier](../../docs/compiler/gaps-wide.md#low-64-bit-integer-multiplication)
+[canonical dossier](../../docs/KERNELS.md)
 keeps broader G03/G11 limits explicit.
 
 ## November 24 static local-package Python helper graphs
@@ -220,7 +220,7 @@ through alias/relative/re-export helper calls and ordinary local/remote builds.
 The final A100 gate passes 600 launches, 5,529,600 bytes and sixty native outputs.
 The complete earlier-native replay passes 2,090 occurrences. First full-suite
 frontend-routing failures remain retained alongside the production repair; reruns
-pass 3,538 supported tests and 3,053 compiler-only tests with fifteen skips. The [canonical dossier](../../docs/compiler/gaps-python.md#static-local-package-device-helpers)
+pass 3,538 supported tests and 3,053 compiler-only tests with fifteen skips. The [canonical dossier](../../docs/KERNELS.md)
 keeps runtime packages/captures/host effects outside this validated source subset.
 The next [static-value hypothesis](python_static_values/README.md) has independent
 finite functional evidence and remains outside production.
@@ -233,7 +233,7 @@ finite arithmetic/tuple indices/slices/len and exact original source/value/use
 identity. The final A100 gate passes 1,440 launches, 9,338,880 independent bytes
 and 144 native outputs. Full suites pass 3,656 supported tests and 3,171 compiler-only tests with fifteen
 skips; the installed wheel and 2,150 earlier native occurrences pass their distinct
-source/code/ownership gates. The [canonical dossier](../../docs/compiler/gaps-static-values.md)
+source/code/ownership gates. The [canonical dossier](../../docs/KERNELS.md)
 keeps mutable captures/runtime containers/general metaprogramming outside this
 validated source contract; broad G05 and the 51-gap program remain incomplete.
 
@@ -246,7 +246,7 @@ and 240 native outputs pass; the old normalized prototype remains separate.
 Full suites pass 3,806 supported tests and 3,321 compiler-only tests with fifteen
 skips; the installed wheel regenerates 240 outputs and all 2,294 earlier native
 occurrences retain exact words/registers in the linked integration record.
-The [canonical dossier](../../docs/compiler/gaps-static-loops.md) keeps runtime
+The [canonical dossier](../../docs/KERNELS.md) keeps runtime
 containers/arbitrary iterables/general control and host effects outside this
 bounded G05/G06 support.
 
@@ -261,7 +261,7 @@ regressions pass. Full suites pass 3,962 supported tests and 3,477 compiler-only
 tests with fifteen skips. The installed wheel checks 132 identities/240 outputs;
 240 prior tuple outputs regenerate exactly and 2,294 earlier replay results bind
 to unchanged backend inputs. The earlier normalized prototype and first passed
-GPU payload remain separate. The [canonical dossier](../../docs/compiler/gaps-helper-returns.md)
+GPU payload remain separate. The [canonical dossier](../../docs/KERNELS.md)
 retains runtime range/while else and broader Python effects/ABI as open G04/G06 work.
 
 ## November 24 finite ranges and runtime loop else
@@ -277,7 +277,7 @@ study remain separate. Full suites pass 4,112 supported tests and 3,627
 compiler-only tests with fifteen skips; the installed wheel checks 132 identities
 and 240 native regenerations. The linked integration record binds final sources,
 proofs and documentation. Dynamic steps/wide bounds and arbitrary control/effects
-remain open in the [canonical dossier](../../docs/compiler/gaps-range-control.md).
+remain open in the [canonical dossier](../../docs/KERNELS.md).
 
 ## November 24 original typed condition chains
 
@@ -293,7 +293,7 @@ frontend tests, installed wheel and public Modal publication pass. 240 preceding
 outputs regenerate exactly, while 2,774 earlier occurrences retain their separate
 proof/archive/backend-input binding. The linked integration record binds final
 sources and evidence; general Boolean values and arbitrary Python effects remain open in the
-[canonical dossier](../../docs/compiler/gaps-comparison-chains.md).
+[canonical dossier](../../docs/KERNELS.md).
 
 ## November 24 Boolean values and predicate control-flow readiness
 
@@ -308,7 +308,7 @@ the failed/repaired transition. All 167 new regressions / 1,246 focused tests an
 and 3,953 compiler-only tests with fifteen skips. A fresh direct replay passes all
 3,254 earlier native comparisons exactly. Installed-wheel and public Modal checks
 retain original ownership, and the integration record binds final sources/proofs/
-documentation. Boolean ABI/type unions and the full 51-gap program remain open in the [canonical dossier](../../docs/compiler/gaps-boolean-values.md).
+documentation. Boolean ABI/type unions and the full 51-gap program remain open in the [canonical dossier](../../docs/KERNELS.md).
 
 ## November 24 logical Boolean helper signatures
 

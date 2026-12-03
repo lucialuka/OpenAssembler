@@ -14,15 +14,15 @@ source fingerprints.
 
 | Subject | Canonical dossier | Drivers and durable records |
 |---|---|---|
-| GEMM pointer homes | [Direct pointers](../../docs/research/ideas/direct-pointer-homes.md) | `gemm_pointer_homes.py`, three primary run JSON, static/summary/counter JSON |
-| Copy forwarding control | [Post-allocation forwarding](../../docs/research/ideas/post-allocation-pointer-forwarding.md) | `gemm_pointer_forwarding.py` and its identical-stream result |
-| Whole-step impact | [Native hybrid MLP](../../docs/research/ideas/native-hybrid-mlp.md) | `gemm_pointer_homes_mlp.py`, two paired device runs |
-| Cooperative softmax | [Softmax](../../docs/research/ideas/cooperative-softmax.md) | `reductions_a100.py`, `reductions_runs/` |
-| Cooperative LayerNorm | [LayerNorm](../../docs/research/ideas/cooperative-layernorm.md) | Same checked numerical/graph driver; per-operator contract |
-| Exact rowwise CTA geometry | [Rowwise dispatch](../../docs/research/ideas/shape-aware-rowwise-dispatch.md) | Later selection and heldout records live under `exp/dispatch_tuning/rowwise_runs/`, not the original reduction snapshots here |
-| Scalar dependencies/warp sync | [Correctness fixes](../../docs/research/ideas/scalar-dependency-correctness.md) | `reductions_warpsync_template.py`, oracle evidence, scalar regression and production identity |
-| Complete state checking | [Diagnostics](../../docs/research/ideas/state-verification-diagnostics.md) | `bf16_verification.py`, pinned A100 validation |
-| Rejected precision repair | [Cast preservation](../../docs/research/ideas/bf16-cast-preservation.md) | `bf16_precision_casts.py`, failed unchanged BF16 gate |
+| GEMM pointer homes | [Direct pointers](../../docs/RESEARCH.md#direct-pointer-homes) | `gemm_pointer_homes.py`, three primary run JSON, static/summary/counter JSON |
+| Copy forwarding control | [Post-allocation forwarding](../../docs/RESEARCH.md#post-allocation-pointer-forwarding) | `gemm_pointer_forwarding.py` and its identical-stream result |
+| Whole-step impact | [Native hybrid MLP](../../docs/RESEARCH.md#native-hybrid-mlp) | `gemm_pointer_homes_mlp.py`, two paired device runs |
+| Cooperative softmax | [Softmax](../../docs/RESEARCH.md#cooperative-softmax) | `reductions_a100.py`, `reductions_runs/` |
+| Cooperative LayerNorm | [LayerNorm](../../docs/RESEARCH.md#cooperative-layernorm) | Same checked numerical/graph driver; per-operator contract |
+| Exact rowwise CTA geometry | [Rowwise dispatch](../../docs/RESEARCH.md#shape-aware-rowwise-dispatch) | Later selection and heldout records live under `exp/dispatch_tuning/rowwise_runs/`, not the original reduction snapshots here |
+| Scalar dependencies/warp sync | [Correctness fixes](../../docs/RESEARCH.md#scalar-dependency-correctness) | `reductions_warpsync_template.py`, oracle evidence, scalar regression and production identity |
+| Complete state checking | [Diagnostics](../../docs/RESEARCH.md#state-verification-diagnostics) | `bf16_verification.py`, pinned A100 validation |
+| Rejected precision repair | [Cast preservation](../../docs/RESEARCH.md#bf16-cast-preservation) | `bf16_precision_casts.py`, failed unchanged BF16 gate |
 
 The actual devices include A100-SXM4-40GB and 80GB; comparisons are paired
 within each run and absolute times are not pooled. The git baseline for the
@@ -50,5 +50,5 @@ before GPU submission, rather than relabeling a current build as a baseline.
 `.venv/bin/python exp/weaknesses/check_evidence.py`. Files intentionally changed
 since the snapshot can report drift; this is not a current production regression
 test. Do not refresh the manifest to hide a changed raw result. Its earlier narrative fingerprints
-are preserved in the [documentation snapshot](../../docs/evidence/documentation-history/README.md).
+are preserved in the [documentation snapshot](../../docs/DEVELOPMENT.md).
 Raw hardware result values and production source identities remain unchanged.

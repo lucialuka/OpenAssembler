@@ -1,7 +1,7 @@
 # A100 memory/latency policy experiments
 
 The canonical contract and interpretation live in
-[docs/compiler/memory-latency.md](../../docs/compiler/memory-latency.md).
+[docs/compiler/memory-latency.md](../../docs/SM80_NOTES.md).
 This directory retains experiment sources, negative outcomes, frozen selections,
 timing samples and complete checked artifact archives.
 

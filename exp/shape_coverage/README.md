@@ -187,7 +187,7 @@ passes all 1,296 method/input and 432 graph checks. Tile64 improves 18 cases
 and regresses 14; the large-role regressions reach about 49%. The
 [independent frozen replay](a100-role-gemm_20261109T113154.637725Z.json) of the
 small output case passes 33 method/input and 11 graph checks. See the
-[canonical dossier](../../docs/research/ideas/small-grid-tensor-cta-tiles.md)
+[canonical dossier](../../docs/RESEARCH.md#small-grid-tensor-cta-tiles)
 for the cohort table, source protocol, counter analysis and promotion boundary.
 
 ```sh

@@ -1,6 +1,6 @@
 # G17 aligned groups and predicate spills
 
-Canonical methods, results and limits: [spilling dossier](../../../docs/compiler/gaps-spilling.md).
+Canonical methods, results and limits: [spilling dossier](../../../docs/KERNELS.md).
 
 1. **Gap:** `baseline-spill.py` is the exact prior production allocator.
    `baseline.json` retains twenty failures across pair/quad, automatic pressure,

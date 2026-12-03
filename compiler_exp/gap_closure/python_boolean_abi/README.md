@@ -2,7 +2,7 @@
 
 Status: physical parameter/storage ABI remains research; logical helper signatures have a separately validated production extension.
 
-[Boolean values](../../../docs/compiler/gaps-boolean-values.md) currently live in
+[Boolean values](../../../docs/KERNELS.md) currently live in
 predicate registers and convert explicitly to the existing numeric types. That
 does not provide Boolean scalar parameters, Boolean arrays or annotated Boolean
 helper signatures. The [original source](source.py) has three such forms and a

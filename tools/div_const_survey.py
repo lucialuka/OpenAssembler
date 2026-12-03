@@ -8,7 +8,7 @@ then classify the SASS:
   magic     multiply-high sequence (IMAD.HI / IMAD.WIDE), no MUFU/I2F/F2I
   runtime   reciprocal computed at run time (I2F + MUFU.RCP + F2I + Newton)
   call      calls an internal helper (64-bit slow path)
-Writes corpus/<arch>/div_const_survey.json and docs/findings-div-const.md data table.
+Writes corpus/<arch>/div_const_survey.json.
 """
 
 from __future__ import annotations

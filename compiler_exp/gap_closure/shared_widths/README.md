@@ -4,7 +4,7 @@ Status: validated production promotion for scalar byte/halfword/64-bit memory;
 G12/G09 and the original 51-gap program remain incomplete.
 
 The canonical contract, scheduling discovery and limits are in the
-[memory-width dossier](../../../docs/compiler/gaps-memory.md#scalar-shared-byte-halfword-and-64-bit-memory).
+[memory-width dossier](../../../docs/KERNELS.md).
 This directory retains the research sequence and exact implementation/evidence.
 Production modules and regression tests import no experiment files.
 

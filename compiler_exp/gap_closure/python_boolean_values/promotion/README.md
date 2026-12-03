@@ -1,7 +1,7 @@
 # Original Boolean values and lazy operand selection
 
 Status: implemented and integration validated for the bounded original-source contract.
-The [canonical dossier](../../../../docs/compiler/gaps-boolean-values.md) defines
+The [canonical dossier](../../../../docs/KERNELS.md) defines
 source/type/effect/ownership and native predicate-readiness contracts.
 
 ## Gap and solution

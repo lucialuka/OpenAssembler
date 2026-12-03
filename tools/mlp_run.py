@@ -11,7 +11,7 @@ cheap, and it means "the MLP forward pass runs correctly on real hardware"
 is backed by an independent reference, not just internal agreement between
 our two compilers. Timing: median of --reps runs of the 3-launch sequence,
 several shuffled rounds (same "a fixed order biases results" lesson as
-tools/gpu_modal.py --timing; see docs/STATUS.md "Timing method").
+tools/gpu_modal.py --timing; see docs/DEVELOPMENT.md "Rules for claims").
 """
 
 from __future__ import annotations

@@ -101,7 +101,7 @@ The campaign sweeps one, two and three accumulator-chain arrangements, LDSM
 reuse/freshness, async-copy visibility, HMMA observers and address WAR. It
 changes only SASS control bits after CUDA `ptxas` compilation, verifies each
 variant with `nvdisasm`, checks full output equality, and records paired timing.
-The current measured minima are summarized in the [scheduler dossier](../../docs/research/ideas/a100-tensor-dependency-scheduler.md#exact-sass-probe-envelope).
+The current measured minima are summarized in the [scheduler dossier](../../docs/RESEARCH.md#a100-tensor-dependency-scheduler).
 The NCU preflight accepts the requested metric names, but the tiny direct-driver
 worker has not yet produced a profiled kernel; those counter values remain open.
 
@@ -164,7 +164,7 @@ exposed by `tools/lat_sweep.py` plus the 14 tensor probes. The broader
 `tools/ptx_probes.py` corpus contains 541 standalone SM80 PTX forms; those are
 recorded as inventory-only because a standalone form does not define a
 producer/consumer control edge. The canonical
-[scheduler dossier](../../docs/research/ideas/a100-tensor-dependency-scheduler.md#exact-sass-probe-envelope)
+[scheduler dossier](../../docs/RESEARCH.md#a100-tensor-dependency-scheduler)
 records the measured minima and the limits of those pair-specific controls.
 
 ## Explicit CUTLASS-style fragment schedule and historical replay
@@ -183,7 +183,7 @@ The retained six-shape run passed full output, canary, poisoned-graph,
 disassembly and resource checks. It improved OA timing on five non-square
 shapes and regressed the 4096×4096×4096 square case. The checked production
 generator now includes the admitted exact-shape option; see the
-[load-next dossier](../../docs/research/ideas/cutlass-load-next-compute-current.md)
+[load-next dossier](../../docs/RESEARCH.md#cutlass-load-next-compute-current)
 for current integration and dispatch scope. This older experiment driver is a
 control, not the current compiler policy.
 
