@@ -3,7 +3,7 @@ class Openassembler < Formula
   homepage "https://github.com/lucialuka/OpenAssembler"
   url "https://github.com/lucialuka/OpenAssembler/archive/cb1fd97fe2559e11ab553a884980db247a3e4178.tar.gz"
   sha256 "b1a1e695a0d15c78c5e986d33ee543965a88c35601f4c3eb30fe90792edfdf15"
-  version "0.3.1"
+  version "0.3.2"
   revision 1
   license "Apache-2.0"
 
