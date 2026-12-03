@@ -69,6 +69,9 @@ in your terminal, then launch `openassembler` again. The
 [getting-started guide](docs/GETTING_STARTED.md) covers local Linux, macOS/Colima
 and SSH setup, the first kernel and model, and troubleshooting.
 
+> [!NOTE]
+> For more detailed installation guide and some of the experimental runs, plz visit [Getting Started](docs/GETTING_STARTED.md)
+
 ## Supported inputs
 
 | Input | Compilation route |
