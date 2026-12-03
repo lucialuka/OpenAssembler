@@ -33,7 +33,8 @@ N_LIKE = {"n", "count", "size", "len", "num", "length"}
 SMALL_INT = 16
 DEFAULT_N = 1 << 20
 BLOCK = 256
-DTYPES = {"bool": "<B", "f32": "<f", "i32": "<i", "u32": "<I", "i64": "<q", "u64": "<Q", "f16": "<e", "bf16": "<H"}
+DTYPES = {"bool": "<B", "f32": "<f", "i32": "<i", "u32": "<I", "i64": "<q", "u64": "<Q", "f16": "<e", "bf16": "<H",
+          "i8": "<b", "u8": "<B", "i16": "<h", "u16": "<H"}
 _PRICE_FALLBACK = {"A100-40GB": 0.000583, "A100": 0.000583, "A100-80GB": 0.000694, "A10": 0.000306,
                    "L4": 0.000222, "T4": 0.000164, "L40S": 0.000542, "H100": 0.001097}
 FAULT_HINT = ("if the auto-harness guessed this kernel's launch wrong (2-D grid, other buffer sizes, "
@@ -67,6 +68,7 @@ class Case:
     skip: str = ""                     # set: no jobs, reported as SKIP
     describe: str = ""
     expected_f32_constant: dict[str, float] = field(default_factory=dict)
+    reference: dict | None = None      # spec "reference": a user function computing the outputs
 
 
 @dataclass
@@ -381,6 +383,7 @@ def load_spec(path: Path) -> dict:
             not isinstance(spec.get("steps"), list) or not spec["steps"]:
         raise RunError(f"--spec {path}: needs \"buffers\": {{...}} and a non-empty \"steps\": [...] "
                        "(schema: openassembler run --help)")
+    spec["_path"] = str(Path(path).resolve())
     return spec
 
 
@@ -618,7 +621,107 @@ def spec_case(spec: dict, m: dict, out_dir: Path, reps: int, plan: Plan, label: 
             job['init_tensor16'] = init_tensor16
     kern = " -> ".join(s[1] for s in steps_ours)
     plan.cases.append(Case(kern, label, i, i + 1 if plan.reference_comparison else None, compare, note="; ".join(sorted(notes)),
-                           describe=f"{len(steps_ours)} step(s), buffers {', '.join(buffers)}"))
+                           describe=f"{len(steps_ours)} step(s), buffers {', '.join(buffers)}",
+                           reference=_spec_reference(spec)))
+
+
+def _spec_reference(spec: dict) -> dict | None:
+    """Optional "reference": "file.py:function" (relative to the spec) and "tolerance"."""
+    target = spec.get("reference")
+    if target is None:
+        return None
+    if not isinstance(target, str) or ":" not in target:
+        raise RunError('spec: "reference" must be "path/to/file.py:function"')
+    tolerance = spec.get("tolerance", {})
+    if (not isinstance(tolerance, dict) or set(tolerance) - {"rtol", "atol"}
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in tolerance.values())):
+        raise RunError('spec: "tolerance" must be {"rtol": number, "atol": number}')
+    relative, _, function = target.rpartition(":")
+    base = Path(spec.get("_path", ".")).parent
+    path = next((p for p in (base / relative, Path.cwd() / relative) if p.is_file()), None)
+    if path is None:
+        raise RunError(f"spec: reference file {relative!r} not found next to the spec")
+    return {"path": str(path.resolve()), "function": function, "rtol": tolerance.get("rtol", 1e-5),
+            "atol": tolerance.get("atol", 1e-6),
+            "dtypes": {name: b.get("dtype", "f32") for name, b in spec["buffers"].items()},
+            "counts": {name: b["count"] for name, b in spec["buffers"].items()}}
+
+
+def _initial_buffers(job: dict, reference: dict) -> dict:
+    """The exact bytes each buffer held before the first launch (as run_plan_job sets them)."""
+    from openassembler.gpu.cuda_driver import rand_f32, rand_tensor16
+    data = {name: bytearray(size) for name, size in job["buffers"].items()}
+    for name, raw in job.get("init", {}).items():
+        data[name][:len(raw)] = raw
+    for name, (seed, count) in job.get("init_rand", {}).items():
+        data[name][:4 * count] = rand_f32(seed, count)
+    for name, (seed, count, dtype) in job.get("init_tensor16", {}).items():
+        data[name][:2 * count] = rand_tensor16(seed, count, dtype)
+    return {name: bytes(raw) for name, raw in data.items()}
+
+
+def _as_arrays(raw: dict, reference: dict):
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    arrays = {}
+    for name, data in raw.items():
+        dtype = reference["dtypes"][name]
+        if dtype == "bf16":
+            values = [struct.unpack("<f", struct.pack("<I", h << 16))[0] for (h,) in struct.iter_unpack("<H", data)]
+            arrays[name] = np.array(values, dtype=np.float32) if np else values
+        elif np is not None:
+            arrays[name] = np.frombuffer(data, dtype={"bool": np.bool_, "f16": np.float16}.get(
+                dtype, np.dtype(DTYPES[dtype]))).copy()
+        else:
+            arrays[name] = [v for (v,) in struct.iter_unpack(DTYPES[dtype], data)]
+    return arrays
+
+
+def _reference_check(case: Case, job: dict, result: dict) -> list[str]:
+    import importlib.util
+    reference = case.reference
+    spec = importlib.util.spec_from_file_location(f"_oa_spec_reference_{abs(hash(reference['path']))}",
+                                                  reference["path"])
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        function = getattr(module, reference["function"])
+        expected = function(_as_arrays(_initial_buffers(job, reference), reference))
+    except Exception as error:                     # the user's reference itself failed
+        return [f"reference {reference['function']} raised {type(error).__name__}: {error}"]
+    if not isinstance(expected, dict):
+        return [f"reference {reference['function']} must return a dict of buffer name -> expected values"]
+    problems = []
+    for name, want in expected.items():
+        if name not in case.compare:
+            problems.append(f"reference returned {name!r}, which is not a compared buffer")
+            continue
+        dtype = reference["dtypes"][name]
+        got = _as_arrays({name: b"".join(result.get("out", {}).get(name, []))}, reference)[name]
+        want = [float(v) if dtype in ("f32", "f16", "bf16") else int(v) for v in
+                (want.reshape(-1).tolist() if hasattr(want, "reshape") else list(want))]
+        got = got.tolist() if hasattr(got, "tolist") else list(got)
+        if len(want) > len(got):
+            problems.append(f"{name}: reference has {len(want)} values, the buffer {len(got)}")
+            continue
+        wrong, worst, first = 0, 0.0, None
+        for index, (a, b) in enumerate(zip(got, want)):
+            if dtype in ("f32", "f16", "bf16"):
+                ok = (math.isnan(a) and math.isnan(b)) or a == b or abs(a - b) <= reference["atol"] + reference["rtol"] * abs(b)
+                if not ok and not math.isnan(a - b):
+                    worst = max(worst, abs(a - b))
+            else:
+                ok = a == b
+            if not ok:
+                wrong += 1
+                first = index if first is None else first
+        if wrong:
+            problems.append(f"{name}: {wrong} of {len(want)} values differ from the reference "
+                            f"(first at [{first}]: got {got[first]!r}, want {want[first]!r}"
+                            + (f", max |diff| {worst:.3g}" if worst else "") + ")")
+    return problems
 
 
 # ---- comparison / report ------------------------------------------------------------
@@ -674,8 +777,12 @@ def compare(plan: Plan, results: dict) -> list[Outcome]:
                     if len(raw) % 4 or any(not math.isfinite(x) or abs(x-value) > 1e-6 + 5e-5*abs(value)
                                          for (x,) in struct.iter_unpack('<f', raw)):
                         bad.append(f'{name}: analytic smoke failed')
-            outs.append(Outcome(c, 'MISMATCH' if bad else 'OK', '; '.join(bad) or
-                                'OA native execution; no vendor reference launched',
+            if c.reference is not None and not bad:
+                bad.extend(_reference_check(c, plan.jobs[c.ours], result))
+            checked = (f"matches {Path(c.reference['path']).name}:{c.reference['function']} "
+                       f"(rtol {c.reference['rtol']:g}, atol {c.reference['atol']:g})" if c.reference else
+                       'OA native execution; no vendor reference launched')
+            outs.append(Outcome(c, 'MISMATCH' if bad else 'OK', '; '.join(bad) or checked,
                                 (result.get('time_ms') or {}).get('median')))
             continue
         ro, rr = results.get(c.ours, {"error": "no result"}), results.get(c.ref, {"error": "no result"})
@@ -746,7 +853,9 @@ def report(outs: list[Outcome], device: str = "") -> int:
         if o.case.note:
             print(f"{'':<{w}}    note: {o.case.note}")
     ok = sum(o.status == "OK" for o in outs)
+    checked = any(o.case.reference for o in outs)
     print(f"{ok}/{len(outs)} OK (" + ("bit-exact against ptxas's build on identical inputs" if comparison
+                                    else "native execution, checked against the spec's reference" if checked
                                     else "native execution; analytic smoke only where specified") + ")"
           + ("; speedup = ptxas median / ours median" if any(o.speedup for o in outs) else ""))
     return 0 if outs and ok == len(outs) else 1

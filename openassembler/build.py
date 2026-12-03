@@ -1049,6 +1049,8 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
             for c in cls:
                 if c.language is None:
                     skipped[c.skip_reason] = skipped.get(c.skip_reason, 0) + 1
+                for warning in c.warnings:
+                    print(f"warning: {c.rel}: {warning}", file=sys.stderr)
             comp = [c for c in cls if c.language]
             names = P.output_names([c.rel for c in comp])
             candidates = [(c.path.resolve(), c.language, names[c.rel]) for c in comp]

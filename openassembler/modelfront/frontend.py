@@ -140,6 +140,12 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')
     values['execution'] = execution
+    if 'custom_ops' in model:
+        from .registry import validate as validate_custom_ops
+        try:
+            values['custom_ops'] = validate_custom_ops(model['custom_ops'])
+        except ValueError as exc:
+            raise ModelError(str(exc)) from None
     if model.get('autograd_functions', 'error') not in ('error', 'differentiate'):
         raise ModelError('model.autograd_functions must be "error" or "differentiate"')
     if 'autograd_functions' in model:

@@ -303,3 +303,91 @@ def test_verification_failure_report_names_the_custom_op():
     assert text.index("custom_op/scale") < text.index("output/out")
     assert "custom_op kernel scale differs from its own PyTorch reference" in text
     assert error.details["failed_count"] == 3
+
+
+def test_toml_registration_needs_no_model_edits(tmp_path):
+    from openassembler.modelfront import registry
+    (tmp_path / "kernels").mkdir()
+    (tmp_path / "kernels" / "k.py").write_text(KERNELS)
+    (tmp_path / "plain_model.py").write_text(textwrap.dedent("""
+    import torch
+    from torch import nn
+
+    def bias_act(x, bias):
+        return torch.tanh(x + bias)
+
+    class Twice(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x * 2.0
+        @staticmethod
+        def backward(ctx, grad):
+            return grad * 2.0
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(4, 6)
+            self.bias = nn.Parameter(torch.zeros(6))
+        def forward(self, x):
+            return Twice.apply(bias_act(self.fc(x), self.bias))
+    """))
+    entries = registry.validate([
+        {"replace": "plain_model.py:bias_act", "kernel": "kernels/k.py:bias_act",
+         "args": ["x", "bias", "out", "x.shape[0]", "x.shape[1]"]},
+        {"replace": "plain_model.py:Twice", "kernel": "kernels/k.py:scale"},
+    ])
+    ops = registry.apply(tmp_path, entries)
+    assert [op.name for op in ops] == ["bias_act", "Twice"]
+    module = registry._module_for(tmp_path, "plain_model.py")
+    torch.manual_seed(0)
+    plan = capture_model(module.Net(), (torch.randn(5, 4),), source_root=tmp_path)
+    custom = [s for s in plan["steps"] if s["kernel"] == "custom"]
+    assert [s["attrs"]["name"] for s in custom] == ["bias_act", "Twice"]
+    assert custom[0]["attrs"]["args"][3:] == [{"int": 5, "type": "s32"}, {"int": 6, "type": "s32"}]
+    assert "autograd_functions" not in plan
+
+
+@pytest.mark.parametrize("entry,message", [
+    ({"replace": "m.py:f"}, "kernel must be"),
+    ({"replace": "m.py:f", "kernel": "k.py:k", "colour": 1}, "unknown keys"),
+    ({"replace": "m.py:f", "kernel": "k.py:k", "backward": "nope"}, "backward must be"),
+    ({"replace": "m.py:f", "kernel": "k.py:k", "args": "x"}, "args must be a list"),
+])
+def test_toml_registration_is_validated(entry, message):
+    from openassembler.modelfront import registry
+    with pytest.raises(ValueError, match=message):
+        registry.validate([entry])
+
+
+def test_undecorated_and_foreign_kernels_are_reported():
+    from openassembler.project import python_kernel_warnings
+    warnings = python_kernel_warnings(textwrap.dedent("""
+    import triton
+    from numba import cuda
+    from openassembler.pyfront import kernel, device, tid_x, syncthreads
+
+    def forgot(x):
+        x[tid_x()] = 1.0
+        syncthreads()
+
+    @cuda.jit
+    def numba_kernel(x):
+        pass
+
+    @triton.jit
+    def triton_kernel(x):
+        pass
+
+    @device
+    def helper(v):
+        return v
+
+    @kernel
+    def fine(x):
+        x[tid_x()] = 1.0
+    """))
+    assert len(warnings) == 3
+    assert "forgot uses syncthreads(), tid_x() but has no @kernel decorator" in warnings[0]
+    assert "numba_kernel is a Numba kernel" in warnings[1]
+    assert "triton_kernel is a Triton kernel" in warnings[2]

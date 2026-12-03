@@ -183,6 +183,53 @@ def python_kernel_names(text: str) -> list[str] | None:
     return out
 
 
+_GPU_INTRINSICS = {"tid_x", "tid_y", "tid_z", "ctaid_x", "ctaid_y", "ctaid_z", "ntid_x", "ntid_y", "ntid_z",
+                   "syncthreads", "shared_array", "laneid", "atomic_add"}
+
+
+def python_kernel_warnings(text: str) -> list[str]:
+    """Top-level functions that look like GPU kernels but will not be compiled: they use
+    pyfront intrinsics without @kernel/@device, or are Numba/Triton kernels."""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+
+    def dotted(expr):
+        if isinstance(expr, ast.Name):
+            return expr.id
+        if isinstance(expr, ast.Attribute):
+            return dotted(expr.value) + "." + expr.attr
+        if isinstance(expr, ast.Call):
+            return dotted(expr.func)
+        return ""
+
+    warnings = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        decorators = [dotted(d) for d in node.decorator_list]
+        if any(d.split(".")[-1] in ("kernel", "device") and not d.startswith(("cuda.", "numba.", "triton."))
+               for d in decorators):
+            continue
+        foreign = next((d for d in decorators if d in ("cuda.jit", "numba.cuda.jit", "triton.jit", "jit")
+                        or d.endswith((".cuda.jit", "triton.jit"))), None)
+        if foreign:
+            kind = "Triton" if "triton" in foreign or foreign == "jit" else "Numba"
+            warnings.append(f"line {node.lineno}: {node.name} is a {kind} kernel (@{foreign}); OpenAssembler does "
+                            "not compile it. Translate it to an @kernel function (docs/ML_REPO_GUIDE.md)")
+            continue
+        used = sorted({n.func.id if isinstance(n.func, ast.Name) else n.func.attr
+                       for n in ast.walk(node) if isinstance(n, ast.Call)
+                       and (isinstance(n.func, ast.Name) and n.func.id in _GPU_INTRINSICS
+                            or isinstance(n.func, ast.Attribute) and n.func.attr in _GPU_INTRINSICS)})
+        if used:
+            warnings.append(f"line {node.lineno}: {node.name} uses {', '.join(f'{u}()' for u in used)} but has no "
+                            "@kernel decorator, so it is not compiled (add @kernel, or @device for a helper)")
+    return warnings
+
+
 @dataclass
 class Classified:
     path: Path                 # absolute
@@ -190,6 +237,7 @@ class Classified:
     language: str | None       # ptx/python/cuda, or None if skipped
     skip_reason: str = ""      # why it isn't compiled (summary key)
     py_kernels: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def classify(path: Path, rel: str) -> Classified:
@@ -216,9 +264,10 @@ def classify(path: Path, rel: str) -> Classified:
     ks = python_kernel_names(text)
     if ks is None:
         return Classified(path, rel, None, ".py not parseable as Python 3")
+    warnings = python_kernel_warnings(text) if any(w in text for w in (*_GPU_INTRINSICS, "jit")) else []
     if not ks:
-        return Classified(path, rel, None, ".py without @kernel")
-    return Classified(path, rel, lang, py_kernels=ks)
+        return Classified(path, rel, None, ".py without @kernel", warnings=warnings)
+    return Classified(path, rel, lang, py_kernels=ks, warnings=warnings)
 
 
 # ---- walking a tree ---------------------------------------------------------------

@@ -61,6 +61,9 @@ def _model(root: Path, config: dict):
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
             spec.loader.exec_module(module)
+        if config.get('custom_ops'):
+            from .registry import apply as apply_custom_ops
+            apply_custom_ops(root, config['custom_ops'])
         factory = getattr(module, config['factory'], None)
         if not callable(factory):
             raise ValueError(f'model factory {config["factory"]!r} is missing or not callable')
@@ -425,9 +428,16 @@ def process(request: dict) -> dict:
                 started = time.perf_counter()
                 if native:
                     from openassembler.build import Options, compile_paths
-                    compiled = compile_paths(source, output / 'repository-native', Options(fallback=None))
+                    compiled = compile_paths(source, output / 'repository-native',
+                                             Options(fallback=None, verify=bool(request.get('verify'))))
                     if compiled.rc:
                         raise ValueError('repository contains unsupported native kernels; no fallback is allowed')
+                    # `run REPO --spec ...` resolves these kernels against the caller's checkout.
+                    manifest_path = output / 'repository-native' / 'manifest.json'
+                    if request.get('source_root') and manifest_path.is_file():
+                        manifest = json.loads(manifest_path.read_text())
+                        manifest['root'] = request['source_root']
+                        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
                 repository_build_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
                 report = _run(output, config, True, source) if request.get('verify') else {

@@ -117,6 +117,8 @@ def cmd_inspect(a: argparse.Namespace) -> int:
         for candidate in report['kernel_candidates']:
             print(f"  {candidate['language']}: {candidate['path']}")
         print(f"{len(report['kernel_candidates'])} kernel source(s), {len(report['other_files'])} other file(s)")
+        for warning in report.get('warnings', []):
+            print(f"warning: {warning}")
         print(report['contract'])
         if discovery := report.get('model_discovery'):
             for candidate in discovery.get('candidates', []):
@@ -230,6 +232,40 @@ def _run_opts(a: argparse.Namespace, out_dir: str, only=None):
                       only=only)
 
 
+def cmd_spec(a: argparse.Namespace) -> int:
+    import json
+    from openassembler.specgen import SpecError, generate
+    source = Path(a.src).resolve()
+    candidates = [source / 'output' / 'repository-native', source / 'output', source]
+    directory = next((c for c in candidates if (c / 'manifest.json').is_file()), None)
+    if directory is None:
+        print(f'error: no compiled kernels under {source}; run `openassembler compile {a.src}` first', file=sys.stderr)
+        return 1
+    sizes = {}
+    for item in a.set:
+        name, sep, value = item.partition('=')
+        try:
+            number = float(value)
+        except ValueError:
+            number = None
+        if not sep or not name.isidentifier() or number is None:
+            print(f'error: --set expects NAME=NUMBER, got {item!r}', file=sys.stderr)
+            return 1
+        sizes[name] = int(number) if number.is_integer() and '.' not in value else number
+    try:
+        spec = generate(directory, a.kernel, sizes)
+    except SpecError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
+    text = json.dumps(spec, indent=2) + '\n'
+    if a.output:
+        Path(a.output).write_text(text)
+        print(f'wrote {a.output}' + (f"; to do: {spec['_todo']}" if '_todo' in spec else ''))
+    else:
+        print(text, end='')
+    return 0
+
+
 def cmd_run(a: argparse.Namespace) -> int:
     """Execute saved OA cubins or a guarded native model launch plan."""
     from openassembler.runner import run_command
@@ -239,6 +275,15 @@ def cmd_run(a: argparse.Namespace) -> int:
 
     from openassembler.modelfront.frontend import resolve_model_output, run_model_repository
     model_output = resolve_model_output(Path(a.outdir) if a.outdir else Path.cwd(), a.out_dir)
+    if model_output is not None and (a.spec or a.kernel or a.source) and \
+            (model_output / 'repository-native' / 'manifest.json').is_file():
+        # The model build also compiled the repository's kernels; run those.
+        a.run_kernel = a.kernel
+        try:
+            return run_command(_run_opts(a, str(model_output / 'repository-native')))
+        except (TransportError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     if model_output is not None:
         if a.kernel or a.source or a.spec or a.from_results or a.save_jobs or a.application or a.app_arg or a.n != 1 << 20 or a.reps != 20 or a.job_timeout is not None:
             raise ValueError('standalone kernel/application selectors and --job-timeout do not apply to native model replay')
@@ -284,17 +329,25 @@ def cmd_cnr(a: argparse.Namespace) -> int:
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
-        if a.spec or a.save_jobs or a.n != 1 << 20 or a.reps != 20:
-            raise ValueError('standalone launch specs and repetition flags do not apply to native models')
+        if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
+            raise ValueError('--save-jobs, -n and --reps apply to standalone kernels, not native models')
         out = output_dir(root, a.out_dir)
         rc = compile_model_repository(root, out, **_model_compile_opts(a))
         if rc:
             return rc
         if a.dry_run:
-            print(f'run: would execute the saved OA native model on {a.backend}; nothing was run')
+            print(f'run: would execute the saved OA native model on {a.backend}'
+                  + (f' and then the kernels in {a.spec}' if a.spec else '') + '; nothing was run')
             return 0
-        return run_model_repository(out, backend=a.backend, host=a.host, gpu=a.gpu,
-                                    budget=a.budget, verify=a.verify, dry_run=False)
+        rc = run_model_repository(out, backend=a.backend, host=a.host, gpu=a.gpu,
+                                  budget=a.budget, verify=a.verify, dry_run=False)
+        if rc or not a.spec:
+            return rc
+        if not (out / 'repository-native' / 'manifest.json').is_file():
+            print('error: --spec needs kernels, and this repository has none besides the model', file=sys.stderr)
+            return 1
+        a.run_kernel = None
+        return run_command(_run_opts(a, str(out / 'repository-native')))
     if plan is not None and not plan.has_native and not a.compile_commands:
         from openassembler.repository import native_error
         a._failure = str(native_error(plan))
@@ -650,6 +703,16 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("src", metavar="SRC", nargs="?", default=".")
     pi.add_argument("--json", action="store_true", help="print the complete machine-readable inventory")
     pi.set_defaults(func=cmd_inspect)
+
+    psp = sub.add_parser("spec", help="write a starting launch spec for a compiled kernel",
+                         description="Read a compiled kernel's signature and print a launch spec "
+                                     "(buffers, one launch, compared outputs) to edit and pass to run --spec.")
+    psp.add_argument("src", metavar="SRC", nargs="?", default=".", help="repository or build output directory")
+    psp.add_argument("--kernel", help="kernel name (needed when several were compiled)")
+    psp.add_argument("--set", nargs="*", default=[], metavar="NAME=VALUE",
+                     help="scalar argument values, e.g. n=4096 or rows=32 cols=128; their product sizes the buffers")
+    psp.add_argument("-o", "--output", help="write the spec here instead of printing it")
+    psp.set_defaults(func=cmd_spec)
 
     pm = sub.add_parser("gemm", help="compile a specialized A100 FP16/BF16 tensor GEMM",
                         description="Compile C=A@B.T with FP16/BF16 inputs and FP32 accumulation/output. "

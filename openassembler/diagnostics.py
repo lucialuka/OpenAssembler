@@ -46,6 +46,7 @@ def inspect_source(source: Path, out_dir: Path | None = None) -> dict:
         "build_systems": systems,
         "kernel_candidates": candidates,
         "other_files": skipped,
+        "warnings": [f"{c.rel}: {w}" for c in classes for w in getattr(c, "warnings", [])],
         "counts": dict(Counter(c.language or "other" for c in classes)),
         "ready_for_capture_or_compilation": configured or bool(discovery.get('ready')) or (bool(candidates) and not discovery.get('candidates')),
         "contract": "Static discovery only; compilation and numerical verification determine support. "
