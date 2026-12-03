@@ -200,12 +200,36 @@ def verify_kernel(module, kname: str, code, labels, ptx_text: str, trials: int) 
             return "not-verified", (f"the PTX reference interpreter can't model this kernel ({e}). "
                                     "The cubin was kept, but --verify cannot check it; write your own "
                                     "test (see docs/KERNELS.md)")
+        approximate = _approximate_ops(kernel)
+        if mismatches and approximate:
+            # Two models of an approximate instruction (the emulator's MUFU and the
+            # interpreter's) can round differently; accept a few ulps, nothing more.
+            mismatches = [m for m in mismatches if not _approximately_equal(m.ours, m.expected)]
         if mismatches:
             m = mismatches[0]
             return "failed", (f"{m.param}[{m.index}]: ours {m.ours:#x} vs PTX interpreter {m.expected:#x} "
                               f"({len(mismatches)} mismatching elements in trial {trial})")
+    if _approximate_ops(kernel):
+        return "ok", (f"{trials} random trials (generic, {kname}'s own parameters), matching the PTX reference "
+                      f"interpreter within 4 ulps or 2**-20 (approximate: {', '.join(sorted(_approximate_ops(kernel)))})")
     return "ok", (f"{trials} random trials (generic, {kname}'s own parameters), "
                   "bit-exact against the PTX reference interpreter")
+
+
+def _approximate_ops(kernel) -> set[str]:
+    return {".".join((i.op, *i.mods)) for i in kernel.body
+            if "approx" in i.mods or (i.op == "div" and "full" in i.mods)}
+
+
+def _approximately_equal(a: int, b: int) -> bool:
+    """Within 4 ulps, or within 2**-20 absolute (the A100's documented error scale for
+    sin/cos.approx, which a few further operations may carry) for finite f32 words."""
+    if a >> 32 or b >> 32:
+        return False
+    if (a >> 31) == (b >> 31) and abs(a - b) <= 4:
+        return True
+    x, y = struct.unpack("<2f", struct.pack("<2I", a, b))
+    return math.isfinite(x) and math.isfinite(y) and abs(x - y) <= 2.0 ** -20 * max(1.0, abs(y))
 
 
 # ---- container ------------------------------------------------------------------

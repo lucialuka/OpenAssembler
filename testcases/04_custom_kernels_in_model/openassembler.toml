@@ -1,0 +1,17 @@
+[model]
+entrypoint = "model.py"
+factory = "create_model"
+input_shapes = [[32, 16]]
+mode = "training"
+loss = "mse"
+optimizer = "sgd"
+momentum = 0.9
+learning_rate = 0.05
+steps = 3
+build_backend = "modal"
+
+# A plain function in model.py becomes a custom kernel op without editing model.py.
+[[model.custom_ops]]
+replace = "model.py:swiglu"
+kernel = "kernels/swiglu.cu:swiglu"
+args = ["gate", "up", "out", "gate.numel()"]

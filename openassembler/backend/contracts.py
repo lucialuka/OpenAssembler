@@ -47,9 +47,13 @@ def scalar_forms():
         for t in ('u64','u32'): add('cvta',mode+'.'+t,2)
     for t in ('u32','s32','b32','f32','b64','u64','s64','f64'): add('selp',t,4)
     for op in ('add','sub','mul','mad','fma'):
-        for rounding in ('','rn.'):
-            add(op,rounding+'f32',4 if op in ('mad','fma') else 3)
-    for op in ('neg','abs','min','max'): add(op,'f32',2 if op in ('neg','abs') else 3)
+        for rounding in ('','rn.','rz.','rm.','rp.'):
+            for ftz in ('','ftz.'):
+                for sat in ('','sat.'):
+                    add(op,rounding+ftz+sat+'f32',4 if op in ('mad','fma') else 3)
+    for op in ('neg','abs','min','max'):
+        for ftz in ('','ftz.'):
+            add(op,ftz+'f32',2 if op in ('neg','abs') else 3)
     for t in ('s32','u32','b32'):
         for cmp in ('eq','ne','lt','le','gt','ge','lo','ls','hi','hs'): add('setp',cmp+'.'+t,3)
     for t in ('s64','u64'):
@@ -91,6 +95,25 @@ def scalar_forms():
         for op in ('ld','st'):add(op,'local.'+dtype,2)
     for op in ('ret','bra'):
         for m in ('','uni'): add(op,m,0 if op=='ret' else 1)
+    add('bar','warp.sync',1)
+    # 16-bit values live in the low half of a 32-bit register (consumers read only that half).
+    for form in ('f32.f16','rn.f16.f32','f32.bf16','rn.bf16.f32','rn.f32.s16','rn.f32.u16',
+                 's32.s16','u32.u16','s32.u16','u32.s16','u16.u32','s16.s32','u16.s32','s16.u32',
+                 'u8.u32','s8.s32','u8.s32','s8.u32','u16.u8','s16.s8','u32.u8','s32.s8'):
+        add('cvt',form,2)
+    for t in ('b16','u16','s16'): add('mov',t,2)
+    for t in ('f16','f16x2'):
+        for rounding in ('','rn.'):
+            for op in ('add','sub','mul'): add(op,rounding+t,3)
+        add('fma','rn.'+t,4)
+    for op in ('popc','clz','brev'): add(op,'b32',2)
+    add('vote','sync.ballot.b32',3)
+    for mode in ('any','all'): add('vote','sync.'+mode+'.pred',3)
+    for prefix in ('global.','relaxed.gpu.global.'):
+        for operation,types in (('max',('s32','u32')),('min',('s32','u32')),('and',('b32',)),('or',('b32',)),('xor',('b32',))):
+            for dtype in types:
+                add('atom',prefix+operation+'.'+dtype,3)
+                add('red',prefix+operation+'.'+dtype,2)
     add('bar','sync',1)
     add('bar','',1)
     for mode in ('bfly','idx','up','down'):add('shfl','sync.'+mode+'.b32',5)
@@ -114,8 +137,8 @@ def validate_scalar(ins):
         return
     if ins.op == 'mov' and any(isinstance(x,Vec) for x in a):
         vectors = [x for x in a if isinstance(x,Vec)]
-        if ins.mods != ('b64',) or len(vectors)!=1 or len(vectors[0].elems)!=2:
-            raise ContractError(f'{name}: packed/unpacked moves require .b64 and two 32-bit registers')
+        if ins.mods not in (('b64',), ('b32',)) or len(vectors)!=1 or len(vectors[0].elems)!=2:
+            raise ContractError(f'{name}: packed/unpacked moves require .b64 (two 32-bit) or .b32 (two 16-bit) registers')
     if ins.op in ('atom','red'):
         returning = ins.op == 'atom'
         address = a[1] if returning else a[0]

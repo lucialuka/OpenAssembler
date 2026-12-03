@@ -76,7 +76,9 @@ def compile_to_ptx_module(path: Path, *, arch: str = "sm_80", include_dirs: list
     try:
         output_arg = str(out_path.resolve()) if working_directory is not None else oracle.tool_path(out_path)
         kwargs = {'cwd':working_directory} if working_directory is not None else {}
-        r = oracle.run_tool("nvcc", "--ptx", "-x", "cu", f"-arch={arch}", *incs, *(extra_flags or []),
+        # -DOPENASSEMBLER=1 lets sources keep host-only or debugging code (printf) out of OA builds.
+        defines = [] if any(f.startswith("-DOPENASSEMBLER") for f in (extra_flags or [])) else ["-DOPENASSEMBLER=1"]
+        r = oracle.run_tool("nvcc", "--ptx", "-x", "cu", f"-arch={arch}", *incs, *defines, *(extra_flags or []),
                             "-o", output_arg, src_arg, check=False, **kwargs)
         if r.returncode != 0:
             msg = "\n".join(l for l in (r.stderr or r.stdout).splitlines()
@@ -92,6 +94,10 @@ def compile_to_ptx_module(path: Path, *, arch: str = "sm_80", include_dirs: list
         if staged is not None:
             staged.unlink(missing_ok=True)
     names = _kernel_names(ptx)
+    if "vprintf" in ptx:
+        raise CppFrontendError(f"{path}: printf inside a kernel is not supported by OpenAssembler (it needs the "
+                               "CUDA runtime's device printf). Remove it, or guard it with "
+                               "#ifndef OPENASSEMBLER ... #endif (OpenAssembler defines OPENASSEMBLER=1)")
     if not names and not allow_device_library:
         raise CppFrontendError(f"nvcc produced no __global__ kernels from {path} -- "
                                 "is the kernel only a template that's never instantiated?")

@@ -395,6 +395,18 @@ def _converge_cta_phases(code, labels):
                               and bool(successors[index])
                               and all(index < target <= end and reaches.get(target, False)
                                       for target in successors[index]))
+        if _loop_phase(successors, previous, end, count):
+            # A loop inside the phase (per-thread trip counts) leaves the warp split
+            # when it reaches the aligned BAR; ptxas wraps such phases in BSSY/BSYNC.
+            # Without it the A100 let other warps read shared data before the late
+            # half of the warp stored it (testcase 04's softmax_rows).
+            label = f"__oa_cta_loop_join_{end}"
+            while label in labels:
+                label += "_"
+            opens[previous] = label
+            closes[end] = label
+            previous = end + 1
+            continue
         for start in range(previous, end):
             if (code[start].text.startswith("@") and _opname(code[start].text) == "BRA"
                     and reaches[start]):
@@ -422,6 +434,26 @@ def _converge_cta_phases(code, labels):
         labels[label] = mapping[labels[label]]
     labels.update(join_labels)
     return updated
+
+def _loop_phase(successors, previous, end, count) -> bool:
+    """A phase [previous, end) that contains a loop, is entered only at its start,
+    never leaves except into the BAR at `end`, and has no EXIT."""
+    backward = any(previous <= target <= index for index in range(previous, end) for target in successors[index])
+    if not backward:
+        return False
+    for index in range(previous, end):
+        if not successors[index] and index != end:       # EXIT inside the phase
+            return False
+        if any(not previous <= target <= end for target in successors[index]):
+            return False
+    for index in range(count):
+        if previous <= index < end:
+            continue
+        if any(previous <= target <= end and not (target == previous and index == previous - 1)
+               for target in successors[index]):
+            return False                                  # entered from outside, or at a label
+    return all(target != previous for index in range(previous, end) for target in successors[index])
+
 
 def schedule(code: list[Out], labels: dict | None = None, model: str = "safe") -> list[tuple[str, Control]]:
     """In-order, no reordering.
@@ -674,9 +706,33 @@ def _mined_stalls(code: list[Out], sched, join_at) -> list:
             st = max(st, 5)
         if _opname(txt) in ("BSSY", "BSYNC"):
             st = max(st, 6)
-        if _opname(txt)=="BAR" and any(_opname(o.text) in ("LDS","STS") and ".64 " in o.text for o in code):
-            # Shared 64-bit exchanges require the observed barrier issue gap.
-            # Retain the safe scheduler/ptxas gap rather than the scalar model's 1.
+        if _opname(txt)=="BAR" and any(_opname(o.text) in ("LDS","STS") for o in code):
+            # Shared exchanges require the observed barrier issue gap. It was first
+            # measured for 64-bit LDS/STS; a 32-bit block reduction (testcase 04's
+            # softmax_rows) also lost rows on the A100 with the scalar model's 1.
             st = max(st, 6)
         out.append((txt, Control(stall=st, yield_=c.yield_, wbar=c.wbar, rbar=c.rbar, wait=c.wait, reuse=0)))
+    _shared_access_barrier_gap(out)
     return out
+
+
+def _shared_access_barrier_gap(out, gap=6):
+    """Keep at least `gap` issue cycles between a shared load/store and the next
+    BAR.SYNC. ptxas always leaves them (STS stall 4+); with OA's 2 a 32-bit block
+    reduction read a neighbour's red[] before its store landed, on the A100's cold
+    first launch only (testcase 04's softmax_rows saw the previous kernel's data)."""
+    for index, (txt, control) in enumerate(out):
+        if _opname(txt) != "BAR":
+            continue
+        elapsed = 0
+        for back in range(index - 1, max(-1, index - 8), -1):
+            name = _opname(out[back][0])
+            if name in ("BAR", "EXIT", "BRA"):
+                break
+            elapsed += out[back][1].stall
+            if name in ("LDS", "STS", "ATOMS") and elapsed < gap:
+                previous_txt, previous = out[index - 1]
+                out[index - 1] = (previous_txt, Control(stall=previous.stall + gap - elapsed, yield_=previous.yield_,
+                                                        wbar=previous.wbar, rbar=previous.rbar, wait=previous.wait,
+                                                        reuse=previous.reuse))
+                break

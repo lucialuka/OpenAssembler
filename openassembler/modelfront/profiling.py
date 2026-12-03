@@ -70,7 +70,10 @@ def kernel_distributions(audits, launches, resources):
             name = row['entry']
             if name not in resources:
                 raise ValueError(f'missing kernel resource contract: {name}')
-            identity = {key: row[key] for key in ('entry','cubin_sha256','text_sha256','launch')}
+            # A custom kernel may be launched with several geometries (one per call site);
+            # the profiler names activities by function only, so they share one group.
+            keys = ('entry','cubin_sha256','text_sha256') if row.get('custom_op') else ('entry','cubin_sha256','text_sha256','launch')
+            identity = {key: row[key] for key in keys}
             identity['signature'] = resources[name]['signature']
             digest = hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
             if name in groups and groups[name]['contract_sha256'] != digest:

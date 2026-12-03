@@ -71,7 +71,7 @@ def test_float_predicate_subnormal_zero_normal_inf_nan(level,ftz):
 
 @pytest.mark.parametrize('instruction',[
     'add.cc.u32 %v,%a,%b;', 'add.sat.u32 %v,%a,%b;', 'sub.cc.u64 %v,%a,%b;',
-    'mad.hi.s32 %v,%a,%b,%a;', 'add.rz.f32 %v,%a,%b;', 'add.fiction.u32 %v,%a,%b;',
+    'mad.hi.s32 %v,%a,%b,%a;', 'add.rz.f64 %v,%a,%b;', 'add.fiction.u32 %v,%a,%b;',
     'setp.eq.ftz.u32 %p,%a,%b;', 'setp.eq.and.f32 %p,%a,%b,%p;',
     'cvta.to.shared.u64 %d,%d;', 'ld.shared.volatile.u32 %v,[%a];',
     'ld.global.v4.u64 {%a,%b,%v,%a},[%d];', 'ld.global.v4.u32 {%a,%b},[%d];',

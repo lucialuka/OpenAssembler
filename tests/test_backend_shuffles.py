@@ -55,7 +55,6 @@ def test_full_warp_shuffle_independent_indices_after_reconvergence(case,level):
     'shfl.sync.up.b32 %result,%value,%b,31,0xffffffff;',
     'shfl.sync.idx.b32 %result,%value,%b,0x101f,0xffffffff;',
     '@%branch shfl.sync.idx.b32 %result,%value,%b,31,0xffffffff;',
-    'shfl.sync.idx.b32 %result|%branch,%value,%b,31,0xffffffff;',
     'shfl.sync.idx.b64 %result,%value,%b,31,0xffffffff;',
     'shfl.sync.unknown.b32 %result,%value,%b,31,0xffffffff;',
 ])

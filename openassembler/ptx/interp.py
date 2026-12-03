@@ -104,7 +104,8 @@ class Interp:
         # Symbol addresses: shared from 0, const in its own space, globals in a high window.
         self.sym: dict[str, tuple[str, int]] = {}
         offs = {"shared": 0, "const": 0, "global": 0x7E00_0000_0000, "local": 0}
-        for d in self.mod.decls + self.k.decls:
+        declarations = self.mod.decls + self.k.decls
+        for d in sorted(declarations, key=lambda d: getattr(d, "extern", False)):   # dynamic shared last
             base = (offs[d.space] + d.align - 1) // d.align * d.align
             self.sym[d.name] = (d.space, base)
             offs[d.space] = base + d.size

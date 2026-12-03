@@ -1,0 +1,14 @@
+{
+  "buffers": {
+    "x":   {"dtype": "f32", "count": 320, "init": "random"},
+    "out": {"dtype": "f32", "count": 320, "init": "zeros"}
+  },
+  "steps": [
+    {"source": "kernels/rows.cu", "kernel": "softmax_rows", "grid": 32, "block": 128, "smem": 512,
+     "args": [{"buf": "x"}, {"buf": "out"}, {"i32": 32}, {"i32": 10}]}
+  ],
+  "compare": ["out"],
+  "reps": 3,
+  "reference": "reference.py:softmax_rows",
+  "tolerance": {"rtol": 1e-5, "atol": 1e-6}
+}

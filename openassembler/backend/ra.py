@@ -101,11 +101,14 @@ class Selector:
         self.sym_shared = {}
         soff = 0
         for d_ in k.decls:
-            if d_.space == "shared":
+            if d_.space == "shared" and not getattr(d_, "extern", False):
                 soff = (soff + d_.align - 1) // d_.align * d_.align
                 self.sym_shared[d_.name] = soff
                 soff += d_.size
         self.smem_bytes = soff
+        for d_ in k.decls:          # dynamic shared memory starts after the static arrays
+            if d_.space == "shared" and getattr(d_, "extern", False):
+                self.sym_shared[d_.name] = (soff + max(d_.align, 16) - 1) // max(d_.align, 16) * max(d_.align, 16)
         from openassembler.backend.storage import local_frame
         try:self.local_frame=local_frame(k)
         except ValueError as error:raise NotSupported(str(error)) from None
@@ -421,6 +424,23 @@ class Selector:
         if op == "mov" and isinstance(a[1], Var) and a[1].name in SREG_C0:
             self.bind(a[0].name, C(SREG_C0[a[1].name]))
             return
+        if op == "mov" and m == ("b32",) and isinstance(a[1], Vec):     # {lo16, hi16} -> b32
+            lo, hi = (self.reg32(e) for e in a[1].elems)
+            shifted, d = self.new(), self.new()
+            self.emit("IMAD.U32 {d0}, {s0}, 0x10000, RZ", [shifted], [hi])
+            self.emit("LOP3.LUT {d0}, {s0}, 0xffff, {s1}, 0xea, !PT", [d], [lo, shifted])   # (a & b) | c
+            self.bind(a[0].name, d)
+            return
+        if op == "mov" and m == ("b32",) and isinstance(a[0], Vec):     # b32 -> {lo16, hi16}
+            word = self.reg32(a[1])
+            lo, hi = a[0].elems
+            if lo is not None:
+                self.bind(lo.name, self.snapshot_parts((word,))[0])
+            if hi is not None:
+                upper = self.new()
+                self.emit("SHF.R.U32.HI {d0}, RZ, 0x10, {s0}", [upper], [word])
+                self.bind(hi.name, upper)
+            return
         if op == "mov" and isinstance(a[1], Vec):          # pack {lo, hi}: pure renaming
             self.bind(a[0].name, self.snapshot_parts(tuple(self.reg32(e) for e in a[1].elems)))
             return
@@ -521,6 +541,8 @@ class Selector:
                 self.emit("IADD3.X {d0}, {s0}, RZ, RZ, {q0}, !PT", [high], [inverted[1],(carry,False)])
                 self.bind(a[0].name, (low,high))
             return
+        if op == "cvt" and self.narrow_convert(ins):
+            return
         if op == "cvt" and len(m) == 2 and all(x in ("s32", "u32", "s64", "u64") for x in m):
             dst, src = m
             if dst.endswith("64") and src.endswith("32"):
@@ -582,12 +604,46 @@ class Selector:
         if op == "bar" and ("sync" in m or not m) and len(a) == 1 and isinstance(a[0], ImmI) and a[0].value == 0:
             self.emit("BAR.SYNC.DEFER_BLOCKING 0x0", side=True)
             return
+        if op == "bar" and m == ("warp", "sync"):
+            if len(a) != 1 or self._const(a[0]) != 0xffffffff:
+                raise NotSupported("bar.warp.sync requires the full-warp mask")
+            self.emit("WARPSYNC {s0}", [], [self.reg32(ImmI(0xffffffff))], side=True)
+            return
+        if op == "vote":
+            return self.vote(ins)
+        if m and m[-1] in ("f16", "f16x2") and op in ("add", "sub", "mul", "fma"):
+            # Half precision (ptxas's forms): a scalar f16 is the low half (.H0_H0).
+            half = ".H0_H0" if m[-1] == "f16" else ""
+            sources = [self.reg32(x) for x in a[1:]]
+            d = self.new()
+            if op == "fma":
+                opcode = "HFMA2" if half else "HFMA2.MMA"
+                self.emit(f"{opcode} {{d0}}, {{s0}}{half}, {{s1}}{half}, {{s2}}{half}", [d], sources)
+            else:
+                negate = "-" if op == "sub" else ""
+                self.emit(f"{'HMUL2' if op == 'mul' else 'HADD2'} {{d0}}, {{s0}}{half}, {negate}{{s1}}{half}",
+                          [d], sources)
+            self.bind(a[0].name, d)
+            return
+        if op in ("popc", "clz", "brev") and m == ("b32",):
+            # ptxas: POPC / BREV directly; clz = 31 - FLO.U32 (FLO gives -1 for zero, so clz(0) = 32)
+            x, d = self.reg32(a[1]), self.new()
+            if op == "clz":
+                position = self.new()
+                self.emit("FLO.U32 {d0}, {s0}", [position], [x], var_lat=True)
+                self.emit("IADD3 {d0}, -{s0}, 0x1f, RZ", [d], [position])
+            else:
+                self.emit(f"{op.upper()} {{d0}}, {{s0}}", [d], [x], var_lat=True)
+            self.bind(a[0].name, d)
+            return
+        if op == "shfl":
+            ins = self._shfl_predicate(ins)
+            a = ins.args
         if op == "shfl" and m[1] != "bfly":
             mode=m[1]
             clamp=0 if mode=="up" else 31
             if (len(a)!=5 or not isinstance(a[0],Var) or ins.guard is not None
-                    or not isinstance(a[3],ImmI) or a[3].value!=clamp
-                    or not isinstance(a[4],ImmI) or a[4].value!=0xffffffff):
+                    or self._const(a[3])!=clamp or self._const(a[4])!=0xffffffff):
                 raise NotSupported("shuffle requires an unpredicated full warp, full mask, and clamp 0 for up / 31 otherwise")
             source,delta=self.reg32(a[1]),self.reg32(a[2])
             mask=self.reg32(ImmI(0xffffffff))
@@ -605,14 +661,21 @@ class Selector:
                 delta=selected
             result=self.new()
             opcode="IDX" if mode=="up" else mode.upper()
-            self.emit(f"SHFL.{opcode} PT, {{d0}}, {{s0}}, {{s1}}, 0x1f",[result],[source,delta],var_lat=True)
+            in_range = getattr(ins, "_in_range", None)
+            if in_range is not None and mode != "up":
+                valid = self.newp()
+                self.emit(f"SHFL.{opcode} {{p0}}, {{d0}}, {{s0}}, {{s1}}, 0x1f",[result,valid],[source,delta],var_lat=True)
+                self.bind_pred(in_range.name, valid)
+            else:
+                self.emit(f"SHFL.{opcode} PT, {{d0}}, {{s0}}, {{s1}}, 0x1f",[result],[source,delta],var_lat=True)
+                if in_range is not None:
+                    self.bind_pred(in_range.name, valid)
             self.bind(a[0].name,result)
             return
         if op == "shfl":
             if (m != ("sync", "bfly", "b32") or len(a) != 5
                     or not isinstance(a[0], Var) or ins.guard is not None
-                    or not isinstance(a[3], ImmI) or a[3].value != 31
-                    or not isinstance(a[4], ImmI) or a[4].value != 0xffffffff):
+                    or self._const(a[3]) != 31 or self._const(a[4]) != 0xffffffff):
                 raise NotSupported("only unpredicated full-warp shfl.sync.bfly.b32 with clamp=31")
             # PTX .sync promises convergence of every named lane. The ptxas -O0
             # shuffle helper uses this exact WARPSYNC register-mask sequence;
@@ -621,8 +684,15 @@ class Selector:
             d = self.new()
             mask = self.reg32(ImmI(0xffffffff))
             self.emit("WARPSYNC {s0}", [], [mask], side=True)
-            self.emit("SHFL.BFLY PT, {d0}, {s0}, {s1}, 0x1f", [d],
-                      [self.reg32(a[1]), self.reg32(a[2])], var_lat=True)
+            in_range = getattr(ins, "_in_range", None)
+            if in_range is not None:
+                valid = self.newp()
+                self.emit("SHFL.BFLY {p0}, {d0}, {s0}, {s1}, 0x1f", [d, valid],
+                          [self.reg32(a[1]), self.reg32(a[2])], var_lat=True)
+                self.bind_pred(in_range.name, valid)
+            else:
+                self.emit("SHFL.BFLY PT, {d0}, {s0}, {s1}, 0x1f", [d],
+                          [self.reg32(a[1]), self.reg32(a[2])], var_lat=True)
             self.bind(a[0].name, d)
             return
         if op == "mov" and isinstance(a[1], Var) and a[1].name in self.sym_shared:
@@ -707,7 +777,10 @@ class Selector:
         if t in ("s64", "u64"):
             return self.setp64(ins, t, cmp)
         p = self.newp()
-        x, y = self.reg32(a[1]), self.val32(a[2])
+        x = self.reg32(a[1])
+        # ptxas never emits these float comparisons with an immediate (it swaps the
+        # operands instead), so there is no observed word: use a register.
+        y = self.reg32(a[2]) if t == "f32" and cmp in ("EQU", "LTU", "LEU", "NUM") else self.val32(a[2])
         if t in ("u32", "s32", "b32"):
             ty = ".U32" if t in ("u32", "b32") else ""
             self.emit(f"ISETP.{cmp}{ty}.AND {{p0}}, PT, {{s0}}, {{s1}}, PT", [p], [x, y])
@@ -766,25 +839,32 @@ class Selector:
 
     def f32(self, ins):
         op, a, m = ins.op, ins.args, ins.mods
-        if any(x in m for x in ("rz", "rm", "rp", "sat", "ftz", "NaN")):
-            raise NotSupported("f32 rounding/sat/ftz modifiers")
+        if "NaN" in m or ("sat" in m and op not in ("add", "sub", "mul", "fma", "mad")):
+            raise NotSupported("f32 NaN-propagating min/max or saturating forms of this op")
+        # SASS modifier order: FTZ, rounding (RN is the default), SAT.
+        rounding = next((x.upper() for x in m if x in ("rz", "rm", "rp")), None)
+        suffix = (".FTZ" if "ftz" in m else "") + (f".{rounding}" if rounding else "") + (".SAT" if "sat" in m else "")
         x = self.reg32(a[1])
         d = self.new()
         e = lambda fmt, uses: self.emit(fmt, [d], uses)  # noqa: E731
         if op == "add":
-            e("FADD {d0}, {s0}, {s1}", [x, self.val32(a[2])])
+            e(f"FADD{suffix} {{d0}}, {{s0}}, {{s1}}", [x, self.val32(a[2])])
         elif op == "sub":
-            e("FADD {d0}, {s0}, -{s1}", [x, self.reg32(a[2])])
+            e(f"FADD{suffix} {{d0}}, {{s0}}, -{{s1}}", [x, self.reg32(a[2])])
         elif op == "mul":
-            e("FMUL {d0}, {s0}, {s1}", [x, self.val32(a[2])])
+            e(f"FMUL{suffix} {{d0}}, {{s0}}, {{s1}}", [x, self.val32(a[2])])
+        elif op in ("fma", "mad") and suffix:
+            # Observed modified FFMA words take an immediate only as the multiplier.
+            e(f"FFMA{suffix} {{d0}}, {{s0}}, {{s1}}, {{s2}}", [x, self.val32(a[2]), self.reg32(a[3])])
         elif op in ("fma", "mad"):
-            e("FFMA {d0}, {s0}, {s1}, {s2}", [x, self.reg32(a[2]), self.val32(a[3])])
+            e(f"FFMA{suffix} {{d0}}, {{s0}}, {{s1}}, {{s2}}", [x, self.reg32(a[2]), self.val32(a[3])])
         elif op in ("min", "max"):
-            e(f"FMNMX {{d0}}, {{s0}}, {{s1}}, {'PT' if op == 'min' else '!PT'}", [x, self.val32(a[2])])
+            e(f"FMNMX{suffix} {{d0}}, {{s0}}, {{s1}}, {'PT' if op == 'min' else '!PT'}",
+              [x, self.reg32(a[2]) if suffix else self.val32(a[2])])
         elif op == "neg":
-            e("FADD {d0}, -{s0}, -RZ", [x])
+            e(f"FADD{suffix} {{d0}}, -{{s0}}, -RZ", [x])
         elif op == "abs":
-            e("FADD {d0}, |{s0}|, -RZ", [x])
+            e(f"FADD{suffix} {{d0}}, |{{s0}}|, -RZ", [x])
         self.bind(a[0].name, d)
 
     # shared memory -------------------------------------------------------------------
@@ -933,14 +1013,87 @@ class Selector:
                 self.emit(f"ATOMG.E.CAS.STRONG.GPU PT, {{d0}}, [{{s0}}{offset}], {{s1}}, {{s2}}",
                           [result], [base, *values], var_lat=True, side=True)
             else:
-                self.emit(f"ATOMG.E.{operation.upper()}.STRONG.GPU PT, {{d0}}, [{{s0}}.64{offset}], {{s1}}",
+                self.emit(f"ATOMG.E.{self._atomic_name(ins)}.STRONG.GPU PT, {{d0}}, [{{s0}}.64{offset}], {{s1}}",
                           [result], [base, *values], var_lat=True, side=True)
             if returning:
                 self.bind(ins.args[0].name, result)
             if semantics in ("acquire","acq_rel"):
                 self.emit("CCTL.IVALL", [], [], side=True)
         else:
-            self.emit(f"RED.E.ADD.STRONG.GPU [{{s0}}.64{offset}], {{s1}}", [], [base, *values], side=True)
+            self.emit(f"RED.E.{self._atomic_name(ins)}.STRONG.GPU [{{s0}}.64{offset}], {{s1}}", [], [base, *values], side=True)
+
+    def _const(self, operand):
+        """The 32-bit value of a literal, or of a register holding only a literal."""
+        if isinstance(operand, ImmI):
+            return operand.value & 0xFFFFFFFF
+        if isinstance(operand, Var) and isinstance(self.env.get(operand.name), I):
+            return self.env[operand.name].v
+        return None
+
+    @staticmethod
+    def _atomic_name(ins):
+        operation, dtype = ins.mods[-2], ins.mods[-1]
+        # Signed max/min carry .S32; unsigned ones are the default (observed ptxas forms).
+        return operation.upper() + (".S32" if operation in ("max", "min") and dtype == "s32" else "")
+
+    def _shfl_predicate(self, ins):
+        """shfl.sync d|p, ...: remember p (lane in range) and select on d alone."""
+        from openassembler.ptx.parse import PairDst
+        first = ins.args[0]
+        if not isinstance(first, PairDst):
+            return ins
+        import dataclasses
+        plain = dataclasses.replace(ins, args=(first.a, *ins.args[1:]))
+        object.__setattr__(plain, "_in_range", first.b) if dataclasses.is_dataclass(plain) else None
+        return plain
+
+    def narrow_convert(self, ins) -> bool:
+        """Conversions involving 16/8-bit values (ptxas's own SASS forms). A narrow
+        value occupies the low bits of its register; the upper bits are not defined."""
+        m, a = ins.mods, ins.args
+        form = ".".join(m)
+        simple = {"f32.f16": "HADD2.F32 {d0}, -RZ, {s0}.H0_H0", "rn.f16.f32": "F2FP.PACK_AB {d0}, RZ, {s0}",
+                  "f32.bf16": "IMAD.U32 {d0}, {s0}, 0x10000, RZ", "rn.bf16.f32": "F2FP.BF16.PACK_AB {d0}, RZ, {s0}",
+                  "rn.f32.s16": "I2F.S16 {d0}, {s0}", "rn.f32.u16": "I2F.U16 {d0}, {s0}"}
+        if form in simple:
+            d = self.new()
+            self.emit(simple[form], [d], [self.reg32(a[1])], var_lat=form.startswith(("rn.f32", "f32.f16")))
+            self.bind(a[0].name, d)
+            return True
+        if len(m) != 2 or not all(x in ("s32", "u32", "s16", "u16", "s8", "u8") for x in m) or \
+                not any(x[1:] in ("16", "8") for x in m):
+            return False
+        destination, source = m
+        width = min(int(destination[1:]), int(source[1:]))
+        value, d = self.reg32(a[1]), self.new()
+        # Widen from the narrower width with the source's signedness; truncation to a
+        # narrow destination keeps the low bits (only they are defined).
+        if source.startswith("s") and int(source[1:]) == width < 32:
+            moved = self.new()
+            self.emit(f"SHF.L.U32 {{d0}}, {{s0}}, {32 - width:#x}, RZ", [moved], [value])
+            self.emit(f"SHF.R.S32.HI {{d0}}, RZ, {32 - width:#x}, {{s0}}", [d], [moved])
+        else:
+            self.emit(f"LOP3.LUT {{d0}}, {{s0}}, {(1 << width) - 1:#x}, RZ, 0xc0, !PT", [d], [value])
+        self.bind(a[0].name, d)
+        return True
+
+    def vote(self, ins):
+        """vote.sync.{ballot.b32,any.pred,all.pred} d, p, -1 over a converged full warp."""
+        d, p, mask = ins.args
+        if self._const(mask) != 0xffffffff:
+            raise NotSupported("vote.sync requires the full-warp mask")
+        self.emit("WARPSYNC {s0}", [], [self.reg32(ImmI(0xffffffff))], side=True)
+        ballot = self.new()
+        self.emit("VOTE.ANY {d0}, PT, {q0}", [ballot], [self.pred(p)])
+        if "ballot" in ins.mods:
+            self.bind(d.name, ballot)
+            return
+        result = self.newp()
+        if "any" in ins.mods:
+            self.emit("ISETP.NE.U32.AND {p0}, PT, {s0}, RZ, PT", [result], [ballot])
+        else:
+            self.emit("ISETP.EQ.U32.AND {p0}, PT, {s0}, {s1}, PT", [result], [ballot, self.reg32(ImmI(0xffffffff))])
+        self.bind_pred(d.name, result)
 
     def store_global(self, ins, t):
         m, a = ins.mods, ins.args

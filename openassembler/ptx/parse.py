@@ -68,6 +68,7 @@ class VarDecl:
     name: str
     size: int
     align: int
+    extern: bool = False   # `.extern .shared ... s[]`: dynamic shared memory, sized at launch
 
 
 @dataclass
@@ -459,8 +460,10 @@ def parse_instr(stmt: str, line: int) -> Instr:
 
 def _decl(m: re.Match) -> VarDecl:
     space, align, ty, name, count = m.groups()
-    size = _TYPE_SIZE[ty] * (int(count) if count else 1)
-    return VarDecl(space, name, size, int(align) if align else _TYPE_SIZE[ty])
+    extern = space == "shared" and m.string[max(0, m.start() - 16):m.start()].rstrip().endswith(".extern") \
+        and m.string[m.end():m.end() + 2].startswith("[]")
+    size = 0 if extern else _TYPE_SIZE[ty] * (int(count) if count else 1)
+    return VarDecl(space, name, size, int(align) if align else _TYPE_SIZE[ty], extern)
 
 
 def parse_module(src: str) -> Module:
@@ -489,6 +492,14 @@ def parse_module(src: str) -> Module:
         kernel.directives = _directives(header, name)
         kernels[name] = kernel
         pos = end
+    # Dynamic shared memory (`.extern .shared ... s[]`) belongs to each kernel that uses it.
+    dynamic = [d for d in module_decls if d.extern]
+    if dynamic:
+        module_decls = [d for d in module_decls if not d.extern]
+        for kernel in kernels.values():
+            used = {op.base if isinstance(op, Addr) else op.name for ins in kernel.body for op in ins.args
+                    if isinstance(op, (Addr, Var))}
+            kernel.decls.extend(d for d in dynamic if d.name in used)
     return Module(kernels, module_decls, functions, calls)
 
 

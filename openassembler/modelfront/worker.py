@@ -141,9 +141,20 @@ def _check(got, expected, label: str, config: dict) -> dict:
         return {'name': label, 'passed': False, 'actual_shape': list(actual.shape),
                 'expected_shape': list(expected.shape)}
     good = torch.isclose(actual, expected, rtol=config['rtol'], atol=config['atol'])
-    return {'name': label, 'passed': bool(good.all()), 'elements': actual.numel(),
-            'mismatches': int((~good).sum()),
-            'max_abs': float((actual - expected).abs().max()) if actual.numel() else 0.0}
+    result = {'name': label, 'passed': bool(good.all()), 'elements': actual.numel(),
+              'mismatches': int((~good).sum()),
+              'max_abs': float((actual - expected).abs().max()) if actual.numel() else 0.0}
+    if not result['passed']:
+        bad = (~good).reshape(-1).nonzero()
+        index = int(bad[0])
+        position = list(torch.unravel_index(torch.tensor(index), actual.shape)) if actual.dim() else []
+        result['first_mismatch'] = {'index': [int(i) for i in position],
+                                    'actual': float(actual.reshape(-1)[index]),
+                                    'expected': float(expected.reshape(-1)[index])}
+        if actual.dim() == 2:
+            rows = sorted({int(i) // actual.shape[1] for i in bad.reshape(-1).tolist()})
+            result['mismatching_rows'] = rows[:32]
+    return result
 
 
 def _run(output: Path, config: dict, verify: bool, source_root: Path | None = None) -> dict:
