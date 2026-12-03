@@ -91,6 +91,10 @@ does not use Triton, Inductor or vendor GPU fallback. See
 
 ## Build, inspect and run
 
+>[!NOTE]
+>Make sure that all of the customized kernel (python) should start with: 
+>``@kernel``
+
 After starting `openassembler`, use the same repository path across the workflow:
 
     inspect /path/to/repo --json
