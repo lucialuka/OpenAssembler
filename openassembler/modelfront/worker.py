@@ -104,6 +104,28 @@ def _custom_op_checks(plan: dict, runtime, config: dict) -> list:
     return checks
 
 
+def learning_rate(config: dict, step: int) -> float:
+    """The learning rate of optimizer step `step` (0-based) under [model] lr_schedule:
+    linear warmup over warmup_steps, then constant, linear decay, cosine decay to
+    min_lr, or a step decay by gamma every step_size steps."""
+    base, schedule = config['learning_rate'], config.get('lr_schedule')
+    if not schedule:
+        return base
+    import math
+    warmup = schedule.get('warmup_steps', 0)
+    if step < warmup:
+        return base * (step + 1) / warmup
+    name, total = schedule.get('name', 'constant'), max(1, schedule.get('total_steps', config['steps']) - warmup)
+    progress, low = min(1.0, (step - warmup) / total), schedule.get('min_lr', 0.0)
+    if name == 'linear':
+        return low + (base - low) * (1 - progress)
+    if name == 'cosine':
+        return low + (base - low) * 0.5 * (1 + math.cos(math.pi * progress))
+    if name == 'step':
+        return base * schedule.get('gamma', 0.1) ** ((step - warmup) // schedule.get('step_size', 1))
+    return base
+
+
 def _check_training_contract(plan: dict, config: dict) -> None:
     """Refuse a training build whose gradients OpenAssembler cannot honour."""
     if config['mode'] != 'training':
@@ -234,6 +256,10 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                     expected_outputs = flatten_outputs(plan, expected)
                 expected_values = [expected_outputs[name] for name in plan['outputs']]
             if config['mode'] == 'training':
+                rate = learning_rate(config, iteration)
+                if reference_optimizer is not None:
+                    for group in reference_optimizer.param_groups:
+                        group['lr'] = rate
                 if len(plan['outputs']) != 1:
                     raise ValueError('MSE training requires a single model output')
                 shape = plan['buffers'][plan['outputs'][0]]['shape']
@@ -261,12 +287,12 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 if iteration in sampled:
                     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
                                                            torch.profiler.ProfilerActivity.CUDA]) as profile:
-                        result = replay.run() if replay else runtime.train_step(tensors, gpu_target, config['learning_rate'])
+                        result = replay.run() if replay else runtime.train_step(tensors, gpu_target, rate)
                         gpu_end.record()
                         torch.cuda.synchronize()
                     audits.append({**audit_profile(profile, replay.launch_ledger if replay else runtime.launch_ledger), 'iteration':iteration})
                 else:
-                    result = replay.run() if replay else runtime.train_step(tensors, gpu_target, config['learning_rate'])
+                    result = replay.run() if replay else runtime.train_step(tensors, gpu_target, rate)
                     gpu_end.record()
                     torch.cuda.synchronize()
                 gpu_end.synchronize()
@@ -275,7 +301,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 if reference is not None:
                     if numeric_reference is not None:
                         expected_step = numeric_reference.train_step(dict(zip(
-                            (s['name'] for s in plan['inputs']), cpu)), target, config['learning_rate'])
+                            (s['name'] for s in plan['inputs']), cpu)), target, rate)
                         for name in plan['outputs']:
                             checks.append(_check(result['outputs'][name], expected_step['outputs'][name],
                                                  f'{iteration}/output/{name}', config))

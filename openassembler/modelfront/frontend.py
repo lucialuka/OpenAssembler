@@ -142,6 +142,20 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')
     values['execution'] = execution
+    if 'lr_schedule' in model:
+        schedule = model['lr_schedule']
+        allowed = {'name', 'warmup_steps', 'total_steps', 'min_lr', 'gamma', 'step_size'}
+        if (not isinstance(schedule, dict) or set(schedule) - allowed
+                or schedule.get('name', 'constant') not in ('constant', 'linear', 'cosine', 'step')
+                or any(type(schedule.get(k, 1)) is not int or schedule.get(k, 1) < 0
+                       for k in ('warmup_steps', 'total_steps', 'step_size'))
+                or any(type(schedule.get(k, 0.0)) not in (int, float) or schedule.get(k, 0.0) < 0
+                       for k in ('min_lr', 'gamma'))):
+            raise ModelError('model.lr_schedule must be {name = "constant"|"linear"|"cosine"|"step", '
+                             'warmup_steps, total_steps, min_lr, gamma, step_size}')
+        if model.get('execution', 'direct') == 'cuda_graph':
+            raise ModelError('a learning-rate schedule needs execution = "direct"')
+        values['lr_schedule'] = schedule
     if 'requirements' in model:
         if not isinstance(model['requirements'], list) or any(not isinstance(r, str) for r in model['requirements']):
             raise ModelError('model.requirements must be a list of pip requirement strings')

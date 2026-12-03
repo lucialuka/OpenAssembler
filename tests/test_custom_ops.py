@@ -391,3 +391,28 @@ def test_undecorated_and_foreign_kernels_are_reported():
     assert "forgot uses syncthreads(), tid_x() but has no @kernel decorator" in warnings[0]
     assert "numba_kernel is a Numba kernel" in warnings[1]
     assert "triton_kernel is a Triton kernel" in warnings[2]
+
+
+def test_learning_rate_schedules():
+    from openassembler.modelfront.worker import learning_rate
+    base = {"learning_rate": 0.1, "steps": 10}
+    assert [learning_rate(base, i) for i in range(3)] == [0.1, 0.1, 0.1]
+    cosine = {**base, "lr_schedule": {"name": "cosine", "warmup_steps": 2, "min_lr": 0.01}}
+    assert learning_rate(cosine, 0) == pytest.approx(0.05) and learning_rate(cosine, 2) == pytest.approx(0.1)
+    assert learning_rate(cosine, 9) < learning_rate(cosine, 5) < 0.1
+    step = {**base, "lr_schedule": {"name": "step", "step_size": 3, "gamma": 0.5}}
+    assert [learning_rate(step, i) for i in (0, 3, 6)] == [0.1, 0.05, 0.025]
+    linear = {**base, "lr_schedule": {"name": "linear", "total_steps": 4}}
+    assert learning_rate(linear, 2) == pytest.approx(0.05)
+
+
+def test_lr_schedule_configuration_is_validated(tmp_path):
+    from openassembler.modelfront.frontend import ModelError, load_config
+    (tmp_path / "m.py").write_text("import torch\ndef create_model():\n    return torch.nn.Linear(2, 2)\n")
+    def config(extra):
+        (tmp_path / "openassembler.toml").write_text(
+            '[model]\nentrypoint = "m.py"\ninput_shapes = [[1, 2]]\nmode = "training"\n' + extra)
+        return load_config(tmp_path)
+    assert config('lr_schedule = { name = "cosine", warmup_steps = 1 }')["lr_schedule"]["name"] == "cosine"
+    with pytest.raises(ModelError, match="lr_schedule"):
+        config('lr_schedule = { name = "exponential" }')

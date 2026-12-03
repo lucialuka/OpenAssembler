@@ -16,3 +16,4 @@ atol = 0.00001
 build_backend = "modal"          # where the model is captured and compiled
 gpu = "A100-40GB"
 budget = 900
+lr_schedule = { name = "cosine", warmup_steps = 1, min_lr = 0.001 }

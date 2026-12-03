@@ -279,6 +279,12 @@ def cmd_run(a: argparse.Namespace) -> int:
             (model_output / 'repository-native' / 'manifest.json').is_file():
         # The model build also compiled the repository's kernels; run those.
         a.run_kernel = a.kernel
+        if a.backend in (None, 'auto'):
+            import json as _json
+            configured = _json.loads((model_output / 'model.json').read_text()).get('config', {})
+            if configured.get('build_backend') in ('modal', 'ssh'):
+                a.backend = configured['build_host'] if configured['build_backend'] == 'ssh' else 'modal'
+
         try:
             return run_command(_run_opts(a, str(model_output / 'repository-native')))
         except (TransportError, OSError) as exc:
@@ -347,6 +353,10 @@ def cmd_cnr(a: argparse.Namespace) -> int:
             print('error: --spec needs kernels, and this repository has none besides the model', file=sys.stderr)
             return 1
         a.run_kernel = None
+        if a.backend in (None, 'auto'):           # follow [model] build_backend, as the model run did
+            from openassembler.modelfront.frontend import load_config
+            configured = load_config(root)
+            a.backend = configured['build_host'] if configured['build_backend'] == 'ssh' else configured['build_backend']
         return run_command(_run_opts(a, str(out / 'repository-native')))
     if plan is not None and not plan.has_native and not a.compile_commands:
         from openassembler.repository import native_error
