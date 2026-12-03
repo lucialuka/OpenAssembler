@@ -1,0 +1,32 @@
+{
+  "buffers": {
+    "x":        {"dtype": "f32", "count": 8192, "init": "random"},
+    "dw_weight": {"dtype": "f32", "count": 144, "init": "random"},
+    "dw_bias":  {"dtype": "f32", "count": 16,   "init": "random"},
+    "dw_out":   {"dtype": "f32", "count": 8192, "init": "zeros"},
+    "scale":    {"dtype": "f32", "count": 16,   "init": "random"},
+    "shift":    {"dtype": "f32", "count": 16,   "init": "random"},
+    "act":      {"dtype": "f32", "count": 8192, "init": "zeros"},
+    "pooled":   {"dtype": "f32", "count": 128,  "init": "zeros"},
+    "logits":   {"dtype": "f32", "count": 80,   "init": "random"},
+    "labels":   {"dtype": "i32", "count": 8,    "init": [3, 1, 4, 1, 5, 9, 2, 6]},
+    "loss":     {"dtype": "f32", "count": 8,    "init": "zeros"},
+    "pred":     {"dtype": "i32", "count": 8,    "init": "zeros"}
+  },
+  "steps": [
+    {"source": "kernels/conv.py", "kernel": "depthwise_conv3x3", "grid": 32, "block": 256,
+     "args": [{"buf": "x"}, {"buf": "dw_weight"}, {"buf": "dw_bias"}, {"buf": "dw_out"},
+              {"i32": 8}, {"i32": 16}, {"i32": 8}, {"i32": 8}]},
+    {"source": "kernels/conv.py", "kernel": "channel_affine_relu", "grid": 32, "block": 256,
+     "args": [{"buf": "dw_out"}, {"buf": "scale"}, {"buf": "shift"}, {"buf": "act"},
+              {"i32": 8192}, {"i32": 16}, {"i32": 64}]},
+    {"source": "kernels/pool.py", "kernel": "global_avg_pool", "grid": 128, "block": 64,
+     "args": [{"buf": "act"}, {"buf": "pooled"}, {"i32": 64}]},
+    {"source": "kernels/head.py", "kernel": "softmax_xent_rows", "grid": 1, "block": 32,
+     "args": [{"buf": "logits"}, {"buf": "labels"}, {"buf": "loss"}, {"i32": 8}, {"i32": 10}]},
+    {"source": "kernels/head.py", "kernel": "argmax_rows", "grid": 1, "block": 32,
+     "args": [{"buf": "logits"}, {"buf": "pred"}, {"i32": 8}, {"i32": 10}]}
+  ],
+  "compare": ["act", "pooled", "loss", "pred"],
+  "reps": 5
+}

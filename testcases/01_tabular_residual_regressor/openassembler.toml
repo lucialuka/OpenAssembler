@@ -1,0 +1,18 @@
+# OpenAssembler build contract for this repository (read by `compile`, `run`, `cnr`).
+[model]
+entrypoint = "model.py"          # Python file that defines the model
+factory = "create_model"         # callable returning a CPU float32 nn.Module
+input_shapes = [[32, 16]]        # exact shape of every forward() input; shapes are static
+mode = "training"                # "inference" compiles forward only
+loss = "mse"                     # prediction [32, 1] against a generated target
+optimizer = "sgd"
+momentum = 0.9
+weight_decay = 0.0001
+learning_rate = 0.01
+steps = 3                        # training steps replayed and verified against a CPU reference
+seed = 7
+rtol = 0.0001
+atol = 0.00001
+build_backend = "modal"          # where the model is captured and compiled
+gpu = "A100-40GB"
+budget = 900

@@ -1,0 +1,30 @@
+{
+  "buffers": {
+    "x":        {"dtype": "f32", "count": 4096, "init": "random"},
+    "bias":     {"dtype": "f32", "count": 128,  "init": "random"},
+    "act":      {"dtype": "f32", "count": 4096, "init": "zeros"},
+    "resid":    {"dtype": "f32", "count": 4096, "init": "random"},
+    "mixed":    {"dtype": "f32", "count": 4096, "init": "zeros"},
+    "param":    {"dtype": "f32", "count": 4096, "init": "random"},
+    "grad":     {"dtype": "f32", "count": 4096, "init": "random"},
+    "velocity": {"dtype": "f32", "count": 4096, "init": "zeros"},
+    "target":   {"dtype": "f32", "count": 4096, "init": "random"},
+    "partial":  {"dtype": "f32", "count": 16,   "init": "zeros"},
+    "loss":     {"dtype": "f32", "count": 1,    "init": "zeros"}
+  },
+  "steps": [
+    {"source": "kernels/activations.py", "kernel": "bias_gelu", "grid": 16, "block": 256,
+     "args": [{"buf": "x"}, {"buf": "bias"}, {"buf": "act"}, {"i32": 32}, {"i32": 128}]},
+    {"source": "kernels/activations.py", "kernel": "residual_add_scale", "grid": 16, "block": 256,
+     "args": [{"buf": "act"}, {"buf": "resid"}, {"buf": "mixed"}, {"i32": 4096}, {"f32": 0.5}]},
+    {"source": "kernels/optim.py", "kernel": "sgd_momentum", "grid": 16, "block": 256,
+     "args": [{"buf": "param"}, {"buf": "grad"}, {"buf": "velocity"}, {"i32": 4096},
+              {"f32": 0.01}, {"f32": 0.9}, {"f32": 0.0001}]},
+    {"source": "kernels/reduce.py", "kernel": "mse_partial", "grid": 16, "block": 256,
+     "args": [{"buf": "mixed"}, {"buf": "target"}, {"buf": "partial"}, {"i32": 4096}]},
+    {"source": "kernels/reduce.py", "kernel": "sum_partials", "grid": 1, "block": 1,
+     "args": [{"buf": "partial"}, {"buf": "loss"}, {"i32": 16}, {"f32": 0.000244140625}]}
+  ],
+  "compare": ["mixed", "param", "loss"],
+  "reps": 5
+}

@@ -1,0 +1,32 @@
+{
+  "buffers": {
+    "table":    {"dtype": "f32", "count": 2048, "init": "random"},
+    "tokens":   {"dtype": "i32", "count": 64,   "init": [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57, 61, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47, 51, 55, 59, 63, 62, 60, 58, 56, 54, 52, 50, 48, 46, 44, 42, 40, 38, 36, 34, 32]},
+    "embedded": {"dtype": "f32", "count": 2048, "init": "zeros"},
+    "norm_weight": {"dtype": "f32", "count": 32, "init": "random"},
+    "normed":   {"dtype": "f32", "count": 2048, "init": "zeros"},
+    "cos":      {"dtype": "f32", "count": 128,  "init": "random"},
+    "sin":      {"dtype": "f32", "count": 128,  "init": "random"},
+    "rotated":  {"dtype": "f32", "count": 2048, "init": "zeros"},
+    "scores":   {"dtype": "f32", "count": 8192, "init": "random"},
+    "probs":    {"dtype": "f32", "count": 8192, "init": "zeros"},
+    "gate":     {"dtype": "f32", "count": 2048, "init": "random"},
+    "up":       {"dtype": "f32", "count": 2048, "init": "random"},
+    "ffn":      {"dtype": "f32", "count": 2048, "init": "zeros"}
+  },
+  "steps": [
+    {"source": "kernels/embed_norm.py", "kernel": "embedding_gather", "grid": 8, "block": 256,
+     "args": [{"buf": "table"}, {"buf": "tokens"}, {"buf": "embedded"}, {"i32": 64}, {"i32": 32}]},
+    {"source": "kernels/embed_norm.py", "kernel": "rmsnorm_rows", "grid": 64, "block": 64,
+     "args": [{"buf": "embedded"}, {"buf": "norm_weight"}, {"buf": "normed"}, {"i32": 32}, {"f32": 0.00001}]},
+    {"source": "kernels/attention.py", "kernel": "rope_apply", "grid": 4, "block": 256,
+     "args": [{"buf": "normed"}, {"buf": "cos"}, {"buf": "sin"}, {"buf": "rotated"},
+              {"i32": 1024}, {"i32": 16}, {"i32": 2}, {"i32": 8}]},
+    {"source": "kernels/attention.py", "kernel": "causal_softmax_rows", "grid": 512, "block": 32,
+     "args": [{"buf": "scores"}, {"buf": "probs"}, {"i32": 16}]},
+    {"source": "kernels/swiglu.cu", "kernel": "swiglu", "grid": 8, "block": 256,
+     "args": [{"buf": "ffn"}, {"buf": "gate"}, {"buf": "up"}, {"u32": 2048}]}
+  ],
+  "compare": ["embedded", "normed", "rotated", "probs", "ffn"],
+  "reps": 5
+}

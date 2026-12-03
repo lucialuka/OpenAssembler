@@ -1,0 +1,19 @@
+[model]
+entrypoint = "model.py"
+factory = "create_model"
+input_shapes = [[8, 3, 16, 16]]  # NCHW; the batch size is part of the compiled plan
+mode = "training"
+loss = "cross_entropy"           # logits [8, 10]; class labels are generated for verification
+optimizer = "adamw"
+beta1 = 0.9
+beta2 = 0.999
+epsilon = 1e-8
+weight_decay = 0.01
+learning_rate = 0.001
+steps = 3
+seed = 11
+rtol = 0.0001
+atol = 0.00001
+build_backend = "modal"
+gpu = "A100-40GB"
+budget = 900

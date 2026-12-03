@@ -1,0 +1,22 @@
+[model]
+entrypoint = "model.py"
+factory = "create_model"
+input_shapes = [[4, 16]]         # [batch, sequence]; both are fixed in the compiled plan
+input_dtypes = ["i64"]           # token ids; the default dtype is f32
+input_ranges = [[0, 64]]         # half-open id range used to generate verification inputs (= vocab)
+mode = "training"
+loss = "cross_entropy"           # logits [64, 64] against integer next-token labels
+optimizer = "adamw"
+beta1 = 0.9
+beta2 = 0.95
+epsilon = 1e-8
+weight_decay = 0.01
+learning_rate = 0.001
+steps = 4
+seed = 5
+reuse_storage = true
+rtol = 0.0001
+atol = 0.00001
+build_backend = "modal"
+gpu = "A100-40GB"
+budget = 900
