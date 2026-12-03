@@ -7,12 +7,12 @@ cuBLAS fallback in the production route.
 | Area | Current state | Evidence |
 |---|---|---|
 | Whole-model speed vs Inductor | December 2 A100 corpus: OA is faster in 19 of 20 passing train/inference measurements (1.3–5.0×); causal_decoder standard inference is 0.95× | exp/triton_parity/RESULTS.md |
-| Model coverage | Linear/matmul, Conv2d, pooling, ~20 activations, normalization, attention, embeddings and ragged bags, MSE/CE, SGD/Adam/AdamW, inference and training | docs/MODELS.md |
+| Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations, LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`, sin/cos, attention, embeddings and ragged bags, MSE/CE, SGD/Adam/AdamW with LR schedules, **custom kernels called from the model** | docs/MODELS.md, testcases/04–05 |
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints, bounded KV decode | docs/MODELS.md |
-| Kernel inputs | Bounded PTX, typed Python `@kernel` and CUDA C/C++ (via nvcc to PTX) subsets; unsupported forms fail with a source location | docs/KERNELS.md |
+| Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8) and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 42-contract measured dispatch table; same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md |
-| Tests | 5,373 passed, 143 optional skips (local, December 3) | `pytest -q` |
-| Open gaps | 51-item gap register: 3 resolved, 30 partial, 18 open | [Known gaps](#known-gaps) |
+| Tests | 5,461 passed, 143 optional skips (local, December 3) | `pytest -q` |
+| Open gaps | 51-item gap register: 3 resolved, 33 partial, 15 open | [Known gaps](#known-gaps) |
 
 ## Whole-model results (December 2)
 
@@ -62,12 +62,18 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 - **Typed Python `@kernel`**: parsed without importing; fixed-width integer and
   FP32 arithmetic with Python floor semantics; `if`/`for`/`while`, `break`/
   `continue`, loop `else`, short-circuit and chained comparisons, early returns;
-  Boolean values, parameters and byte-backed storage; `Array`s and checked shaped
-  `Buffer`s; shared arrays and barriers; three atomics; pure `@device` helpers
-  (same file or local package); `Final` constants and static tuple loops; exact
-  `sqrt` and approximate `exp`/`log`/`tanh`/`rsqrt`.
+  Boolean values, parameters and byte-backed storage; `Array`s (also `f16`, `bf16`,
+  `i8`, `u8`, `i16`, `u16` storage) and checked shaped `Buffer`s; 1-D and 2-D shared
+  arrays and barriers; atomics (add incl. f32, max, min, exchange, CAS); full-warp
+  shuffles, `laneid`, grid size; conditional expressions, tuple assignment, `**`;
+  pure `@device` helpers (same file or local package); `Final` constants and static
+  tuple loops; exact `sqrt`, approximate `exp`/`log`/`tanh`/`rsqrt`/`exp2`/`log2`,
+  accurate `sin`/`cos`/`tan`/`erf`, `floor`/`ceil`/`trunc`/`round`, `math` constants.
 - **CUDA C/C++**: nvcc to PTX with include paths, extra flags, entry selection
-  and bounded local-header discovery; then the PTX route.
+  and bounded local-header discovery (`OPENASSEMBLER=1` defined); then the PTX
+  route, which covers `expf`/`erff`/`floorf`/`fmodf`, `--use_fast_math`, shuffles,
+  votes, `__syncwarp`, bit counts, integer atomics, `extern __shared__`, and
+  `__half`/`__nv_bfloat16`/`int8` data.
 - **PyTorch models**: CPU torch FX capture at exact shapes, automatic model
   discovery without importing code, or an explicit `[model]` table.
 
@@ -80,16 +86,21 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
   guarded definitions, register and predicate spilling to local memory with
   pressure-aware ordering, static per-thread local frames.
 - **Scheduling**: measured A100 stall latencies, scoreboards with
-  write-after-read protection, F2I source protection, barrier issue gaps,
-  `BSSY`/`BSYNC` insertion for CTA convergence, warp-synchronous shuffles.
+  write-after-read protection, F2I source protection, barrier issue gaps after
+  shared accesses, `BSSY`/`BSYNC` reconvergence before CTA barriers (branches and
+  per-thread loops), warp-synchronous shuffles.
 - **Wide and special operations**: 64-bit select, low-64 multiply, 8/16/64-bit
-  global and shared memory, vectors, 32-bit atomics with bounded ordering,
-  full-warp shuffles, direct device functions and `--device-library` sources,
-  binary64-correct literal and constant-expression handling.
+  global and shared memory, vectors, 32-bit atomics (add, exchange, CAS, max/min,
+  and/or/xor) with bounded ordering, full-warp shuffles with the lane-valid
+  predicate, votes, warp sync, bit counts, dynamic shared memory, rounding-mode/
+  FTZ/saturating FP32 arithmetic, 16-bit values (f16/bf16 conversion, f16 and
+  f16x2 arithmetic, narrow integer widening), direct device functions and
+  `--device-library` sources, binary64-correct literal and constant handling.
 - **Tensor backend**: `cp.async` staging, paired `LDSM.x4` fragment loads,
   HMMA with protected dependencies (HMMA8/drain15), operand reuse hints,
   carry-linked address generation, XOR shared-memory swizzle, vector stores.
-- **Encoding and container**: template/field-map SM80 encoder with range checks;
+- **Encoding and container**: template/field-map SM80 encoder with range checks
+  (new forms recorded from ptxas output by `tools/mine_forms.py`);
   ELF/`.nv.info` parsing, text replacement, exit-offset and register-count fixes;
   an ownership audit proving every executed section is OA-generated.
 
@@ -111,12 +122,19 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 
 ### Model route
 - **Operations**: see [MODELS.md](MODELS.md#supported-operations) (matrix
-  products, Conv2d, pooling, ~20 activations, arithmetic with broadcasting,
-  reductions, softmax, LayerNorm, eval BatchNorm/Dropout, layout ops, embeddings,
-  `EmbeddingBag`, masked/causal attention, MSE and cross-entropy).
+  products, Conv1d/Conv2d incl. grouped and depthwise, pooling, ~20 activations,
+  arithmetic with broadcasting, sin/cos, comparisons, `where`, `masked_fill`,
+  reductions, softmax, LayerNorm/RMSNorm/GroupNorm/InstanceNorm, BatchNorm in eval
+  and training mode, Dropout in eval, layout ops, embeddings, `EmbeddingBag`,
+  masked/causal attention, constants created in `forward`, MSE and cross-entropy).
+- **Custom kernels in the model**: `openassembler.ops.custom_op` or
+  `[[model.custom_ops]]` pair a function or `autograd.Function` with a Python, CUDA
+  C or PTX kernel; launch geometry and arguments from values, functions or
+  signature names; backward kernels or derived gradients; per-op verification.
 - **Training**: symbolic autodiff with branch accumulation and aliased
   parameters; SGD (momentum, dampening, Nesterov, decay, maximize), Adam, AdamW,
-  AMSGrad, optional fused updates; FP32 or FP16-operand matrix numerics.
+  AMSGrad, optional fused updates, learning-rate schedules; FP32 or FP16-operand
+  matrix numerics; unregistered custom `autograd.Function`s are refused.
 - **Runtime**: prepared launches, automatic per-phase CUDA graphs with scalar
   patching, guarded forward fast path, whole-step `cuda_graph` replay, on-device
   index/label checks, storage views and liveness-based buffer reuse, poisoned
@@ -129,7 +147,10 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 - PTX reference interpreter and functional SASS emulator (with a fitted
   tensor-core numeric model) compared bit for bit by `--verify`.
 - Model `--verify` against a CPU reference for outputs, gradients, optimizer
-  state and changed inputs, with complete-state diagnostics on failure.
+  state and changed inputs; each custom kernel against its own reference; failed
+  checks are printed with hints and saved with their first mismatch.
+- `run --spec` with a `reference` checks standalone kernels on the GPU against an
+  independent (NumPy) implementation.
 - Every model kernel checked three ways (interpreter, SASS, poisoned SASS) in the
   test suite; ~5,400 local tests.
 
@@ -138,6 +159,10 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
   `gemm`, `rowwise`, `verify`, `status`, `update` and research commands.
 - Local, SSH and Modal execution with per-job watchdogs and fault isolation;
   remote builds that ship the installed compiler; per-stage budgets.
+- One `compile REPO` builds and verifies a model and all repository kernels;
+  `run`/`cnr REPO --spec` launch them; `spec` drafts launch specs; `inspect` warns
+  about undecorated, Numba and Triton kernels; the Modal worker installs the
+  model's third-party imports.
 - Repository discovery, mirrored output trees, manifests with source hashes,
   writer locks, atomic publication, parallel source builds, failure reports,
   launch specs, recorded per-source build flags, compile and profiling
@@ -159,28 +184,34 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 - No whole-model fusion or cost model; each operation is its own kernel.
 
 ### Model coverage
-- Training-mode BatchNorm and dropout with `p > 0` (needs a device RNG).
-- Grouped/depthwise convolution; comparisons, `masked_fill`, `where`; general
-  gather/scatter.
-- More losses (ignored labels, class weights, label smoothing), GQA and additive
-  attention masks, embedding padding/max-norm/sparse options.
+- Dropout with `p > 0` in training (needs a device RNG); running-statistic updates
+  for training-mode BatchNorm.
+- General gather/scatter and advanced indexing; `nn.MultiheadAttention`,
+  grouped-query attention; data-dependent control flow.
+- More losses (ignored labels, class weights, label smoothing), embedding
+  padding/max-norm/sparse options; parameter groups; higher-order autograd.
 - Compute dtypes beyond FP32 and the FP16-operand matrix mode (BF16, AMP).
-- Dynamic shapes and data-dependent control flow (each plan has fixed shapes).
+- Dynamic shapes (each plan has fixed shapes; several batch sizes need several builds).
+- Grouped convolution runs one dense convolution per group (slow for depthwise
+  layers with many channels).
+- Custom ops: multi-output ops have no backward yet; custom kernels are not
+  fused or run under whole-step CUDA-graph replay of non-default optimizers.
 - Non-default optimizers and `EmbeddingBag` under whole-step CUDA-graph replay;
   `EmbeddingBag` index checks still synchronize with the host.
-- Parameter groups and learning-rate schedules; higher-order autograd.
-- Distributed and multi-GPU training; paged KV cache and serving.
-- Inserting custom kernels into model graphs; running arbitrary host training
-  scripts.
-- Benchmark `EmbeddingBag` models (`ragged_recommender`).
+- Distributed and multi-GPU training; paged KV cache and serving; running
+  arbitrary host training scripts.
 
 ### Kernel languages
 - Python: classes, general calls and libraries, runtime containers, recursion,
   f16/f64 scalar arithmetic, dynamic `range` steps.
-- PTX: general CUDA-emitted PTX (f16/f64 scalar arithmetic, aggregate parameters,
-  all memory-ordering and atomic widths, partial-warp collectives), a real call
-  ABI and cross-module device linking, broader tensor and async-pipeline forms.
-- Memory safety: runtime bounds, initialization and race checking.
+- CUDA C / PTX: `double` arithmetic, the precise `sinf`/`cosf` slow path (needs
+  initialized global tables and 64-bit local addressing), `printf`, `wmma`,
+  aggregate parameters, all memory-ordering and atomic widths, partial-warp
+  collectives, a real call ABI and cross-module device linking, broader tensor
+  and async-pipeline forms.
+- Memory safety: runtime bounds, initialization and race checking. The emulator
+  does not model warp divergence at barriers or memory latency, so such hazards
+  only show on hardware (see SM80_NOTES.md).
 - Build graphs: full CMake/project build resolution and host launch rewriting.
 
 ### Platform
@@ -193,6 +224,7 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 
 | Date | Change |
 |---|---|
+| Dec 3 | Custom kernels called from models (`custom_op`, `[[model.custom_ops]]`), per-op verification and failure reports; norms, Conv1d, grouped conv, training BatchNorm, masks/`where`/`masked_fill`, sin/cos, forward constants, LR schedules; Python kernel math library, f16/bf16/int8 storage, shuffles, float atomics; CUDA C fast math, warp intrinsics, atomics, dynamic shared memory, half/int8; loop-before-barrier reconvergence fix; one-build workflow, checked launch specs, `spec`, `update` |
 | Dec 2 | Shape-general GEMM/conv/reduction kernels; CUDA graphs and forward fast path; device-side index checks; pointwise, pooling, eval BatchNorm/Dropout, wide rows; `EmbeddingBag` merged from main |
 | Nov 28 | Graph algebra and indexing for the whole-stack corpus: sub/div/neg/square/sqrt/rsqrt, SiLU, chunk/split, basic indexing, large-vocabulary cross-entropy |
 | Nov 26 | FP32 Conv2d training; Boolean kernel storage (byte-backed arrays, buffers and shared memory) |
@@ -212,25 +244,25 @@ The original 51-item review is tracked in
 |---|---|---|
 | G01 | Exact-division verification counterexample | Resolved |
 | G02 | Full semantic conformance beyond the scalar contract ledger | Partial |
-| G03 | Python types and numerics (no f16/f64 scalar arithmetic) | Partial |
+| G03 | Python types and numerics | Partial: f16/bf16/8/16-bit storage; no f16/f64 scalar arithmetic |
 | G04 | Reusable Python functions and library calls | Partial: static pure helpers only |
 | G05 | Python objects, containers, compile-time programming | Partial: `Final` numbers and tuples |
 | G06 | Unrestricted Python control flow | Partial |
 | G07 | Tensor/view/layout API for kernel arrays | Partial: checked shaped buffers |
-| G08 | Python GPU primitive vocabulary | Partial: 3 atomics, shuffles, barriers |
+| G08 | Python GPU primitive vocabulary | Partial: atomics (incl. f32 add, max/min), shuffles, barriers, math library |
 | G09 | Memory safety and shared-memory initialization checks | Partial |
 | G10 | PTX parameter ABI and module grammar | Partial |
-| G11 | Scalar arithmetic/types/modifiers of general CUDA PTX | Partial |
+| G11 | Scalar arithmetic/types/modifiers of general CUDA PTX | Partial: rounding/FTZ/SAT FP32, f16/f16x2, 16-bit values; no f64 |
 | G12 | Memory widths and vector forms | Partial |
-| G13 | Address spaces and module storage | Partial: static local frames |
-| G14 | Atomics, reductions and memory ordering | Partial: 32-bit, bounded scopes |
-| G15 | Warp/block collectives | Partial: full-warp shuffles |
+| G13 | Address spaces and module storage | Partial: static local frames, dynamic shared memory; no initialized globals |
+| G14 | Atomics, reductions and memory ordering | Partial: 32-bit add/exch/CAS/max/min/and/or/xor, bounded scopes |
+| G15 | Warp/block collectives | Partial: full-warp shuffles, votes, warp sync |
 | G16 | Device calls and cross-module linking | Partial: static specialization, no call ABI |
 | G17 | Register/predicate spilling | Partial: bounded spilling |
 | G18 | Tensor instruction and async-pipeline coverage | Open |
 | G19 | Architectures beyond SM80 | Open |
 | G20 | Independence from NVIDIA's container/toolchain | Open |
-| G21 | Framework operator coverage | Partial: see MODELS.md |
+| G21 | Framework operator coverage | Partial: norms, Conv1d, grouped conv, masks added; see MODELS.md |
 | G22 | Dynamic control flow and shapes in models | Open: static shapes per plan |
 | G23 | Model dtypes and AMP | Open: FP32 plus an FP16-operand matrix mode |
 | G24 | Arbitrary strides, aliases and mutation | Partial |
@@ -241,15 +273,16 @@ The original 51-item review is tracked in
 | G30 | Embedding-gradient and reduction scaling | Partial: deterministic gather kernels |
 | G31 | Loss functions | Partial: MSE and mean cross-entropy |
 | G32 | Higher-order / external autograd | Open |
-| G33 | RNG, training dropout, mutable buffers | Open: training-mode BatchNorm and dropout are rejected |
-| G34 | Optimizer families and options | Partial: SGD variants, Adam, AdamW |
+| G33 | RNG, training dropout, mutable buffers | Partial: training BatchNorm uses batch statistics (running statistics not updated); dropout rejected |
+| G34 | Optimizer families and options | Partial: SGD variants, Adam, AdamW, LR schedules; no parameter groups |
 | G35 | Complete application checkpoints | Partial: owned native program state |
 | G36 | Adaptive/indexed training under CUDA-graph replay | Partial: indexed and CE plans replay; non-default optimizers and ragged plans run direct |
 | G37 | Synchronizing host index validation | Mostly resolved: device-side for embeddings and CE; ragged bags still check on the host |
 | G38 | Distributed / multi-GPU training | Open |
 | G39–G41 | KV decode variants, paged cache, serving | Partial (G39 bounded specialization); G40–G41 open |
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
-| G43–G44 | Custom ops inserted into models; host orchestration | Open |
+| G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C and PTX kernels, backward kernels or derived gradients; multi-output ops are inference-only |
+| G44 | Host orchestration | Open |
 | G45–G46 | General scheduling/cost models; whole-model fusion | Open |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49–G50 | Full-workload comparisons; independent test breadth | Open |
@@ -258,6 +291,9 @@ The original 51-item review is tracked in
 ## Next priorities
 
 1. Close the FP32 GEMM gap to cuBLAS on large shapes (the last slower case).
-2. Lower training-mode BatchNorm and dropout (needs a device RNG).
-3. Benchmark `EmbeddingBag` models and move their index checks onto the device.
-4. Reduce non-tensor instruction overhead in the tensor GEMM (the ptxas gap).
+2. Remaining ML-repo blockers: BF16/AMP model numerics, dropout (device RNG),
+   multiple input shapes per build, gather/scatter, `nn.MultiheadAttention`/GQA,
+   `double` and constant tables in CUDA C, backward for multi-output custom ops.
+3. A dense depthwise-convolution kernel (today one convolution per group).
+4. Benchmark `EmbeddingBag` models and move their index checks onto the device.
+5. Reduce non-tensor instruction overhead in the tensor GEMM (the ptxas gap).

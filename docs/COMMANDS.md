@@ -55,6 +55,7 @@ run examples/native_model --backend user@a100 --verify-application
 | `rowwise ...` | Generate and compile cooperative native FP32 softmax or LayerNorm. |
 | `run [PATH]` | Execute existing kernel cubins or replay a bundled OA-native model. |
 | `cnr [SRC]` | Compile, then run the outputs built by this invocation. |
+| `spec [SRC] --kernel NAME --set N=V ...` | Write a starting launch spec from a compiled kernel's signature. |
 | `verify CUBIN PTX --kernel NAME` | Compare a probe-ABI cubin's emulated SASS with the PTX interpreter. |
 | `corpus` | Build the instruction-probe corpus with NVIDIA's tools. |
 | `check` | Compile/check the existing probe corpus with an OpenAssembler backend. |
@@ -541,6 +542,37 @@ stand in for integer arguments. The [narrow-entry contract](KERNELS.md)
 retains the original-source and actual explicit-launch hardware gates. Offsets must be
 aligned and inside their buffer. Multiple steps describe a pipeline; `compare`
 defaults to all buffers. Spec-level `reps` overrides the CLI repetition count.
+Buffer types also include `i8`, `u8`, `i16` and `u16`.
+
+A spec may name an independent reference: `"reference": "ref.py:function"` (path
+relative to the spec) and optionally `"tolerance": {"rtol": 1e-5, "atol": 1e-6}`.
+`run` rebuilds the exact initial contents of every buffer, calls `function(buffers)`
+with a dict of NumPy arrays (lists without NumPy), and compares the buffers it
+returns with what the kernels produced; mismatches name the first differing index.
+
+```python
+def check(b):                                # launch/ref.py
+    return {"out": b["a"] + b["b"]}
+```
+
+When the repository has a `[model]`, `compile REPO` also builds its kernels, and
+`run REPO --spec SPEC` / `cnr REPO --spec SPEC` launch them from that build (on the
+backend the model was built for unless `--backend` says otherwise).
+
+## `spec`: write a starting launch spec
+
+```bash
+openassembler spec REPO --kernel bias_gelu --set rows=32 cols=128 -o launch/bias_gelu.json
+```
+
+Reads a compiled kernel's signature (from `REPO/output/repository-native`,
+`REPO/output` or a build directory) and writes buffers named after its array
+parameters (element types from the Python annotations or CUDA C pointer types,
+`count` = the product of the integer `--set` values or the `n`/`size` value), one
+launch of 256-thread blocks over that count, and `compare` set to the output-named
+arrays (`out`, `output`, `result`, `y`, ...). Parameters without a value get a
+placeholder and are listed in a `_todo` field. `--kernel` picks one of several
+compiled kernels; `-o`/`--output` writes a file instead of printing.
 
 ## `cnr`: compile and run OA artifacts
 

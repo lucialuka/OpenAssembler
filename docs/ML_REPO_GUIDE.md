@@ -9,7 +9,7 @@ If you would rather have an AI coding agent do the adjustments for you, give it
 [ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md). It is built on this guide. You should still
 read [Part 1](#part-1-what-openassembler-does-with-a-repository) so you know what to expect.
 
-Three complete, working example repositories live in [`testcases/`](../testcases/); every file
+Five complete, working example repositories live in [`testcases/`](../testcases/); every file
 and command in this guide has a counterpart there. Each one was built and verified on a real
 A100.
 
@@ -25,7 +25,7 @@ A100.
 8. [Build, verify and run](#part-8-build-verify-and-run)
 9. [What "verified" does and does not mean](#part-9-what-verified-does-and-does-not-mean)
 10. [Troubleshooting](#part-10-troubleshooting)
-11. [The three example repositories](#part-11-the-three-example-repositories)
+11. [The example repositories](#part-11-the-example-repositories)
 12. [Quick reference](#part-12-quick-reference)
 
 ---
@@ -45,8 +45,8 @@ your repository
 │
 ├── kernels/*.py  (@kernel)         ┐
 ├── kernels/*.cu / *.cpp / *.ptx    ├─►  KERNEL route
-│     hand-written GPU kernels      ┘    each kernel is compiled to A100 SASS and can be launched
-│                                        with a launch spec
+│     hand-written GPU kernels      ┘    each kernel is compiled to A100 SASS; the model can call
+│                                        it (custom_op), and a launch spec can run it on its own
 │
 └── train.py, data loaders, utils…  ──►  ignored (host code is never compiled or executed)
 ```
@@ -63,13 +63,11 @@ build **fails with a message that names the line** instead of silently using ano
    step from that description.
 2. **All shapes are fixed.** A compiled model is specialised to the exact input shapes you give
    (batch size included). A different batch size means a different build.
-3. **Custom kernels are compiled and runnable, but not called by the model.** Today OpenAssembler
-   cannot insert your hand-written kernel into the model's graph (this is gap G43 in
-   [STATUS.md](STATUS.md)). The model's `forward` must be written with ordinary supported PyTorch
-   operations, and your custom kernels sit next to it: they are built, checked and launched
-   independently. If your model *calls* a custom CUDA extension in `forward`, you have to replace
-   that call with the equivalent PyTorch operations (the kernel file can stay as a standalone
-   kernel).
+3. **Your model can call your own kernels.** Pair the function your `forward` calls (or your
+   `torch.autograd.Function`) with a kernel file and OpenAssembler launches your compiled kernel
+   inside the model, with your backward kernel or a derived gradient, and verifies it against the
+   PyTorch reference you already have. See [6E](#6e-calling-your-kernels-from-the-model); a
+   one-line `openassembler.toml` entry is enough when you do not want to touch the model source.
 
 ### What you get for each route
 
@@ -78,7 +76,7 @@ build **fails with a message that names the line** instead of silently using ano
 | Input | one `nn.Module` + its shapes | `@kernel` functions, `.cu`/`.cpp` with `__global__`, `.ptx` |
 | Needs a GPU to build? | no (CPU capture), but verification runs on an A100 | no |
 | Check at build time | `--verify`: CPU reference for outputs, gradients, weights, optimizer state | `--verify`: SASS emulator vs PTX interpreter, bit for bit |
-| Run | `run REPO` replays the saved plan for the configured number of steps | `run REPO --spec launch.json` launches the kernels |
+| Run | `run REPO` replays the saved plan for the configured number of steps | `run REPO --spec launch.json` launches the kernels and, with a `reference`, checks their outputs |
 
 ---
 
@@ -89,15 +87,16 @@ Answer these before you change anything. Every "no" points to the section that f
 | Question | If the answer is "no" |
 |---|---|
 | Can I build the model by calling one function with no required arguments, on the CPU, in float32? | [Part 4](#a-the-factory) |
-| Does `forward` use only operations from the [supported list](#c-which-operations-are-supported)? | [Part 4](#d-rewrite-guide-if-your-code-does-x-do-y) |
+| Does `forward` use only operations from the [supported list](#c-which-operations-are-supported), or kernels I register as custom ops? | [Part 4](#d-rewrite-guide-if-your-code-does-x-do-y), [6E](#6e-calling-your-kernels-from-the-model) |
 | Do all my input shapes (including batch size and sequence length) stay the same on every call? | [Part 4](#b-fixed-shapes) |
 | Is the loss mean squared error or mean cross-entropy? | [Part 5](#loss-and-optimizer) |
-| Is the optimizer SGD, Adam or AdamW with one set of hyper-parameters? | [Part 5](#loss-and-optimizer) |
-| Does `model.py` import only `torch`, the standard library and files in my repository? | [Part 4](#a-the-factory) |
+| Is the optimizer SGD, Adam or AdamW with one set of hyper-parameters (a schedule is fine)? | [Part 5](#loss-and-optimizer) |
 | Is every custom Python kernel a **top-level function decorated with `@kernel`** and fully type-annotated? | [Part 6](#6a-python-kernels) |
 | Do my kernels stay inside the [supported kernel subset](#what-the-kernel-language-supports)? | [Part 6](#6a-python-kernels) |
-| Do I have a launch spec for each kernel I want to run? | [Part 7](#part-7-launch-specs-telling-run-how-to-call-a-kernel) |
 | Do I have an A100 (local, over SSH) or a [Modal](https://modal.com) account (`modal setup` done)? | [Part 8](#choose-where-the-work-runs) |
+
+Third-party imports in the model file (NumPy, einops, timm, …) are no longer a blocker on
+Modal: they are installed on the worker automatically ([Part 4A](#a-the-factory)).
 
 ---
 
@@ -165,11 +164,13 @@ captures what the returned module does. The rules:
    `native model factories and capture must run on CPU; GPU work starts in the OA runtime`.
 3. Importing the file must be cheap and side-effect free: no dataset download, no CUDA
    initialisation, no training run at import time. Put those under `if __name__ == "__main__":`.
-4. Imports must be limited to `torch`, the Python standard library and **files inside your
-   repository**. The Modal worker has PyTorch but not NumPy or other third-party packages (its
-   log prints `No module named 'numpy'`), so a model file that imports `numpy`, `einops`,
-   `timm` or `transformers` will fail there. Move such imports out of the model file, or replace
-   the few calls you use with `torch` operations.
+4. Imports: the Modal worker has PyTorch 2.7.1, NumPy and einops, and installs every other
+   third-party package that the model file or the repository modules it imports use (pinned as
+   in your `requirements.txt` or `pyproject.toml`; the build prints `model worker packages: …`).
+   Add packages it cannot see with `requirements = ["pkg==1.2"]` in `[model]`. On your own A100
+   host (`--backend user@host`) the packages must already be installed there. A model file that
+   imports a compiled CUDA extension must guard that import (`try: … except ImportError`) and
+   register the call as a [custom op](#6e-calling-your-kernels-from-the-model).
 5. Local helper modules are fine: the whole repository is shipped, and the repository root, the
    entry file's folder and `src/` are on the import path.
 
@@ -209,23 +210,24 @@ shapes in `openassembler.toml` (`input_shapes`). Consequences for your code:
 ### C. Which operations are supported
 
 Plain-language summary of [MODELS.md](MODELS.md#supported-operations). Everything listed has a
-forward kernel, a hand-derived backward pass and a CPU reference.
+forward kernel, a backward pass and a CPU reference.
 
 | Area | Works today | Not supported today |
 |---|---|---|
 | Linear algebra | `nn.Linear`, `matmul`/`mm` (rank 2–4, batch broadcasting), `bmm` with equal batches | – |
-| Convolution | `nn.Conv2d` with `groups=1`, any static stride/padding/dilation, optional bias | grouped / depthwise convolution; Conv1d, Conv3d and transposed convolution are not in the supported list |
+| Convolution | `nn.Conv2d` (any static stride/padding/dilation, optional bias), grouped and depthwise `Conv2d` (one dense convolution per group: correct, slow for many groups), `nn.Conv1d` | Conv3d, transposed convolution, padding modes other than zeros |
 | Pooling | `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | dilation, `ceil_mode`, returned indices, other adaptive sizes |
-| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp` | – |
-| Arithmetic | `+ - * /` with broadcasting (up to rank 8), negation, square, `sqrt`, `rsqrt`, arithmetic with Python scalars | comparisons (`<`, `>`, `==`), `where`, `masked_fill` |
-| Reductions / norms | `sum`/`mean` over fixed axes, softmax over the last axis, `LayerNorm` (affine) of any width, `BatchNorm1d/2d` **in eval mode** | `BatchNorm` in training mode; `GroupNorm`, `InstanceNorm` and `RMSNorm` are not in the supported list, so expect a rejection |
-| Shapes / layout | `reshape`, `view`, `flatten`, `unsqueeze`, `squeeze`, `expand`, `permute`/`transpose` (rank 2–4), `cat`, fixed `chunk`/`split`, basic indexing, `Dropout` in eval mode or with `p=0` | dynamic shapes, `gather`/`scatter`/advanced indexing |
+| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`, `sin`, `cos` | – |
+| Arithmetic and masks | `+ - * /` with broadcasting (up to rank 8), negation, square, `sqrt`, `rsqrt`, Python scalars; comparisons (`<`, `>`, `==`, …), `torch.where`, `masked_fill` (also with `float("-inf")`), `~`, `&`, `|`, `.float()`, `zeros_like`/`ones_like`/`full_like` | gather/scatter, advanced indexing |
+| Reductions / norms | `sum`/`mean` over fixed axes, softmax over the last axis, `LayerNorm` (affine), `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d` (eval mode, or training mode with batch statistics; the running statistics are then not updated) | – |
+| Shapes / layout | `reshape`, `view`, `flatten`, `unsqueeze`, `squeeze`, `expand`, `permute`/`transpose` (rank 2–4), `cat`, fixed `chunk`/`split`, basic indexing, `Dropout` in eval mode or with `p=0`, tensors created in `forward` (`torch.arange(n, dtype=torch.float32)`) | dynamic shapes, data-dependent `if` |
 | Embeddings | `nn.Embedding` (int64 ids), `nn.EmbeddingBag` (sum/mean, 1-D ids + offsets) | padding index, max-norm, sparse gradients |
-| Attention | `F.scaled_dot_product_attention` on FP32 rank-3/4 tensors, with `is_causal=True` or a Boolean mask, no dropout | grouped-query attention, additive (float) masks |
+| Attention | `F.scaled_dot_product_attention` on FP32 rank-3/4 tensors, with `is_causal=True` or a Boolean mask, no dropout; explicit `softmax(q @ k.T + mask)` attention | `nn.MultiheadAttention`, grouped-query attention |
 | Losses | MSE; mean cross-entropy on `[rows, classes]` logits with int64 labels | label smoothing, class weights, ignore index, other losses |
-| Optimizers | SGD (momentum, dampening, Nesterov, weight decay, maximize), Adam, AdamW (AMSGrad) | parameter groups, learning-rate schedules |
+| Optimizers | SGD (momentum, dampening, Nesterov, weight decay, maximize), Adam, AdamW (AMSGrad), constant/linear/cosine/step learning-rate schedules with warmup | parameter groups |
 | Numerics | FP32, or the FP16-operand matrix mode `f16_rne_f32_accum` | BF16, automatic mixed precision, FP64 |
 | Parameters | `nn.Parameter` attributes (for example a learned positional table), shared (tied) weights | – |
+| Your own kernels | any function or `autograd.Function` registered as a custom op ([6E](#6e-calling-your-kernels-from-the-model)) | – |
 
 If something is on the right-hand side, you will see an error of the form
 `<file>:<line> in forward: unsupported native model node ...` that points at the line.
@@ -236,18 +238,18 @@ Real messages from OpenAssembler are in [Part 10](#part-10-troubleshooting). The
 
 | Your code | What happens | What to do |
 |---|---|---|
-| `nn.BatchNorm2d` while training | rejected: *training-mode batch statistics and running-stat updates are not lowered yet* | use `nn.LayerNorm`, or freeze the BatchNorm and call `.eval()` on it |
-| `nn.Dropout(0.1)` while training | rejected: *needs a device RNG that matches PyTorch* | use `p=0`, or drop it |
-| `y.masked_fill(y < 0, 0.0)` / `torch.where` / `x > 0` | rejected: *unsupported native model node* | write it with `relu`, `clamp`, or a product with a 0/1 tensor; for attention masks use `is_causal=True` |
-| `if tensor.sum() > 0:` in `forward` | FX error about control flow | remove the data-dependent branch |
-| `nn.Conv2d(..., groups=4)` (depthwise) | rejected: *requires groups=1* | use a dense convolution in the model; keep your depthwise kernel as a standalone kernel |
-| Custom `torch.autograd.Function` | the **forward** is traced and OpenAssembler differentiates it itself; **your `backward` is ignored** | only use it if its backward is the true gradient, and **always build with `--verify`**, which fails when the gradients disagree |
+| `nn.BatchNorm2d` while training | works with batch statistics; the build prints *its running mean/variance are not updated* | keep it; if you evaluate later, recompute the running statistics on the host |
+| `nn.Dropout(0.1)` while training | rejected: *needs a device RNG that matches PyTorch* | use `p=0` (or `.eval()` the dropout layers) for the compiled step |
+| `if tensor.sum() > 0:` in `forward` | FX error about control flow | replace with `torch.where(...)` or remove the data-dependent branch |
+| A call into a CUDA extension / Triton kernel in `forward` | not capturable | register the call as a [custom op](#6e-calling-your-kernels-from-the-model) with an OpenAssembler kernel and a PyTorch reference |
+| Custom `torch.autograd.Function` in a training build | refused: *your backward would be ignored* | register it as a custom op (your kernels, or `backward="derive"`), or set `autograd_functions = "differentiate"` if its backward is exactly the derivative of its forward |
 | `.cuda()`, `.half()`, `.bfloat16()` in the factory | rejected | build on CPU in float32 |
-| A call into a CUDA extension / Triton kernel in `forward` | not capturable | replace by the equivalent PyTorch operations; keep the kernel source as a standalone kernel |
 | Model returns several tensors or a loss | the loss belongs in the config | return the logits / prediction as **one** tensor and set `loss = "mse"` or `"cross_entropy"` |
 | `F.cross_entropy(..., label_smoothing=0.1)` or `ignore_index` | not supported | use plain mean cross-entropy |
-| LR scheduler, gradient clipping, parameter groups | not part of the compiled step | use a constant learning rate; clip on the host if you use the Python API |
-| `qkv = nn.Linear(d, 3*d)` **with bias** in attention, trained with Adam/AdamW | the key part of the bias has a gradient that is exactly zero; Adam amplifies numerical noise, so `--verify` can fail on those parameters | use `bias=False` there (as LLaMA-style models do); see the `03_tiny_causal_lm` example |
+| LR scheduler | not compiled from your script | describe it with `lr_schedule` in `[model]` ([Part 5](#every-field-in-plain-words)) |
+| Gradient clipping, parameter groups | not part of the compiled step | use one set of hyper-parameters; clip on the host if you use the Python API |
+| `nn.MultiheadAttention` | rejected | `F.scaled_dot_product_attention` with your own `nn.Linear` projections |
+| A parameter whose gradient is exactly zero (a key bias in attention, a bias right before a norm layer), trained with Adam/AdamW | Adam amplifies rounding noise, so `--verify` can fail on those parameters only (the failure hint says so) | remove that bias (`bias=False`), or train the build with SGD; see `03_tiny_causal_lm` and `05_layers_and_masks` |
 
 ### E. Input data and what "training" means here
 
@@ -323,6 +325,10 @@ build_backend = "modal"
 | `storage_views`, `reuse_storage`, `optimizer_fusion`, `tensor_packing` | see MODELS.md | memory and fusion options; leave at the defaults first |
 | `sass_listings` | true | `false` skips the human-readable assembly (faster builds) |
 | `build_backend`, `host`, `gpu`, `budget` | `auto`, –, `A100-40GB`, 900 | where to build (`modal`, `local`, `user@host`), which Modal GPU, and the time limit per stage in seconds (30–1800) |
+| `lr_schedule` | none | e.g. `{ name = "cosine", warmup_steps = 100, total_steps = 10000, min_lr = 1e-5 }`; names `constant`, `linear`, `cosine`, `step` (with `step_size`, `gamma`) |
+| `custom_ops` | none | `[[model.custom_ops]]` tables that register your kernels for functions the model calls ([6E](#6e-calling-your-kernels-from-the-model)) |
+| `autograd_functions` | `"error"` | `"differentiate"` allows unregistered custom `autograd.Function`s in training builds |
+| `requirements` | detected | extra pip packages for the Modal worker, e.g. `["timm==1.0.9"]` |
 
 ### Loss and optimizer
 
@@ -356,10 +362,12 @@ OpenAssembler compiles three kernel languages. Pick whichever you already have.
 
 #### The rules, in one list
 
-1. **Every custom Python kernel is a top-level function decorated with `@kernel`.** No decorator,
-   no kernel: the file is skipped without an error.
-2. **Every parameter has a type annotation.** Arrays are `Array(f32)`, `Array(i32)`, … ; scalars
-   are `i32`, `u32`, `i64`, `u64`, `f32`.
+1. **Every custom Python kernel is a top-level function decorated with `@kernel`.** A function
+   that uses `tid_x()` and friends without the decorator is reported as a warning by `inspect`
+   and `compile` (so are Numba `@cuda.jit` and Triton kernels, which must be translated).
+2. **Every parameter has a type annotation.** Arrays are `Array(f32)`, `Array(i32)`, … (and
+   storage types `Array(f16)`, `Array(bf16)`, `Array(i8)`, `Array(u8)`, `Array(i16)`,
+   `Array(u16)`); scalars are `i32`, `u32`, `i64`, `u64`, `f32`.
 3. The file is **parsed, never imported or run**. Top-level code, `print`, `import numpy` and
    anything else outside the kernel bodies is irrelevant to the compiler (and is not executed).
 4. **A kernel describes one thread.** Thousands of threads run it at once; they find their own
@@ -389,32 +397,30 @@ and linters quiet. Discovery recognises `@kernel` (imported from `openassembler.
 | Supported | Notes |
 |---|---|
 | Parameters: `Array(f32/i32/u32/i64/u64/bool)`, `Buffer(...)` views, scalars `i32/u32/i64/u64/f32/bool` | `Buffer(f32, (8, 16))` gives a checked multi-dimensional view indexed `x[row, col]` |
-| `+ - * /`, `//`, `%`, comparisons (also chained `0 <= i < n`), `and/or/not`, bit operations, `min`, `max`, `abs`, `float()`, `int()` | `/` is always f32 division. `//` and `%` on ints follow Python's floor rules; on floats they are rejected |
+| Storage arrays `Array(f16)`, `Array(bf16)`, `Array(i8)`, `Array(u8)`, `Array(i16)`, `Array(u16)` | values load as `f32` (halves) or `i32`; stores round to nearest even exactly like `tensor.half()` / `.bfloat16()`, integers wrap |
+| `+ - * /`, `//`, `%`, `**`, comparisons (also chained `0 <= i < n`), `and/or/not`, bit operations, `min`, `max`, `abs`, `round`, `float()`, `int()` | `/` is always f32 division. `//` and `%` on ints follow Python's floor rules. `x ** 3` multiplies exactly; `x ** 0.5` is `sqrt` |
+| `v if c else w`, `a, b = x, y` (also swaps) | a branch that reads memory only runs when chosen, as in Python |
 | `if/elif/else`, `for i in range(a, b)` (constant step), `while`, `break`, `continue`, early `return` | bounds are evaluated once; dynamic `range` steps are rejected |
 | `for k in (128, 64, 32, 16, 8, 4, 2, 1):` | loops over a fixed tuple of constants (used for reduction trees) |
-| `sqrt` (exact), `exp`, `log`, `tanh`, `rsqrt` (fast hardware approximations; also `math.exp` etc.) | these are approximate, like CUDA's `__expf`; compare with a tolerance, not equality |
-| `shared_array(f32, 256)` + `syncthreads()` | shared memory is declared at the top of the kernel; max 48 KB |
-| `atomic_add`, `atomic_exchange`, `atomic_compare_exchange` | 32-bit **integer** atomics; there is no float `atomic_add` |
+| `sqrt` (exact); `exp`, `log`, `tanh`, `rsqrt`, `exp2`, `log2`, `log10` (fast hardware approximations); `sin`, `cos`, `tan`, `erf` (within 2–3 ulp); `math.floor/ceil/trunc` (return ints, as in Python), `math.fabs`, `math.pow`, `math.isnan/isinf/isfinite`; `math.pi`, `math.e`, `math.inf`, `math.nan`, `float("inf")` | also as `math.*`. `sin`/`cos` are accurate for `abs(x) <= 1e5` |
+| `shared_array(f32, 256)` or `shared_array(f32, (16, 16))` indexed `s[r, c]`, + `syncthreads()` | shared memory is declared at the top of the kernel; max 48 KB |
+| `atomic_add` (i32, u32 **and f32**), `atomic_max`, `atomic_min`, `atomic_exchange`, `atomic_compare_exchange` | 32-bit; return the old value |
+| `shfl_down(v, n)`, `shfl_up`, `shfl_xor`, `shfl_idx`, `laneid()` | full-warp shuffles of i32/u32/f32; every lane of the warp must execute them |
+| `nctaid_x()` / `_y` / `_z` | the grid size (CUDA's `gridDim`) |
 | `@device` helper functions | small pure typed scalar functions, inlined at every call; may live in another file of your repository |
 | `Final` constants | `TILE: Final = 16` is evaluated at compile time |
 | 3-D thread and block indices | `tid_x/y/z`, `ctaid_x/y/z`, `ntid_x/y/z` |
 
-**Not supported** (each was tried and rejected with a message naming the line):
+**Not supported** (each is rejected with a message naming the line):
 
 | You wrote | Write instead |
 |---|---|
-| `v if c else w` (conditional expression) | `if c:` / `else:` statements assigning to a variable |
-| `a, b = x[0], x[1]` (tuple unpacking) | two separate assignments |
-| `x ** 2.0` | `x * x` |
-| `math.sin`, `math.cos`, `math.erf`, `math.floor`, `math.log1p`, `math.inf`, `float("inf")` | not available; only `sqrt`, `exp`, `log`, `tanh`, `rsqrt` exist. Use a large literal such as `-3.0e38` for "minus infinity" |
-| `Array(f16)`, `bf16`, `f64`, `i8`, `u8` parameters | only 32/64-bit integers and `f32` (and `bool`) are available |
-| `atomic_add` on `f32` data | integer atomics only; accumulate floats with a second pass, as `sum_partials` does |
-| `shared_array(f32, (16, 16))` | one-dimensional shared arrays: `shared_array(f32, 256)` and index `row * 16 + col` |
-| `syncwarp()`, warp shuffles (`shfl_down`) | not in the Python language (full-warp shuffles exist in PTX); use a shared-memory tree |
-| `nctaid_x()` (grid size) | **there is no `gridDim`**: pass the size the kernel needs as a scalar parameter |
+| `math.gamma`, `math.log1p`, other `math` functions | the message lists what exists; compose it from those |
+| `f16`/`bf16`/`f64` **scalar** parameters or arithmetic | storage arrays of `f16`/`bf16` with `f32` arithmetic; pass scalars as `f32` |
 | classes, lists, dicts, `numpy`/`torch` calls, ordinary Python function calls, recursion, `print` | only `@device` helpers; everything else is rejected |
 | `for i in range(a, b, step)` with a variable `step` | a `while` loop |
 | float `//` and `%` | `int(x) // int(y)` if that is what you mean |
+| `x ** n` with an integer `x` and a variable `n` | `float(x) ** n` (approximate) or a loop |
 
 #### Translating CUDA C to OpenAssembler Python
 
@@ -423,10 +429,14 @@ and linters quiet. Discovery recognises `@kernel` (imported from `openassembler.
 | `threadIdx.x` / `blockIdx.x` / `blockDim.x` | `tid_x()` / `ctaid_x()` / `ntid_x()` (also `_y`, `_z`) |
 | `float*`, `const float*` | `Array(f32)` |
 | `int` / `unsigned` / `long long` / `float` | `i32` / `u32` / `i64` / `f32` |
-| `__shared__ float s[256];` | `s = shared_array(f32, 256)` at the top of the kernel |
+| `__shared__ float s[256];` / `s[16][16]` | `s = shared_array(f32, 256)` / `shared_array(f32, (16, 16))` at the top of the kernel |
 | `__syncthreads();` | `syncthreads()` |
-| `atomicAdd(&c[b], 1)` (int) | `atomic_add(c, b, 1)` |
-| `expf`, `logf`, `tanhf`, `sqrtf`, `rsqrtf` | `exp`, `log`, `tanh`, `sqrt`, `rsqrt` |
+| `atomicAdd(&c[b], v)` (int or float), `atomicMax` | `atomic_add(c, b, v)`, `atomic_max(c, b, v)` |
+| `expf`, `logf`, `tanhf`, `sqrtf`, `rsqrtf`, `sinf`, `cosf`, `erff`, `floorf` | `exp`, `log`, `tanh`, `sqrt`, `rsqrt`, `sin`, `cos`, `erf`, `float(math.floor(x))` |
+| `__shfl_down_sync(0xffffffff, v, o)`, `__shfl_xor_sync` | `shfl_down(v, o)`, `shfl_xor(v, o)` |
+| `gridDim.x` | `nctaid_x()` |
+| `const __half* x` + `__half2float(x[i])` | `x: Array(f16)` and `x[i]` (already `f32`) |
+| `c ? a : b` | `a if c else b` |
 | `fminf`, `fmaxf`, `fabsf` | `min`, `max`, `abs` |
 | `if (i < n) {...}` | `if i < n:` |
 | `for (int k = 0; k < n; ++k)` | `for k in range(0, n):` |
@@ -523,7 +533,7 @@ By default the folder of the kernel file (or its enclosing package root) is the 
 `--python-source-root DIR` to choose another one. Helpers must be pure, typed scalar
 functions with one terminal `return`.
 
-#### Which numbers to expect
+#### Which numbers to expect (and checking them)
 
 The kernel language is exact for `+ - * /` and `sqrt`; `exp`, `log`, `tanh` and `rsqrt` are fast
 approximations (like `__expf`). When you check a kernel against NumPy or PyTorch, use a
@@ -555,21 +565,20 @@ extern "C" __global__ void swiglu(float* out, const float* gate, const float* up
   [KERNELS.md](KERNELS.md#ptx) is supported, and when nvcc emits something outside it the message
   names the PTX line.
 
-**What was tried.** Each of these constructs was compiled as a one-kernel `.cu` file on Modal:
+**What compiles.** Each construct below was compiled from a one-kernel `.cu` file and checked
+on the emulator against the PTX interpreter; the ones used by `testcases/04` also ran on an
+A100.
 
-| Compiles | Rejected (and the reason OpenAssembler gave) |
+| Compiles | Still rejected |
 |---|---|
-| plain `float` arithmetic, `if`/`for`, `__device__` helper functions, `template` helpers behind an `extern "C"` wrapper, `#pragma unroll` | `__half` arithmetic (`mul.f16`), `double` (`mul.f64`), `__nv_bfloat16` |
-| `atomicAdd` on `float`, `powf`, `rsqrtf`, `tanhf`, `fmaxf`, `a ? b : c`, **`__expf`** | plain `expf` (`fma.rm.f32`), `erff`, `sinf`/`cosf` (local-memory range reduction); `--use_fast_math` does **not** help (it produces `.ftz` forms such as `mul.ftz.f32`, which are rejected too) |
-| 2-D `__shared__ float tile[16][16]` with `__syncthreads()` | `extern __shared__` dynamic shared memory |
-| `float4` vector loads and stores | `signed char` (int8) data converted to float |
-| `gridDim.x` grid-stride loops, 2-D grids and blocks (`blockDim.y`, `blockIdx.y`) | `atomicMax` on `int` (`atom.global.max.s32`) |
-| | `__shfl_down_sync` reductions, `__ballot_sync` |
-| | `printf` in a kernel, `wmma`/tensor-core code written in CUDA C |
-
-So: write activation functions with `__expf`/`tanhf`/`rsqrtf` rather than `expf`/`erff`, and
-expect to rewrite anything that uses half precision, warp shuffles or dynamic shared memory in
-the Python `@kernel` subset (or keep it out of the build).
+| `float` arithmetic, `if`/`for`, `__device__` helpers, `template` helpers behind an `extern "C"` wrapper, `#pragma unroll`, `a ? b : c` | `double` arithmetic (`mul.f64`) |
+| `expf`, `logf`, `powf`, `erff`, `floorf`/`ceilf`/`roundf`/`truncf`, `fmodf`, `tanhf`, `rsqrtf`, `sqrtf`, `fmaxf`, `__expf`, division | precise `sinf`/`cosf` (their slow path needs constant tables and `double`): use `__sinf`/`__cosf` or `--nvcc-flag=-use_fast_math` |
+| `--nvcc-flag=-use_fast_math` (`.ftz`, approximate `sin`/`cos`/division) | `printf` (guard it with `#ifndef OPENASSEMBLER`; OpenAssembler defines `OPENASSEMBLER=1`) |
+| `__shfl_down_sync`, `__shfl_xor_sync`, `__ballot_sync`, `__any_sync`, `__all_sync`, `__syncwarp`, `__popc`, `__clz`, `__brev` | `wmma` / tensor-core code written in CUDA C |
+| `atomicAdd` (int, float), `atomicMax`, `atomicMin`, `atomicAnd/Or/Xor` | partial-warp masks for shuffles and votes |
+| `extern __shared__` (dynamic shared memory; give `smem` at launch), 2-D `__shared__` arrays, `__syncthreads()` | |
+| `float4` loads/stores, `gridDim.x` grid-stride loops, 2-D grids and blocks | |
+| `__half`/`__nv_bfloat16` loads, stores and conversions, `__hadd`/`__hmul`/`__hfma` (and `half2`), `signed char`/`unsigned char` data | |
 
 ### 6C. PTX
 
@@ -580,6 +589,65 @@ A `.ptx` file with an `.entry` is parsed directly. See [KERNELS.md](KERNELS.md#p
 Several kernels may live in one file. The same kernel name in two files is allowed, but then a
 launch spec step must say which file with `"source": "kernels/a.py"`. The simplest habit is to
 keep kernel names unique across the repository.
+
+### 6E. Calling your kernels from the model
+
+If `forward` calls a function that you have a kernel for (or a `torch.autograd.Function` that
+wraps a CUDA extension), register it and the model launches your OpenAssembler-compiled kernel:
+
+```python
+from openassembler.ops import custom_op
+
+@custom_op("kernels/act.py:bias_gelu",
+           args=lambda x, bias, out: (x, bias, out, x.shape[0], x.shape[1]))
+def bias_gelu(x, bias):                       # your PyTorch reference (runs on CPU and in eager mode)
+    return torch.nn.functional.gelu(x + bias, approximate="tanh")
+```
+
+- **What runs where.** In your own training script the function runs the reference, so nothing
+  changes for you. During capture it becomes one graph step that launches the kernel. Output
+  shapes come from running the reference once on the CPU.
+- **Launch.** `block` (default 256), `grid` (default: enough blocks to cover the first output),
+  `smem` (dynamic shared memory bytes) and `args` are values or functions of the inputs. `args`
+  receives the inputs and then the outputs and returns the kernel's arguments in order. Without
+  `args`, kernel parameters named like the reference's parameters take those inputs, the other
+  pointers take the outputs, and an integer named `n`/`size`/`count` gets the element count;
+  anything else makes the build ask for `args`.
+- **Gradients.** By default (`backward="derive"`) OpenAssembler differentiates your reference with
+  its own kernels. To use your backward kernel, register it as another custom op that is called
+  as `backward(grad_output, *inputs)` and returns one gradient (or `None`) per input, and pass
+  `backward=that_op`. Add `zero_outputs=True` when the backward kernel accumulates with atomics.
+  `backward=None` makes the op inference-only.
+- **autograd.Function.** Decorate the class: `MyFn = custom_op("kernels/x.cu:fwd", ...)(MyFn)`.
+  If its `forward` calls a GPU-only extension, give `reference=` a CPU PyTorch function.
+- **Without importing OpenAssembler** (your training environment may not have it):
+
+  ```python
+  try:
+      from openassembler.ops import custom_op
+  except ImportError:
+      def custom_op(*args, **kwargs):
+          return lambda function: function
+  ```
+
+- **Without editing the model** at all, register it in `openassembler.toml`; `args`, `grid`,
+  `block` and `smem` are expressions over the reference's parameter names and `out` (or `out0`,
+  `out1`, … for several outputs):
+
+  ```toml
+  [[model.custom_ops]]
+  replace = "model.py:swiglu"                 # function or autograd.Function the model calls
+  kernel = "kernels/swiglu.cu:swiglu"
+  args = ["gate", "up", "out", "gate.numel()"]
+  # optional: grid = "...", block = 256, smem = 0, zero_outputs = false,
+  #           reference = "ref.py:swiglu_cpu", backward = "derive" | "none" | "<name of another entry>"
+  ```
+
+`--verify` first compares each custom kernel with its own reference on the exact inputs it
+received on the A100 (a wrong kernel is reported as `custom_op/<name>`), then checks the whole
+model as usual. [`testcases/04_custom_kernels_in_model`](../testcases/04_custom_kernels_in_model/)
+has a CUDA C RMSNorm with warp shuffles, a CUDA C softmax with dynamic shared memory, a Python
+fused bias-GELU with a backward kernel, and a toml-registered SwiGLU.
 
 ---
 
@@ -622,13 +690,40 @@ How to write one in four moves:
 4. **Geometry.** For an elementwise kernel `block = 256`, `grid = ceil(n / 256)`. For a
    one-block-per-row kernel `grid = rows` and `block` = the size the kernel was written for.
 
-Several steps form a pipeline that runs in order on the same buffers; that is how the three
+Several steps form a pipeline that runs in order on the same buffers; that is how the
 example specs chain 5 kernels together. `compare` lists the buffers to include in the result
 check. Details: [COMMANDS.md](COMMANDS.md#describe-an-actual-launch-with---spec).
 
-What `run` reports: whether every launch succeeded and the requested outputs exist, plus the
-timing of the launch sequence. It does **not** compare against a reference implementation; see
-[Part 9](#part-9-what-verified-does-and-does-not-mean) for how to check numbers yourself.
+**Let OpenAssembler write the first draft.** After a build, `openassembler spec` reads a kernel's
+signature and writes a spec you then adjust:
+
+```text
+spec my_repo --kernel bias_gelu --set rows=32 cols=128 -o my_repo/launch/bias_gelu.json
+```
+
+Buffers are named after the array parameters, typed from the annotations, sized by the product
+of the `--set` integers; output-named arrays (`out`, `result`, …) start at zero and are compared.
+
+**Check the numbers.** Add an independent reference to the spec and `run` compares the kernels'
+outputs with it:
+
+```json
+  "reference": "reference.py:fused_ops",
+  "tolerance": {"rtol": 1e-4, "atol": 1e-5}
+```
+
+```python
+# launch/reference.py
+import numpy as np
+
+def fused_ops(b):                       # b: buffer name -> NumPy array of its initial contents
+    v = b["x"].reshape(32, 128) + b["bias"]
+    act = 0.5 * v * (1 + np.tanh(0.7978846 * (v + 0.044715 * v ** 3)))
+    return {"mixed": b["resid"] + 0.5 * act.reshape(-1)}   # expected final contents
+```
+
+`run` rebuilds exactly the inputs the GPU received, calls your function, and reports
+`matches reference.py:fused_ops`, or the first index and values that differ.
 
 ---
 
@@ -639,123 +734,82 @@ timing of the launch sequence. It does **not** compare against a reference imple
 | `--backend` | When | What you need |
 |---|---|---|
 | `modal` | you have no local NVIDIA GPU (recommended on a Mac) | `pip install modal` (the Homebrew install bundles it) and `modal setup` once |
-| `user@host` or an SSH alias | you have an A100 machine | non-interactive SSH; Python 3.12+, CUDA 12.8 tools to compile, driver + A100 to run, PyTorch 2.7.1 for models |
+| `user@host` or an SSH alias | you have an A100 machine | non-interactive SSH; Python 3.12+, CUDA 12.8 tools to compile, driver + A100 to run, PyTorch 2.7.1 and your model's packages for models |
 | `local` | you are on a Linux A100 machine | CUDA tools and an A100 |
 
-You can set `build_backend = "modal"` in the `[model]` table once instead of repeating
-`--backend modal`. Modal bills for GPU time; a small model build takes well under a minute.
+Set `build_backend = "modal"` in the `[model]` table once; `compile`, `run` and `cnr` then use
+it without `--backend`. Modal bills for GPU time; a small model build takes about a minute.
 
-### The three steps
+### The steps
 
 Run these inside the `openassembler` shell (or prefix each with `openassembler` in a normal
-terminal). `my_repo` is your repository folder. Prefer to start from a clean state: the output
-folder `my_repo/output/` is created and replaced by the build.
+terminal). `my_repo` is your repository folder; the build writes `my_repo/output/`.
 
 **Step 0: look before you build (free, no GPU).**
 
 ```text
-inspect my_repo --json
-cnr my_repo --backend modal --verify --dry-run
+inspect my_repo
+cnr my_repo --verify --dry-run
 ```
 
-`inspect` shows what was found. The dry run prints the plan ("would capture on CPU, emit OA
-cubins and publish …") and uploads nothing.
+`inspect` shows what was found and warns about kernels that will not be compiled (a missing
+`@kernel`, Numba or Triton kernels). The dry run prints the plan and uploads nothing.
 
-**Step 1: compile and verify the model.**
+**Step 1: one build for everything.**
 
 ```text
-compile my_repo --backend modal --verify
+compile my_repo --verify
 ```
 
-Success ends with a line like
+This captures the model, compiles every kernel in the repository (custom ops included), checks
+each kernel's SASS against the PTX interpreter, and runs the model on the A100 against the CPU
+PyTorch reference. Success ends with
 
 ```text
 native model passed: NVIDIA A100-SXM4-40GB, 3 iteration(s), 156 check(s), execution=direct
 ```
 
-This one command also compiles every kernel it finds in the repository (a summary reports
-`kernels by openassembler: N`, `kernels by ptxas (fallback): 0`). The model bundle lands in
-`my_repo/output/`.
+and a summary `kernels by openassembler: N`, `kernels by ptxas (fallback): 0`.
 
-**Step 2: compile the kernels on their own, with their own verification.**
+**Step 2: run.**
 
 ```text
-compile my_repo --frontend native --backend modal --verify --out-dir my_repo/output/kernels
+run my_repo --verify-application
+run my_repo --spec my_repo/launch/fused_ops.json
 ```
 
-`--frontend native` ignores the model and builds only kernels. `--verify` checks each kernel's
-SASS against the PTX interpreter on random inputs, bit for bit (no GPU needed for the check). The
-separate `--out-dir` keeps the kernel build from mixing with the model bundle.
-
-**Step 3: run.**
-
-```text
-run my_repo --backend modal --verify-application
-run my_repo --out-dir my_repo/output/kernels --spec my_repo/launch/fused_ops.json --backend modal
-```
-
-The first line replays the saved model plan on the A100 and re-checks it against the CPU
-reference. The second launches your kernels as described by the spec. A good result looks like
-
-```text
-bias_gelu -> residual_add_scale -> sgd_momentum -> mse_partial -> sum_partials  OK   0.0297
-1/1 OK (native execution; analytic smoke only where specified)
-```
+The first replays the saved model plan on the A100 and re-checks it. The second launches your
+kernels from the same build as the spec describes and, if the spec names a `reference`, checks
+their outputs. `cnr my_repo --verify --spec my_repo/launch/fused_ops.json` does all of it in one
+command.
 
 Useful facts:
 
 - **`run` never compiles.** If you edit a file, compile again.
-- If `run` warns that a source "no longer exists", you ran the kernels from the model's output
-  folder. Use the separate `--out-dir` build of Step 2.
 - To iterate on one kernel file without rebuilding the repository, compile just that file:
-  `compile my_repo/kernels/reduce.py --backend modal --verify --out-dir /tmp/reduce-build`.
+  `compile my_repo/kernels/reduce.py --verify --out-dir /tmp/reduce-build`.
 - On failure the output folder contains `compile-error.json` with the error, the files that were
-  seen and what failed. Attach it to bug reports. Nothing is sent anywhere automatically.
-- A model build that fails verification prints only `native model verification failed`; the
-  list of failing checks is not saved. To see which parameter or gradient disagrees, run the
-  build from Python and keep the report (see the snippet in [Part 10](#why-did-verification-fail)).
+  seen and, for a failed verification, every disagreeing check. Nothing is sent anywhere.
 
 ### Shortcut for a first look
 
 `cnr` = compile, then run what was just compiled:
 
 ```text
-cnr my_repo --backend modal --verify
+cnr my_repo --verify
 ```
-
----
 
 ## Part 9: What "verified" does and does not mean
 
 | Check | Proves | Does **not** prove |
 |---|---|---|
-| Model `--verify` | for the configured shapes and a few synthetic training steps, outputs, every parameter gradient, updated weights and optimizer state match a CPU PyTorch run within `rtol`/`atol`; all GPU code is OpenAssembler's | that your *real* data, a different batch size, or longer training behaves identically; that other shapes compile |
-| Kernel `compile --verify` | the generated SASS gives **bit-identical** results to the PTX reference interpreter on random inputs | that the kernel computes what **you intended**; this only compares two executions of your own program |
-| `run --spec` | the launches complete without a fault and outputs have the requested size; reports timing | numerical correctness of the results (no reference is launched) |
+| Model `--verify` | for the configured shapes and a few synthetic training steps, outputs, every parameter gradient, updated weights and optimizer state match a CPU PyTorch run within `rtol`/`atol`; each custom kernel matches its own reference on the inputs it received; all GPU code is OpenAssembler's | that your *real* data, a different batch size, or longer training behaves identically; that other shapes compile |
+| Kernel `compile --verify` | the generated SASS gives the same results as the PTX reference interpreter on random inputs (bit for bit; within a few ulps for approximate instructions) | that the kernel computes what **you intended**; this compares two executions of your own program |
+| `run --spec` with a `reference` | on the A100, the kernels' outputs match your independent reference within the spec's tolerance | other sizes or inputs than the spec's |
+| `run --spec` without a `reference` | the launches complete without a fault and outputs have the requested size; reports timing | numerical correctness |
 
-So the numerical correctness of a hand-written kernel is **your** test. The cheapest way is a
-CPU test: write the same math in plain Python/NumPy and compare it with the kernel run on
-OpenAssembler's reference interpreter, as done for the example repositories (this needs no GPU):
-
-```python
-from openassembler.pyfront import compile_file
-from openassembler.ptx.parse import parse_module
-from openassembler.ptx.interp import Launch, run_kernel
-from openassembler.emu.machine import Memory
-
-ptx, names = compile_file("kernels/activations.py")      # parses, never imports
-module = parse_module(ptx)
-# Allocate a Memory(), write each input array's bytes at some address, then for every block b
-# call run_kernel(module, "bias_gelu",
-#     Launch(block=(32, 1, 1), grid=(g, 1, 1), ctaid=(b, 0, 0), params={...}), memory)
-# where params maps each parameter name to an integer: an array's address, an int value, or the
-# 32-bit pattern of a float. Read the output bytes back and compare with your reference.
-```
-
-(`tests/pyfront_threeway.py` in the OpenAssembler source shows a complete, working harness that
-also runs the generated SASS in the emulator.)
-
----
+So give each standalone kernel pipeline a `reference` in its spec (or call the kernel from the
+model as a custom op, where the PyTorch reference is checked automatically).
 
 ## Part 10: Troubleshooting
 
@@ -763,129 +817,109 @@ also runs the generated SASS in the emulator.)
 
 | Message | Cause | Fix |
 |---|---|---|
-| *(kernel not listed by `inspect`; file under "`.py` without `@kernel`")* | missing or misspelled `@kernel`, or the kernel is nested inside another function/class | decorate a **top-level** function with `@kernel` |
+| `warning: k.py: line 5: f uses tid_x() but has no @kernel decorator, so it is not compiled` | missing `@kernel` (or the kernel is nested in another function/class) | decorate a **top-level** function with `@kernel` |
+| `warning: … is a Numba kernel (@cuda.jit)` / `… Triton kernel` | a kernel OpenAssembler does not compile | translate it to `@kernel` ([6A](#6a-python-kernels)) |
 | `parameter 'n' has no type annotation` | a parameter without a type | write `n: i32` |
 | `mixed-type operands (f32 vs s32); convert explicitly with float(x), int(x) …` | `a[i] * i` mixes float and int | `a[i] * float(i)` |
-| `unsupported type annotation 'f16' (use i32, u32, i64, u64, f32 or Array of those types)` | half-precision parameter | pass `f32` and convert outside the kernel |
+| `parameter 's': f16 exists only as an Array element type; pass a scalar as f32` | half-precision scalar parameter | `s: f32` (arrays may be `Array(f16)`) |
 | `call to 'helper' is not supported` | calling an ordinary Python function | make it a `@device` function with typed scalar parameters |
-| `unsupported expression: List` / `Tuple` / `IfExp` / `Attribute` / `Constant` | a list literal, `a[i, j]` on an `Array`, `x if c else y`, `math.inf`, or `float("inf")` | flat indexing `a[i * cols + j]` (or a `Buffer(f32, (r, c))` view), `if/else` statements, a literal like `-3.0e38` |
-| `operator Pow is not supported` | `x ** 2` | `x * x` |
-| `assignment target must be a name or a[i]` | tuple unpacking `a, b = ...` | one assignment per line |
-| `atomics require global i32/u32 elements` | float atomic add | integer atomics, or a two-pass reduction |
-| `call to 'nctaid_x' is not supported` / `call to 'shfl_down' is not supported` | no grid-size or warp-shuffle intrinsic | scalar parameter; shared-memory tree |
-| `shared_array count must be a positive integer literal` | 2-D shared array | 1-D with manual indexing |
-| `local Python helper module not found: math` | `math.sin`, `math.erf`, … (only `math.exp/log/tanh/sqrt` exist) | no replacement today; see the table in 6A |
+| `math.gamma() is not available in kernels (supported: …)` | a `math` function that does not exist in kernels | compose it from the listed functions |
+| `unsupported expression: List (lists are not available in kernels; …)` | a list or dict literal | an `Array` parameter or `shared_array` |
+| `multi-dimensional index on an array without that many dimensions` | `a[i, j]` on an `Array` | flat indexing `a[i * cols + j]`, a `Buffer(f32, (r, c))` view, or a 2-D `shared_array` |
+| `tuple assignment needs a tuple of the same length on the right` | `a, b = f(x)` | `a, b = x, y` only |
+| `operator Pow: an integer base needs a constant integer exponent` | `i ** n` with ints and a variable `n` | `float(i) ** n`, or a loop |
+| `atomics require global i32/u32 elements (atomic_add also accepts f32)` | atomics on other types or shared memory | 32-bit global arrays |
 | `range() step must be a constant int` | `range(0, n, step)` with a variable step | use a `while` loop and add the step yourself |
 | `'//' on f32 is not supported …` | float floor division | use `int(x) // int(y)` if that is what you mean |
 | `syncthreads() is reached under thread-dependent control flow …` | a barrier inside `if tid_x() < k:` | move `syncthreads()` out of the `if` |
 | `local Python helper module not found: numpy` | `import numpy` (or any library) used inside a kernel | kernels cannot call libraries; write the math with the supported operations |
+| `printf inside a kernel is not supported by OpenAssembler` (CUDA C) | device `printf` | remove it or wrap it in `#ifndef OPENASSEMBLER … #endif` |
+| `unsupported PTX contract …` naming a PTX line (CUDA C) | a construct outside the [CUDA C table](#6b-cuda-cc-kernels) | rewrite that line (e.g. `double` → `float`), or write the kernel in Python |
 | Kernel gives wrong numbers only for some sizes | no bounds guard | guard with `if i < n:`; round the grid **up** |
-| `run` result mismatch / launch fault | spec buffers too small, wrong argument order, wrong block size | compare the spec with the kernel signature (order and types) and with the docstring's launch contract |
+| `run` reports `MISMATCH … values differ from the reference` | the kernel, the spec (sizes, argument order, block size) or the reference is wrong | the message gives the first differing index and both values |
 
 ### Model errors
 
 | Message (shortened) | Meaning | Fix |
 |---|---|---|
-| `…model.py:5 in forward: BatchNorm is supported in eval mode with running statistics; training-mode batch statistics … are not lowered yet` | BatchNorm in a training build | LayerNorm, or freeze BN and call `.eval()` on it |
-| `…dropout with p>0 in training mode needs a device RNG that matches PyTorch` | dropout while training | `p=0` |
-| `…unsupported native model node %lt : … operator.lt` | a comparison (`<`) inside `forward` (here from `masked_fill`) | rewrite with `relu`/`clamp`/arithmetic |
-| `FX capture failed at …: symbolically traced variables cannot be used as inputs to control flow` | `if` on a tensor value | remove the data-dependent branch |
-| `…native Conv2d requires groups=1 and zero padding mode` | depthwise/grouped convolution or non-zero padding mode | dense convolution with zero padding |
+| `…dropout with p>0 in training mode needs a device RNG that matches PyTorch` | dropout while training | `p=0`, or `.eval()` the dropout layers |
+| `custom torch.autograd.Function X (called at …): … your backward would be ignored` | an unregistered autograd.Function in a training build | register it with `custom_op` ([6E](#6e-calling-your-kernels-from-the-model)), or `autograd_functions = "differentiate"` if its backward is the true derivative |
+| `custom_op X: cannot infer which tensors go to k(…)` / `cannot infer kernel argument 'rows'` | the kernel's parameters cannot be matched by name | give `args=lambda x, …, out: (…)` (or `args = [...]` in the toml entry) |
+| `custom_op X: backward='derive' needs a reference built from operations OpenAssembler supports` | the reference uses an unsupported operation | give a backward custom op, or `backward=None` for inference |
+| `…unsupported native model node …` | an operation outside [Part 4C](#c-which-operations-are-supported) | rewrite it with supported operations, or register a custom op |
+| `FX capture failed at …: symbolically traced variables cannot be used as inputs to control flow` | `if` on a tensor value | `torch.where`, or remove the data-dependent branch |
+| `a tensor created in forward (_tensor_constant0) must be FP32 or Boolean` | e.g. `torch.arange(n)` (int64) used in arithmetic | `torch.arange(n, dtype=torch.float32)` |
 | `native model factories and capture must run on CPU; GPU work starts in the OA runtime` | `.cuda()` in the factory | build on CPU |
 | `model factory must create FP32 CPU parameters` | half/bfloat16 parameters | float32 |
 | `cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes …` | no config, and several models or no shape found | write `openassembler.toml`, or pass `--entrypoint models/net.py:Net --input-shapes '[[128,64]]'` |
-| `multiple model/constructor/shape contracts were found …` | same, ambiguous | same |
-| `ModuleNotFoundError: numpy` (or `einops`, `timm` …) in the build log | the worker has PyTorch only | remove the dependency from the model file |
+| `ModuleNotFoundError: …` in the build log | a package the import scan could not see (dynamic import), or an SSH host without it | add it to `requirements` in `[model]`, or install it on your host |
 | `nothing to compile in …` | neither a model nor a kernel was found | run `inspect --json`; check `.gitignore` and the folder names in [Part 3](#how-openassembler-decides-which-files-to-look-at) |
 
 ### Why did verification fail?
 
-`native model verification failed; failed artifacts were not published` means the GPU result did
-not match the CPU reference within tolerance, but the CLI does not show which check failed. Get
-the list with this script (run it with the Python that ships with Homebrew OpenAssembler):
+A failed model verification prints the disagreeing tensors, custom ops first, with a hint, and
+saves every failed check (with the first mismatching element and rows) in
+`output/compile-error.json`:
 
-```python
-# show_failures.py REPO
-import json, sys
-from pathlib import Path
-from openassembler.modelfront import frontend
-
-original = frontend._request
-def request(req, config):
-    result = original(req, config)
-    for check in result.get("report", {}).get("checks", []):
-        if not check.get("passed", True):
-            print(json.dumps(check))
-    return result
-frontend._request = request
-try:
-    frontend.compile_model_repository(Path(sys.argv[1]), Path(sys.argv[1]) / "output-debug",
-                                      verify=True)
-except Exception as error:
-    print("build failed:", error)
-```
-
-```sh
-PYTHONPATH="$(brew --prefix openassembler)/libexec" PATH="$(brew --prefix modal)/bin:$PATH" \
-  "$(brew --prefix python@3.12)/bin/python3.12" -s -P show_failures.py my_repo
+```text
+error: native model verification failed: 27 of 96 checks disagree with the CPU PyTorch reference (14 distinct tensors)
+  step 0: custom_op/Scale: 765 of 768 elements, max |diff| 0.00424
+  step 0: output/head: 56 of 96 elements, max |diff| 0.000139
+hint: custom_op kernel Scale differs from its own PyTorch reference on the same inputs: fix the kernel ...
 ```
 
 Typical causes, most common first:
 
-1. **A parameter whose true gradient is zero, trained with Adam/AdamW** (for example a bias on
-   attention keys). Adam divides by a tiny number and amplifies noise. Remove that parameter's
-   bias or freeze it.
-2. **A custom `autograd.Function` with a `backward` that is not the true derivative.**
-   OpenAssembler ignores your `backward` and differentiates the forward; the CPU reference uses
-   yours, so they disagree. Make them agree or remove the Function.
-3. **A learning rate or loss scale so large that 3–8 steps leave the numerically stable range.**
-   Lower `learning_rate`.
-4. **`rtol`/`atol` tighter than FP32 accumulation order allows** for very long reductions. Loosen
+1. **A custom kernel that does not match its reference** (`custom_op/<name>` is listed): wrong
+   `args` order, `grid`/`block` that do not cover the data, a block-size assumption.
+2. **A parameter whose true gradient is zero, trained with Adam/AdamW** (only `parameter/` and
+   `optimizer/` checks fail): a key bias in attention, a bias right before a normalization layer.
+   Remove that bias or use SGD for the build.
+3. **A custom `autograd.Function` or backward kernel whose backward is not the derivative of its
+   forward** (gradients fail).
+4. **A learning rate so large that 3–8 steps leave the numerically stable range.**
+5. **`rtol`/`atol` tighter than FP32 accumulation order allows** for long reductions: loosen
    them slightly (e.g. `rtol = 1e-3`).
 
----
+## Part 11: The example repositories
 
-## Part 11: The three example repositories
+All live in [`testcases/`](../testcases/) and were built with `--backend modal` on an A100.
+`testcases/run_all.sh` repeats the steps of [Part 8](#part-8-build-verify-and-run) for each.
 
-All three live in [`testcases/`](../testcases/) and were built with `--backend modal` on an A100.
-Each has the layout of [Part 3](#part-3-repository-layout); `testcases/run_all.sh` repeats the
-steps of [Part 8](#part-8-build-verify-and-run) for each of them.
-
-| Folder | The model | Training setup | Custom kernels (all compiled by OpenAssembler) |
+| Folder | The model | Training setup | Kernels |
 |---|---|---|---|
-| [`01_tabular_residual_regressor`](../testcases/01_tabular_residual_regressor/) | residual MLP, 16 features → 1, LayerNorm + tanh-GELU | MSE, SGD with momentum | `bias_gelu` (with a `@device` helper), `residual_add_scale`, `sgd_momentum`, `mse_partial` (shared-memory reduction), `sum_partials` |
-| [`02_cnn_image_classifier`](../testcases/02_cnn_image_classifier/) | 3×16×16 images, two Conv2d + MaxPool blocks, global average pool, Linear | cross-entropy, AdamW | `depthwise_conv3x3` (an operator the model route lacks), `channel_affine_relu`, `global_avg_pool`, `softmax_xent_rows`, `argmax_rows` (integer outputs) |
-| [`03_tiny_causal_lm`](../testcases/03_tiny_causal_lm/) | 2-layer decoder: token + learned position embeddings, causal attention, LayerNorm, GELU MLP | next-token cross-entropy, AdamW | `embedding_gather` (integer ids), `rmsnorm_rows`, `rope_apply`, `causal_softmax_rows`, plus the CUDA C kernel `swiglu.cu` |
+| [`01_tabular_residual_regressor`](../testcases/01_tabular_residual_regressor/) | residual MLP, LayerNorm + tanh-GELU | MSE, SGD with momentum, cosine schedule with warmup | standalone pipeline `bias_gelu` → `residual_add_scale` → `sgd_momentum` → `mse_partial` → `sum_partials`, checked against a NumPy reference |
+| [`02_cnn_image_classifier`](../testcases/02_cnn_image_classifier/) | two Conv2d + MaxPool blocks, global average pool | cross-entropy, AdamW | standalone `depthwise_conv3x3`, `channel_affine_relu`, `global_avg_pool`, `softmax_xent_rows`, `argmax_rows` |
+| [`03_tiny_causal_lm`](../testcases/03_tiny_causal_lm/) | 2-layer decoder, causal attention | next-token cross-entropy, AdamW | standalone `embedding_gather`, `rmsnorm_rows`, `rope_apply`, `causal_softmax_rows`, CUDA C `swiglu.cu` |
+| [`04_custom_kernels_in_model`](../testcases/04_custom_kernels_in_model/) | MLP whose `forward` calls four custom kernels | MSE, SGD with momentum | **called from the model**: CUDA C RMSNorm (warp shuffles), CUDA C softmax (`extern __shared__`), Python bias-GELU with a backward kernel, toml-registered CUDA C SwiGLU |
+| [`05_layers_and_masks`](../testcases/05_layers_and_masks/) | unmodified model with Conv1d, depthwise Conv2d, GroupNorm, BatchNorm, InstanceNorm, RMSNorm, `where`, `masked_fill(-inf)`, `sin`/`cos` | MSE, SGD with momentum, Boolean mask input | none |
 
-What the build of each reported on an A100-SXM4-40GB: the model passed 156, 84 and 460 checks
-respectively, every kernel was built by OpenAssembler with **zero ptxas fallbacks**, every kernel
-was bit-exact against the PTX interpreter, and each launch spec ran its 5-kernel pipeline.
-
----
+Each model passed its A100 verification (156, 84, 460, 106 and 147 checks); every kernel was
+compiled by OpenAssembler with zero ptxas fallbacks.
 
 ## Part 12: Quick reference
 
 **The repository contract**
 
 - `openassembler.toml` with `[model]`: `entrypoint`, `factory`, `input_shapes` (+ `mode`, `loss`,
-  `optimizer`, … for training).
-- `model.py`: `create_model()` → CPU float32 `nn.Module`; supported operations only; fixed shapes;
-  imports limited to `torch`, the standard library and your own files.
+  `optimizer`, `lr_schedule`, … for training; `[[model.custom_ops]]` for your kernels).
+- `model.py`: `create_model()` → CPU float32 `nn.Module`; supported operations or custom ops;
+  fixed shapes; third-party imports are installed on Modal automatically.
 - Custom kernels: **top-level `@kernel` functions** in `.py`, or `__global__` in `.cu`/`.cpp`
   with `extern "C"`, or `.ptx`; fully annotated; inside the supported subset; not in a folder
   called `build`, `dist` or `output`; not Git-ignored.
-- One launch spec (`launch/*.json`) per kernel pipeline you want to run.
+- Launch specs (`launch/*.json`, optional `reference`) for kernel pipelines you run on their own.
 - `.gitignore` contains `output/`.
 
 **The commands**
 
 ```text
-inspect REPO --json                                    # what was found (free)
-compile REPO --backend modal --verify                  # model + kernels compile check
-compile REPO --frontend native --backend modal --verify --out-dir REPO/output/kernels
-run REPO --backend modal --verify-application          # replay the model on the A100
-run REPO --out-dir REPO/output/kernels --spec REPO/launch/X.json --backend modal
-cnr REPO --backend modal --verify                      # compile, then run what was built
+inspect REPO                                           # what was found, warnings (free)
+compile REPO --verify                                  # model + every kernel, verified
+run REPO --verify-application                          # replay the model on the A100
+run REPO --spec REPO/launch/X.json                     # run kernels; check against the spec's reference
+spec REPO --kernel K --set n=4096 -o REPO/launch/K.json  # draft a launch spec
+cnr REPO --verify --spec REPO/launch/X.json            # all of the above in one go
 ... --dry-run                                          # plan only, nothing built or uploaded
 ```
 

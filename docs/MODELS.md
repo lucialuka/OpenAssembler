@@ -93,11 +93,19 @@ build_backend = "modal"
 | `sass_listings` | true | `false` (or `--no-sass`) omits readable SASS |
 | `profile_iterations` | 1 | Profile the last N verified iterations |
 | `build_backend`, `host`, `gpu`, `budget` | `auto`, –, `A100-40GB`, 900 s | Where and how long to build (budget 30–1800 s per stage) |
+| `lr_schedule` | none | `{ name = "constant"/"linear"/"cosine"/"step", warmup_steps, total_steps, min_lr, gamma, step_size }`; applied to the native step and the CPU reference alike (direct execution) |
+| `custom_ops` | none | `[[model.custom_ops]]` tables that turn functions or `autograd.Function`s into custom kernel ops without editing the model ([below](#custom-kernels-inside-the-model)) |
+| `autograd_functions` | `error` | `differentiate` lets training trace an unregistered custom `autograd.Function` and differentiate its forward (only correct when its backward is the true derivative) |
+| `requirements` | none | Extra pip packages for the Modal worker; imports of the model file and its local modules are detected automatically |
 
 Optimizer options: SGD accepts `momentum`, `dampening`, `weight_decay`,
 `nesterov`, `maximize`. Adam and AdamW accept `beta1` (0.9), `beta2` (0.999),
 `epsilon` (1e-8), `weight_decay` (0 for Adam, 0.01 for AdamW), `amsgrad`,
-`maximize`. Parameter groups and learning-rate schedules are not supported.
+`maximize`. Parameter groups are not supported.
+
+The Modal worker has CUDA 12.8, Python 3.12, PyTorch 2.7.1, NumPy and einops. Other
+third-party packages imported by the model file or its local modules are installed
+automatically, pinned as in `requirements.txt`/`pyproject.toml` when they are.
 
 ## Supported operations
 
@@ -108,21 +116,72 @@ up to 2^28 elements per tensor.
 | Family | Coverage |
 |---|---|
 | Matrix products | `Linear`, `matmul`/`mm` (rank 2–4 with batch broadcasting), `bmm` (equal batches). One register-tiled FP32 GEMM serves every shape. |
-| Convolution | `Conv2d`: NCHW, `groups=1`, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients |
+| Convolution | `Conv2d`: NCHW, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients. Grouped and depthwise `Conv2d` run as one dense convolution per group (correct, slow for many groups). `Conv1d` via a height-1 `Conv2d` (`padding="same"` when symmetric) |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode` or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward |
 | Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip` |
-| Arithmetic | add, sub, mul, div with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic |
-| Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; eval-mode `BatchNorm1d/2d` |
+| Arithmetic | add, sub, mul, div with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos` |
+| Comparisons and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `|`, `logical_not/and/or`, `.float()`, `zeros_like`/`ones_like`/`full_like`; Boolean inputs work as masks |
+| Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; `RMSNorm`, `GroupNorm`, `InstanceNorm` (input statistics) and `BatchNorm1d/2d` (eval mode with running statistics; training mode with batch statistics, running statistics not updated), modules and functional forms |
 | Shape and layout | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose (rank 2–4), `cat`, static chunk/split, basic indexing; eval-mode or `p=0` Dropout |
 | Embeddings | `Embedding` with int64 indices (checked on the device); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host) |
 | Attention | `scaled_dot_product_attention`, FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, zero dropout |
 | Loss | MSE; mean cross-entropy over `[rows, classes]` logits and int64 labels (labels checked on the device) |
 
-Not yet supported: training-mode BatchNorm, dropout with `p > 0` in training
-(no device RNG), grouped/depthwise convolution, comparisons, `masked_fill`,
-`where`, embedding padding/max-norm/sparse options, ignored labels/class weights/
-label smoothing, GQA or additive attention masks, and compute dtypes other than
-FP32 and the FP16 matrix mode.
+Tensors created inside `forward` (`torch.arange(n, dtype=torch.float32)`, fixed
+masks) are captured as constants. A custom `torch.autograd.Function` is refused in
+training unless it is registered as a custom op (its backward would otherwise be
+ignored) or `autograd_functions = "differentiate"` is set.
+
+Not yet supported: dropout with `p > 0` in training (no device RNG), gather/scatter
+and advanced indexing, data-dependent control flow, `nn.MultiheadAttention` (use
+`F.scaled_dot_product_attention`), grouped-query attention, embedding padding/
+max-norm/sparse options, ignored labels/class weights/label smoothing, parameter
+groups, and compute dtypes other than FP32 and the FP16 matrix mode.
+
+## Custom kernels inside the model
+
+A function the model calls can be backed by your own kernel (a Python `@kernel`,
+CUDA C/C++ or PTX), compiled by OpenAssembler and launched inside the model plan:
+
+```python
+from openassembler.ops import custom_op
+
+@custom_op("kernels/act.py:bias_gelu",
+           args=lambda x, bias, out: (x, bias, out, x.shape[0], x.shape[1]))
+def bias_gelu(x, bias):                      # the PyTorch reference
+    return torch.nn.functional.gelu(x + bias, approximate="tanh")
+```
+
+- Outside OpenAssembler the call runs the reference. During capture it becomes one
+  step; output shapes come from running the reference once on the CPU.
+- `block` (default 256), `grid` (default: cover the first output), `args` and `smem`
+  are values or functions of the inputs (`args` also receives the outputs). Without
+  `args`, kernel parameters named like the reference's parameters take those
+  inputs, the remaining pointers take the outputs, and an `n`/`size`/`count` integer
+  takes the output's element count.
+- Gradients: `backward="derive"` (default) differentiates the reference with native
+  kernels (it is recomputed during backward); `backward=<another custom_op>` launches
+  your backward kernel, called as `backward(grad, *inputs)` and returning one
+  gradient (or `None`) per input; `zero_outputs=True` zeroes outputs first for
+  kernels that accumulate with atomics; `backward=None` means inference only.
+- `custom_op(...)` also decorates a `torch.autograd.Function` class (pass
+  `reference=` when its forward cannot run on the CPU).
+- `--verify` compares each custom kernel with its own reference on the exact inputs
+  it received, then the whole model as usual; a wrong kernel is named directly.
+
+Without touching the model source, the same can be declared in `openassembler.toml`
+(expressions use the reference's parameter names and `out`/`out0`, `out1`, ...):
+
+```toml
+[[model.custom_ops]]
+replace = "model.py:swiglu"                  # a function or autograd.Function
+kernel = "kernels/swiglu.cu:swiglu"
+args = ["gate", "up", "out", "gate.numel()"]
+# grid, block, smem, zero_outputs, reference, name, backward = "derive"|"none"|<entry name>
+```
+
+[`testcases/04_custom_kernels_in_model`](../testcases/04_custom_kernels_in_model/)
+uses both forms with Python and CUDA C kernels and trains on an A100.
 
 ## Numerics
 

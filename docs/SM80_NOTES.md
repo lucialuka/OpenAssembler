@@ -157,3 +157,33 @@ A backend change needs exact numerical checks, valid disassembly, resource and
 occupancy limits, paired A100 timing in an independent held-out session, and
 counters for any claimed mechanism. Keep the conservative fallback outside the
 measured contracts, and never swap in a new winner after seeing held-out results.
+
+## Barriers after divergent loops (a hardware-only failure)
+
+`bar.sync` is aligned: a warp must reach it converged. A phase that contains a loop
+with per-thread trip counts (`for (j = tid; j < n; j += blockDim.x)` before
+`__syncthreads()`) leaves the warp split. ptxas wraps such a phase in
+`BSSY`/`BSYNC`; OA only did so for branch-only (acyclic) phases. On an A100 the
+barrier then released other warps before the late half of the warp had stored to
+shared memory, and they read whatever the previous kernel had left there: a CUDA C
+block softmax returned wrong rows only when it was the first kernel after a GEMM,
+deterministically, and the emulator (which reconverges implicitly and has no
+memory latency) agreed with the interpreter. Filling shared memory with garbage in
+a preceding kernel (`run --spec` with two steps) made every row fail and exposed
+it. Loop phases that are entered only at their start and leave only into the
+barrier are now reconverged like ptxas does, and a shared load/store keeps at
+least 6 issue cycles before the next `BAR.SYNC` (ptxas leaves 4+).
+
+**Lesson**: a kernel that passes `--verify` can still be wrong on hardware when it
+depends on convergence or latency; check shared-memory kernels on the A100 after
+dirtying shared memory, and against an independent reference.
+
+## Recording new instruction forms
+
+`tools/mine_forms.py` compiles PTX probes with ptxas, disassembles them and appends
+every instruction whose template key (mnemonic, modifiers, operand kinds) the
+encoder lacks to `specs/sm_80/arithmetic_templates.json`, copying the observed
+words unchanged. Field maps are cached in `specs/sm_80/synth_fieldmaps.json`, so
+encoding needs no toolkit afterwards. Forms ptxas never emits (for example
+`FSETP.LTU` with an immediate, because ptxas swaps operands) are avoided in
+instruction selection rather than synthesized.

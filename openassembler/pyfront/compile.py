@@ -122,11 +122,14 @@ place it can't is listed here (and nothing else is silently different):
           typing.Final numeric/tuple source values have bounded compile-time semantics. Local-package
           imports use an explicit source root (or the enclosing package), retain exact
           source/dependency/call identities, and execute no user module code.
-  Not supported (NotSupported with the line): any other call, lists/tuples/dicts,
-          strings, attribute access other than math./pyfront. intrinsics, augmented or
-          plain assignment to more than one target, f16/f64, atomics, recursion, nested
-          functions, lambdas, try/with, global/nonlocal. Integer bitwise operators are
-          supported; ** is not implemented.
+  Extensions (openassembler/pyfront/extras.py documents their numerics): f16/bf16/
+          i8/u8/i16/u16 storage arrays, the math library (sin/cos/tan/erf/floor/...),
+          conditional expressions, tuple assignment, ** (exact for constant integer
+          exponents), warp shuffles, laneid(), nctaid_*(), float atomic_add, atomic
+          max/min, and multi-dimensional shared arrays.
+  Not supported (NotSupported with the line): any other call, lists/dicts, strings,
+          attribute access other than math./pyfront. intrinsics, f16/f64 scalar
+          arithmetic, recursion, nested functions, lambdas, try/with, global/nonlocal.
 """
 
 from __future__ import annotations
