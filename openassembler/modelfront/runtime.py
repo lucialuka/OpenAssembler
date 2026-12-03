@@ -109,7 +109,14 @@ def validate_bundle(root, plan=None):
         if (elf.machine != EM_CUDA or elf.flags & 255 != 80 or set(texts) != {name}
                 or hashlib.sha256(texts[name]).hexdigest() != record.get("text_sha256")):
             raise ValueError("native tensor cubin has wrong architecture or unaccounted text")
+    if plan.get("custom_kernels") or ledger.get("custom_kernels"):
+        from .custom_runtime import validate_custom_ledger
+        validate_custom_ledger(root, plan, ledger, _file)
     return plan, ledger, raw
+
+
+def _block3(threads):
+    return tuple(threads) if isinstance(threads, (tuple, list)) else (threads, 1, 1)
 
 
 def save_weights(weights, plan, root):
@@ -330,6 +337,23 @@ class Runtime:
                 if record["launch"]["smem"] > 49152:
                     self._driver.ck(self._driver.cu.cuFuncSetAttribute(fn,8,record["launch"]["smem"]),"native tensor shared memory opt-in")
                 self._functions[name] = fn
+            for name, record in self.ledger.get("custom_kernels", {}).items():
+                binary = _file(self.root, record["module"]).read_bytes()
+                if hashlib.sha256(binary).hexdigest() != record["cubin_sha256"]:
+                    raise ValueError("custom kernel module changed before loading")
+                module = self._driver.load(binary)
+                self._tensor_modules.append(module)
+                fn = self._driver.function(module, name)
+                attrs = self._driver.func_attrs(fn)
+                if attrs.get("binary_version") != 80 or attrs.get("num_regs") != record["registers"]:
+                    raise ValueError("loaded custom kernel resources differ from their ledger")
+                smem = max((s["attrs"]["smem"] for s in self.steps if s.get("custom") and s["entry"] == name), default=0)
+                if smem > 49152:
+                    self._driver.ck(self._driver.cu.cuFuncSetAttribute(fn, 8, smem), "custom kernel shared memory opt-in")
+                self._functions[name] = fn
+                self._kernel_records[name] = {**record, "signature": {"op": "custom", "kernel": record["kernel"],
+                                                                      "source": record["source"]},
+                                              "launch": {"smem": smem}}
             external = {s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
             layout = self.plan.get('storage')
             if layout is None:
@@ -437,9 +461,42 @@ class Runtime:
         self._driver.ck(self._driver.cu.cuLaunchKernel(function, gx, gy, gz, threads, 1, 1, smem,
                                                        self._stream_handle, block[0], None), "native model launch")
 
+    def _launch_custom(self, step, values):
+        if not getattr(self._thread, "bound", False):
+            with self._launching():
+                return self._launch_custom(step, values)
+        from .custom_runtime import words as custom_words
+        attrs = step["attrs"]
+        output = values[step["output"]]
+        words = custom_words(step, values, output)
+        launch = {"grid": attrs["grid"], "threads": attrs["block"], "smem": attrs["smem"]}
+        record = self._kernel_records[step["entry"]]
+        prepared = (self._functions[step["entry"]], *attrs["grid"], tuple(attrs["block"]), attrs["smem"],
+                    {"entry": step["entry"], "compiled_by": "openassembler", "custom_op": attrs.get("name"),
+                     "cubin_sha256": record["cubin_sha256"], "text_sha256": record["text_sha256"],
+                     "launch": launch})
+        key = (step["entry"], *words)
+        block = self._parameter_blocks.get(key)
+        if block is None:
+            if len(self._parameter_blocks) >= 4096:
+                self._parameter_blocks.clear()
+            values_array = (C.c_uint64 * len(words))(*words)
+            base = C.addressof(values_array)
+            block = ((C.c_void_p * len(words))(*range(base, base + 8 * len(words), 8)), values_array)
+            self._parameter_blocks[key] = block
+        self.launches.append(prepared[-1])
+        pending = getattr(self._thread, "pending", None)
+        if pending is not None:
+            pending.append((key, prepared, block))
+            return
+        bx, by, bz = _block3(prepared[4])
+        self._driver.ck(self._driver.cu.cuLaunchKernel(prepared[0], *attrs["grid"], bx, by, bz, attrs["smem"],
+                                                       self._stream_handle, block[0], None), "custom kernel launch")
+
     def _issue(self, pending):
         for _, (function, gx, gy, gz, threads, smem, _), block in pending:
-            self._driver.ck(self._driver.cu.cuLaunchKernel(function, gx, gy, gz, threads, 1, 1, smem,
+            bx, by, bz = _block3(threads)
+            self._driver.ck(self._driver.cu.cuLaunchKernel(function, gx, gy, gz, bx, by, bz, smem,
                                                            self._stream_handle, block[0], None), "native model launch")
 
     def _drain(self):
@@ -546,6 +603,10 @@ class Runtime:
             if step["phase"] == phase:
                 if step.get('alias'):
                     values[step['output']] = values[step['inputs'][0]].view(self.specs[step['output']]['shape'])
+                elif step.get("custom"):
+                    if step.get("zero_entry"):
+                        self._launch(self.kernels[step["zero_entry"]], [], values[step["output"]])
+                    self._launch_custom(step, values)
                 elif step.get("tensor"):
                     recipe = self.recipes[step["entry"]]
                     bindings = {f"a{i}":values[name] for i,name in enumerate(step["inputs"])}

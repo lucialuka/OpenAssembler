@@ -7,6 +7,7 @@ Unsupported operations fail with their FX node instead of falling back.
 from __future__ import annotations
 
 import copy
+import inspect
 import math
 import operator
 from pathlib import Path
@@ -19,10 +20,11 @@ class ModelGraphError(ValueError):
 def _node_error(node, message):
     import re
     frames = re.findall(r'File "([^"]+)", line (\d+), in ([^\n]+)', node.meta.get('stack_trace', ''))
-    own = Path(__file__).resolve()
+    package = Path(__file__).resolve().parents[1]
     for filename, line, function in reversed(frames):
         normalized = filename.replace('\\', '/')
-        if '/torch/' not in normalized and Path(filename).resolve() != own:
+        if '/torch/' not in normalized and not Path(filename).resolve().is_relative_to(package) \
+                and not filename.startswith('<'):
             return f'{filename}:{line} in {function}: {message}'
     return message
 
@@ -100,7 +102,7 @@ def flatten_outputs(plan, actual):
     return result
 
 
-def capture_model(model, example_inputs, *, math_mode="fp32"):
+def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
     Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
@@ -149,11 +151,32 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
     captured = copy.deepcopy(model)
     before_state = {name: value.detach().clone() for name, value in
                     [*captured.named_parameters(), *captured.named_buffers()]}
+    from openassembler.ops import CustomOp
+    autograd_functions = []
+    original_apply = torch.autograd.Function.apply.__func__
+
+    def observed_apply(cls, *args, **kwargs):
+        # A custom autograd.Function's forward is traced like any code; its own
+        # backward is never seen. Record where, so training can refuse it.
+        if not getattr(cls, "_openassembler_custom_op", None):
+            import traceback
+            frames = [f for f in traceback.extract_stack()[:-1]
+                      if '/torch/' not in f.filename.replace('\\', '/') and 'openassembler' not in Path(f.filename).parts]
+            where = f"{frames[-1].filename}:{frames[-1].lineno}" if frames else "?"
+            entry = {"name": cls.__qualname__, "where": where}
+            if entry not in autograd_functions:
+                autograd_functions.append(entry)
+        return original_apply(cls, *args, **kwargs)
+
     try:
         # Never execute shape propagation against the caller's mutable state.
         tracer = torch.fx.Tracer()
         tracer.record_stack_traces = True
-        traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        torch.autograd.Function.apply = classmethod(observed_apply)
+        try:
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+        finally:
+            torch.autograd.Function.apply = classmethod(original_apply)
     except Exception as exc:
         import traceback
         frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
@@ -207,7 +230,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                                                         "statistics; training-mode batch statistics and running-stat "
                                                         "updates are not lowered yet (call model.eval() or freeze BN)"))
         elif node.op == "call_function":
-            supported = node.target in function_ops or node.target in shape_ops
+            supported = node.target in function_ops or node.target in shape_ops or isinstance(node.target, CustomOp)
         elif node.op == "call_method":
             supported = node.target in methods
         if not supported:
@@ -238,6 +261,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                                  "numerical_domain": "finite FP32 arithmetic; matrix operands must remain finite after FP16 rounding"})
     if any(x.dtype != torch.float32 for x in example_inputs):
         plan["contract"]["input_dtype"] = "declared per input: f32, i64 indices, bool masks"
+    if autograd_functions:
+        plan["autograd_functions"] = autograd_functions
     values, constants, aliases = {}, {}, {}
     trainable = set()
     reserved_names = {node.name for node in traced.graph.nodes}
@@ -354,6 +379,158 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
             return {"dict": {k: structure(v) for k, v in value.items()}}
         raise ModelGraphError("model outputs must contain tensors, tuples, lists or string-keyed dictionaries")
 
+    compiled_kernels = {}
+
+    def lower_custom(node):
+        from . import custom
+        op = node.target
+        if math_mode != "fp32":
+            fail(node, "custom_op kernels require math='fp32'")
+        try:
+            signature = inspect.signature(op.reference)
+            bound = signature.bind(*node.args, **node.kwargs)
+            bound.apply_defaults()
+        except (TypeError, ValueError) as error:
+            if node.kwargs:
+                fail(node, f"custom_op {op.name}: {error}")
+            signature, bound = None, None
+        if signature is None or any(p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+                                    for p in signature.parameters.values()):
+            if node.kwargs:
+                fail(node, f"custom_op {op.name}: pass arguments positionally to a *args reference")
+            arguments = list(node.args)
+        else:
+            arguments = [bound.arguments[name] for name in signature.parameters]
+        call, inputs, input_specs = [], [], []
+        for value in arguments:
+            resolved = resolve(value)
+            if isinstance(value, torch.fx.Node) and isinstance(resolved, str) and resolved in plan["buffers"]:
+                if resolved not in inputs:
+                    inputs.append(resolved)
+                    input_specs.append(dict(plan["buffers"][resolved]))
+                call.append(("tensor", inputs.index(resolved)))
+            elif resolved is None or type(resolved) in (int, float, bool) or (
+                    isinstance(resolved, (tuple, list)) and all(type(x) in (int, float, bool) for x in resolved)):
+                call.append(("const", resolved))
+            else:
+                fail(node, f"custom_op {op.name}: arguments must be tensors or Python numbers")
+        meta = node.meta.get("tensor_meta")
+        metas = [meta] if hasattr(meta, "shape") else list(meta or ())
+        if not metas or any(not hasattr(m, "shape") or m.dtype != torch.float32 for m in metas):
+            fail(node, f"custom_op {op.name}: the reference must return one FP32 tensor or a tuple of FP32 tensors")
+        output_specs = [{"shape": list(m.shape), "dtype": "f32"} for m in metas]
+        if any(type(d) is not int or d <= 0 for spec in output_specs for d in spec["shape"]):
+            fail(node, f"custom_op {op.name}: outputs need static positive shapes")
+        try:
+            if id(op) not in compiled_kernels:
+                compiled_kernels[id(op)] = custom.compile_kernel(op, source_root or Path.cwd())
+            kernel = compiled_kernels[id(op)]
+            launch = custom.bind_launch(op, kernel, call, input_specs, output_specs)
+        except custom.CustomOpError as error:
+            fail(node, str(error))
+        counts = [math.prod(spec["shape"]) for spec in output_specs]
+        offsets, total = [], 0
+        for count in counts:
+            offsets.append(total)
+            total += -(-count // 4) * 4                    # keep every output 16-byte aligned
+        multiple = len(output_specs) > 1
+        out = fresh("custom_outputs", [total]) if multiple else buffer(node.name, output_specs[0]["shape"])
+        for word in launch["args"]:
+            if "out" in word:
+                word["out"] = offsets[word["out"]] * 4
+        plan.setdefault("custom_kernels", {})[kernel["entry"]] = {
+            key: kernel[key] for key in ("ptx", "source", "kernel", "language", "params")}
+        attrs = {"entry": kernel["entry"], "name": op.name, **launch,
+                 "call": [list(item) for item in call]}
+        custom.LIVE_OPS[kernel["entry"]] = op
+        try:
+            attrs["backward"] = custom_backward(op, node, call, inputs, input_specs, output_specs)
+        except custom.CustomOpError as error:
+            fail(node, str(error))
+        emit("custom", inputs, out, attrs)
+        if not multiple:
+            return out
+        from .kernels_coverage import normalize_index
+        parts = []
+        for j, (spec, offset, count) in enumerate(zip(output_specs, offsets, counts)):
+            selected, index = normalize_index([total], (slice(offset, offset + count),))
+            flat = emit("basic_slice", [out], fresh("custom_output", selected), {"index": index})
+            parts.append(view([flat], buffer(f"{node.name}_{j}", spec["shape"])) if len(spec["shape"]) != 1
+                         else flat)
+        return tuple(parts)
+
+    def custom_backward(op, node, call, inputs, input_specs, output_specs):
+        from . import custom
+        if op.backward is None:
+            return None
+        if op.backward == "derive":
+            if len(output_specs) != 1:
+                return {"unavailable": f"custom_op {op.name}: backward='derive' supports one output; "
+                                       "pass backward=<a backward custom_op>"}
+            generator = torch.Generator().manual_seed(1234)
+            examples = [torch.randn(spec["shape"], generator=generator) * 0.5 if spec.get("dtype", "f32") == "f32"
+                        else torch.zeros(spec["shape"], dtype=torch.int64 if spec["dtype"] == "i64" else torch.bool)
+                        for spec in input_specs]
+            region_id = str(len(plan.get("custom_regions", {})))
+            region = custom.capture_reference(op, call, examples, f"_oa_custom{region_id}_")
+            clash = set(region["buffers"]) & set(plan["buffers"])
+            if clash:
+                raise custom.CustomOpError(f"custom_op {op.name}: internal buffer names collide: {sorted(clash)[:3]}")
+            plan["buffers"].update(region["buffers"])
+            plan.setdefault("custom_regions", {})[region_id] = region
+            return {"derive": region_id}
+        backward = op.backward
+        if len(output_specs) != 1:
+            return {"unavailable": f"custom_op {op.name}: backward kernels support one output for now"}
+        uses_outputs = custom.backward_call(op, input_specs, output_specs)
+        generator = torch.Generator().manual_seed(4321)
+        def example(spec):
+            if spec.get("dtype", "f32") == "f32":
+                return torch.randn(spec["shape"], generator=generator)
+            return torch.zeros(spec["shape"], dtype=torch.int64 if spec["dtype"] == "i64" else torch.bool)
+        sample = [example(s) for s in (*output_specs, *input_specs, *(output_specs if uses_outputs else ()))]
+        call_values = [sample[len(output_specs) + item[1]] if item[0] == "tensor" else item[1] for item in call]
+        reference_args = sample[:len(output_specs)] + call_values + (sample[len(output_specs) + len(input_specs):]
+                                                                     if uses_outputs else [])
+        if len(reference_args) != len(output_specs) + len(call) + (len(output_specs) if uses_outputs else 0):
+            raise custom.CustomOpError(f"custom_op {op.name}: backward call does not match the forward call")
+        with torch.no_grad():
+            result = backward.reference(*reference_args)
+        result = list(result) if isinstance(result, (tuple, list)) else [result]
+        if len(result) != len(call):
+            raise custom.CustomOpError(f"custom_op {op.name}: backward {backward.name} must return one gradient "
+                                       f"(or None) per forward argument ({len(call)}), got {len(result)}")
+        grad_for = []
+        for position, (item, gradient) in enumerate(zip(call, result)):
+            if gradient is None:
+                continue
+            if item[0] != "tensor" or input_specs[item[1]].get("dtype", "f32") != "f32":
+                raise custom.CustomOpError(f"custom_op {op.name}: backward returned a gradient for argument "
+                                           f"{position}, which is not an FP32 tensor")
+            if (not isinstance(gradient, torch.Tensor) or list(gradient.shape) != input_specs[item[1]]["shape"]
+                    or gradient.dtype != torch.float32):
+                raise custom.CustomOpError(f"custom_op {op.name}: gradient {position} must be FP32 with the "
+                                           f"argument's shape {input_specs[item[1]]['shape']}")
+            if item[1] not in grad_for:
+                grad_for.append(item[1])
+        if not grad_for:
+            return None
+        backward_inputs = [*output_specs, *input_specs, *(output_specs if uses_outputs else ())]
+        backward_call_items = ([("tensor", j) for j in range(len(output_specs))]
+                               + [("tensor", len(output_specs) + item[1]) if item[0] == "tensor" else item
+                                  for item in call]
+                               + ([("tensor", len(output_specs) + len(input_specs) + j)
+                                   for j in range(len(output_specs))] if uses_outputs else []))
+        gradient_specs = [{"shape": input_specs[i]["shape"], "dtype": "f32"} for i in grad_for]
+        if id(backward) not in compiled_kernels:
+            compiled_kernels[id(backward)] = custom.compile_kernel(backward, source_root or Path.cwd())
+        bkernel = compiled_kernels[id(backward)]
+        launch = custom.bind_launch(backward, bkernel, backward_call_items, backward_inputs, gradient_specs)
+        plan.setdefault("custom_kernels", {})[bkernel["entry"]] = {
+            key: bkernel[key] for key in ("ptx", "source", "kernel", "language", "params")}
+        return {"kernel": {"entry": bkernel["entry"], "name": backward.name, **launch},
+                "grad_for": grad_for, "uses_outputs": uses_outputs}
+
     input_index = 0
     for node in traced.graph.nodes:
         if node.op == "placeholder":
@@ -469,6 +646,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32"):
                 parts.append(emit("basic_slice",[x],fresh("split",selected),{"index":index}))
                 start += length
             values[node] = tuple(parts)
+            continue
+        if node.op == "call_function" and isinstance(node.target, CustomOp):
+            values[node] = lower_custom(node)
             continue
         dims = shape(node)
         name = buffer(node.name, dims)
@@ -1126,6 +1306,8 @@ def _differentiate(plan, trainable):
             for arg, dims in zip(args, shapes):
                 accumulate(arg, emit("slice_axis", [dy], dims, {"axis": axis, "start": start}))
                 start += dims[axis]
+        elif op == "custom":
+            _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate)
         elif op == "add":
             for name in args:
                 accumulate(name, dy)
@@ -1146,6 +1328,63 @@ def _differentiate(plan, trainable):
                 parameter_grads[name] = grads[name]
     plan["backward"] = {"steps": steps, "seed_grads": seeds,
                         "grad_inputs": input_grads, "grad_parameters": parameter_grads}
+
+
+def _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate):
+    """Backward of a custom kernel step: a backward kernel, or the recomputed and
+    differentiated reference sub-plan."""
+    attrs, args = step["attrs"], step["inputs"]
+    mode = attrs.get("backward")
+    if mode is None or "unavailable" in mode:
+        reason = (mode or {}).get("unavailable") or f"custom_op {attrs['name']} has backward=None (inference only)"
+        plan.setdefault("backward_unavailable", [])
+        if reason not in plan["backward_unavailable"]:
+            plan["backward_unavailable"].append(reason)
+        return
+    if "derive" in mode:
+        region = plan["custom_regions"][mode["derive"]]
+        mapping = dict(zip(region["inputs"], args))
+        mapping.update({seed: dy for seed in region["seeds"].values()})
+        name = lambda value: mapping.get(value, value)  # noqa: E731
+        # Recompute only the forward values the region's backward reads.
+        needed = {x for sub in region["backward"] for x in sub["inputs"]}
+        recompute = []
+        for sub in reversed(region["steps"]):
+            if sub["output"] in needed:
+                recompute.append(sub)
+                needed.update(sub["inputs"])
+        for sub in [*reversed(recompute), *region["backward"]]:
+            steps.append({**sub, "inputs": [name(x) for x in sub["inputs"]], "output": name(sub["output"])})
+        for original, gradient in region["grad_inputs"].items():
+            accumulate(mapping[original], name(gradient))
+        return
+    kernel = mode["kernel"]
+    out = step["output"]
+    inputs = [dy, *args, *([out] if mode["uses_outputs"] else [])]
+    shapes = [plan["buffers"][args[i]]["shape"] for i in mode["grad_for"]]
+    if len(shapes) == 1:
+        gradient = fresh("custom", shapes[0])
+        steps.append({"kernel": "custom", "inputs": inputs, "output": gradient,
+                      "attrs": {**kernel, "backward": None, "role": "backward"}})
+        accumulate(args[mode["grad_for"][0]], gradient)
+        return
+    counts = [math.prod(shape) for shape in shapes]
+    offsets, total = [], 0
+    for count in counts:
+        offsets.append(total)
+        total += -(-count // 4) * 4
+    packed = fresh("custom_packed", [total])
+    words = [{**w, "out": offsets[w["out"]] * 4} if "out" in w else w for w in kernel["args"]]
+    steps.append({"kernel": "custom", "inputs": inputs, "output": packed,
+                  "attrs": {**kernel, "args": words, "backward": None, "role": "backward"}})
+    from .kernels_coverage import normalize_index
+    for index, shape, offset, count in zip(mode["grad_for"], shapes, offsets, counts):
+        selected, key = normalize_index([total], (slice(offset, offset + count),))
+        flat = emit("basic_slice", [packed], selected, {"index": key})
+        if len(shape) != 1:
+            flat = emit("copy", [flat], shape)
+            steps[-1]["view"] = True
+        accumulate(args[index], flat)
 
 
 def append_training(plan, *, learning_rate=0.001, loss="mse"):

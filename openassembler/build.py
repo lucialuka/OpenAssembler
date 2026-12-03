@@ -361,7 +361,9 @@ def sanity_check_listing(section_text: str, code) -> str | None:
     be the one we encoded (branch targets are renamed by nvdisasm, so those lines
     legitimately differ, and nvdisasm prints an f32 immediate we wrote as raw bits,
     FADD R3, R3, 0x3f800000, as its value, 1). Returns a warning or None."""
-    norm = lambda s: re.sub(r"\s+", "", s).replace("+0x0]", "]")  # noqa: E731
+    # nvdisasm prints IMAD aliases (IMAD.SHL / IMAD.IADD / IMAD.MOV) for the same word.
+    norm = lambda s: re.sub(r"^IMAD\.(SHL|IADD|MOV)(\.U32)?", "IMAD",  # noqa: E731
+                            re.sub(r"\s+", "", s).replace("+0x0]", "]"))
 
     def same(w: str, g: str) -> bool:
         if norm(w) == norm(g):

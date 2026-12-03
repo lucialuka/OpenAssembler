@@ -71,11 +71,16 @@ def _cacheable(relative):
         return path.suffix in ('.cubin','.sass')
     if len(path.parts)==3 and path.parts[0]=='native_tensor':
         return path.name in ('native.cubin','native.sass','kernel.ptx')
+    if path.parts[:1]==('native_custom',):
+        if len(path.parts)==3:return path.name=='kernel.ptx'
+        if len(path.parts)==5 and path.parts[2]=='build' and path.parts[3] in ('cubin','sass'):
+            return path.suffix in ('.cubin','.sass')
     return False
 
 
 def _remove_donor_artifacts(output,ledger):
-    owned={ledger['cubin'],*(row['module'] for row in ledger.get('tensor_kernels',{}).values())}
+    owned={ledger['cubin'],*(row['module'] for row in ledger.get('tensor_kernels',{}).values()),
+           *(row['module'] for row in ledger.get('custom_kernels',{}).values())}
     for path in output.rglob('*.cubin'):
         relative=path.relative_to(output).as_posix()
         if path.is_file() and not path.is_symlink() and relative not in owned:path.unlink()

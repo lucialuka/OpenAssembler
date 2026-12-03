@@ -170,7 +170,7 @@ class Driver:
         try:
             for function, grid, threads, smem, params in launches:
                 node = C.c_void_p()
-                spec = KernelNodeParams(function, *grid, threads, 1, 1, smem, C.cast(params, C.c_void_p), None)
+                spec = KernelNodeParams(function, *grid, *_block3(threads), smem, C.cast(params, C.c_void_p), None)
                 dependencies = (C.c_void_p * 1)(previous) if previous is not None else None
                 self.ck(self.cu.cuGraphAddKernelNode(C.byref(node), graph, dependencies, int(previous is not None),
                                                      C.byref(spec)), "cuGraphAddKernelNode")
@@ -184,7 +184,7 @@ class Driver:
         return graph, executable, nodes
 
     def set_kernel_node(self, executable, node, function, grid, threads, smem, params):
-        spec = KernelNodeParams(function, *grid, threads, 1, 1, smem, C.cast(params, C.c_void_p), None)
+        spec = KernelNodeParams(function, *grid, *_block3(threads), smem, C.cast(params, C.c_void_p), None)
         self.ck(self.cu.cuGraphExecKernelNodeSetParams(executable, node, C.byref(spec)), "cuGraphExecKernelNodeSetParams")
 
     def launch_graph(self, executable, stream) -> None:
@@ -498,3 +498,8 @@ class Cublas:
                                     C.byref(self.zero), c, ldc)
         if r:
             raise RuntimeError(f"cublasSgemm: {r}")
+
+
+def _block3(threads):
+    """A launch's block as (x, y, z); an int means a one-dimensional block."""
+    return tuple(threads) if isinstance(threads, (tuple, list)) else (threads, 1, 1)

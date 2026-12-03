@@ -298,6 +298,17 @@ def prepare(plan):
                 steps.append({**step, 'phase': phase, 'alias': True})
                 available.add(output)
                 continue
+            if step["kernel"] == "custom":
+                from .custom_runtime import validate_custom_step
+                validate_custom_step(plan, step, specs)
+                entry = {**step, "phase": phase, "entry": step["attrs"]["entry"], "custom": True}
+                if step["attrs"].get("zero_outputs"):
+                    zero = emit_kernel("fill", [], specs[output], {"value": 0.0})
+                    kernels[zero.name] = zero
+                    entry["zero_entry"] = zero.name
+                steps.append(entry)
+                available.add(output)
+                continue
             kernel = emit_kernel(step["kernel"], [specs[x] for x in names], specs[output], step.get("attrs"))
             if recipes and step["kernel"] in ("linear", "linear_dx", "linear_dw", "bmm", "bmm_dx", "bmm_dw"):
                 from .kernels_tensor import emit_tensor_recipe
@@ -422,6 +433,9 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
               "cubin": cubin_path.relative_to(root).as_posix(), "cubin_sha256": hashlib.sha256(raw).hexdigest(),
               "kernels": records, "steps": steps,
               "numerical_contract": "FP32 storage; FP32 FMA matrix accumulation in K order; deterministic parallel reductions; finite bounded inputs; no tensor-core substitution"}
+    if plan.get("custom_kernels"):
+        from .custom_runtime import build_custom_kernels
+        ledger["custom_kernels"] = build_custom_kernels(root, plan, sass_listings=sass_listings)
     recipes = tensor_recipes(plan,specs)
     if recipes:
         from .kernels_tensor import build_tensor_kernels

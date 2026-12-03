@@ -828,7 +828,7 @@ def dispatch(args: argparse.Namespace) -> int:
         return 0
     except (ValueError, OSError, ProjectError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        _save_failure(args, str(exc))
+        _save_failure(args, str(exc), details=getattr(exc, 'details', None))
         return 1
     except Exception as exc:
         import traceback
@@ -837,10 +837,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return 1
 
 
-def _save_failure(args, error, rc=1):
+def _save_failure(args, error, rc=1, details=None):
     from openassembler.diagnostics import save_failure
     try:
-        path = save_failure(args, error, rc)
+        path = save_failure(args, error, rc, details=details)
         if path is not None:
             print(f'build diagnostic: {path}', file=sys.stderr)
     except Exception as exc:

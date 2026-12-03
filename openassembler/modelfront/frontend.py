@@ -140,6 +140,10 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')
     values['execution'] = execution
+    if model.get('autograd_functions', 'error') not in ('error', 'differentiate'):
+        raise ModelError('model.autograd_functions must be "error" or "differentiate"')
+    if 'autograd_functions' in model:
+        values['autograd_functions'] = model['autograd_functions']
     if type(model.get('sass_listings', True)) is not bool:
         raise ModelError('model.sass_listings must be true or false')
     values['sass_listings'] = model.get('sass_listings', True)
@@ -160,6 +164,55 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     if type(values['budget']) not in (int, float) or not 30 <= values['budget'] <= 1800:
         raise ModelError('model.budget must be in [30, 1800] seconds')
     return values
+
+
+def verification_failure(report: dict, config: dict, out_dir: Path | None = None) -> ModelError:
+    """Explain which checks disagreed with the CPU PyTorch reference, and why that
+    usually happens; the full list goes to compile-error.json."""
+    checks = report.get('checks', [])
+    failed = [c for c in checks if not c.get('passed', True)]
+    first = {}
+    for check in failed:
+        iteration, _, name = check.get('name', '').partition('/')
+        first.setdefault(name, (iteration, check))
+    earliest = min((int(i) for i, _ in first.values() if i.isdigit()), default=0)
+    early = {name.split('/')[0] for name, (i, _) in first.items() if i == str(earliest)}
+    hints = []
+    wrong_ops = sorted(name.split('/', 1)[1] for name in first if name.startswith('custom_op/'))
+    if wrong_ops:
+        hints.append(f"custom_op kernel {', '.join(wrong_ops)} differs from its own PyTorch reference on the same "
+                     "inputs: fix the kernel (or the args/grid/block it is launched with) or the reference")
+    if 'output' in early or 'loss' in early:
+        hints.append('the forward pass already differs: compare the operations near the first failing output '
+                     '(a custom_op kernel that does not match its reference, or an operation whose numerics '
+                     'differ, e.g. tanh-approximate vs exact GELU); if max_abs is tiny, loosen rtol/atol')
+    elif early & {'gradient', 'input_gradient'}:
+        hints.append('outputs match but gradients differ: a custom autograd.Function or backward kernel whose '
+                     'backward is not the derivative of its forward, or a reduction long enough that FP32 '
+                     'summation order matters (loosen rtol/atol)')
+    elif early & {'parameter', 'optimizer'}:
+        hints.append('outputs and gradients match but optimizer updates differ: Adam/AdamW divides by sqrt(v), '
+                     'so a parameter whose true gradient is ~0 (e.g. the key part of a qkv bias) turns rounding '
+                     'noise into large steps; drop that bias, or loosen atol')
+    hints.append(f"each check compares the A100 result with a CPU PyTorch run within rtol={config.get('rtol')}, "
+                 f"atol={config.get('atol')} (set rtol/atol in [model])")
+    order = {'custom_op': 0, 'output': 1, 'loss': 2, 'input_gradient': 3, 'gradient': 4}
+    rows = sorted(first.items(), key=lambda item: (int(item[1][0]) if item[1][0].isdigit() else 0,
+                                                   order.get(item[0].split('/')[0], 5), item[0]))
+    lines = [f"native model verification failed: {len(failed)} of {len(checks)} checks disagree with the CPU "
+             f"PyTorch reference ({len(first)} distinct tensors)"]
+    for name, (iteration, check) in rows[:12]:
+        detail = (f"shape {check.get('actual_shape')} vs {check.get('expected_shape')}" if 'actual_shape' in check
+                  else f"{check.get('mismatches')} of {check.get('elements')} elements, max |diff| {check.get('max_abs', 0):.3g}")
+        lines.append(f"  step {iteration}: {name}: {detail}")
+    if len(rows) > 12:
+        lines.append(f"  ... and {len(rows) - 12} more")
+    lines += [f"hint: {hint}" for hint in hints]
+    error = ModelError("\n".join(lines))
+    error.details = {'failed_checks': failed[:500], 'failed_count': len(failed), 'total_checks': len(checks),
+                     'first_failure_by_tensor': {name: check for name, (_, check) in first.items()},
+                     'hints': hints, 'rtol': config.get('rtol'), 'atol': config.get('atol')}
+    return error
 
 
 def _request(request: dict, config: dict) -> dict:
@@ -251,7 +304,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                        'source_digest': source_digest(files),
                        'source': base64.b64encode(pack(files)).decode()}, config)
     if result.get('report', {}).get('passed') is False:
-        raise ModelError('native model verification failed; failed artifacts were not published')
+        raise verification_failure(result['report'], config, out_dir)
     artifacts = base64.b64decode(result['artifacts'], validate=True)
     # Validate in isolation before publishing. The model artifact tree owns its
     # output directory; unrelated native builds and user files are never retired.

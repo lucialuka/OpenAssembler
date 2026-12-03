@@ -59,7 +59,7 @@ def inspect_source(source: Path, out_dir: Path | None = None) -> dict:
     }
 
 
-def save_failure(args, error: str, rc: int = 1) -> Path | None:
+def save_failure(args, error: str, rc: int = 1, details: dict | None = None) -> Path | None:
     """Collect coverage and errors without copying source files or environment values."""
     if args.cmd not in ("compile", "cnr") or getattr(args, "dry_run", False):
         return None
@@ -88,6 +88,7 @@ def save_failure(args, error: str, rc: int = 1) -> Path | None:
         "coverage": coverage,
         "failed_sources": getattr(args, "_failed_sources", []),
         "build_errors": errors,
+        **({"verification": details} if details else {}),
         "next_step": "Review the error and coverage, then attach this report and a minimal reproducer "
         "to an OpenAssembler bug report. No issue has been submitted.",
     }

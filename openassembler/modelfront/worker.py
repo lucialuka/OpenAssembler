@@ -72,6 +72,52 @@ def _model(root: Path, config: dict):
     return model.train(config['mode'] == 'training')
 
 
+def _custom_op_checks(plan: dict, runtime, config: dict) -> list:
+    """Compare every custom kernel's output with its own PyTorch reference, on the
+    exact inputs it received on the GPU, so a wrong kernel is named directly."""
+    import torch
+    from .custom import LIVE_OPS
+    values = getattr(runtime, '_last', None) or {}
+    checks = []
+    for step in plan.get('steps', []):
+        if step.get('kernel') != 'custom' or step['attrs'].get('entry') not in LIVE_OPS:
+            continue
+        op = LIVE_OPS[step['attrs']['entry']]
+        if any(name not in values for name in step['inputs']) or step['output'] not in values:
+            continue
+        tensors = [values[name].detach().cpu().clone() for name in step['inputs']]
+        arguments = [tensors[i] if kind == 'tensor' else i for kind, i in step['attrs'].get('call', [])]
+        with torch.no_grad():
+            expected = op.reference(*arguments)
+        expected = expected if isinstance(expected, (tuple, list)) else (expected,)
+        actual = values[step['output']].detach().cpu().reshape(-1)
+        offset = 0
+        for index, value in enumerate(expected):
+            count = value.numel()
+            piece = actual[offset:offset + count].reshape(value.shape) if len(expected) > 1 else actual.reshape(value.shape)
+            label = f"0/custom_op/{op.name}" + (f"[{index}]" if len(expected) > 1 else '')
+            checks.append(_check(piece, value, label, config))
+            offset += -(-count // 4) * 4
+    return checks
+
+
+def _check_training_contract(plan: dict, config: dict) -> None:
+    """Refuse a training build whose gradients OpenAssembler cannot honour."""
+    if config['mode'] != 'training':
+        return
+    if plan.get('backward_unavailable'):
+        raise ValueError('; '.join(plan['backward_unavailable']) + '. Training needs a gradient for every '
+                         'custom op: use backward="derive" or give a backward custom_op')
+    functions = plan.get('autograd_functions', [])
+    if functions and config.get('autograd_functions', 'error') != 'differentiate':
+        names = ', '.join(f"{f['name']} (called at {f['where']})" for f in functions)
+        raise ValueError(f'custom torch.autograd.Function {names}: OpenAssembler traces its forward and '
+                         'differentiates that itself, so your backward would be ignored. Decorate the Function '
+                         'with openassembler.ops.custom_op (your forward/backward kernels, or backward="derive"), '
+                         'or set autograd_functions = "differentiate" in [model] if its backward is exactly the '
+                         'derivative of its forward')
+
+
 def _examples(config: dict, iteration: int = 0):
     import torch
     generator = torch.Generator(device='cpu').manual_seed(config['seed'] + 103 * iteration)
@@ -138,6 +184,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
     from .profiling import audit_profile
     checks, times, launches, guards, audits, device_times = [], [], [], [], [], []
     replay = None
+    custom_checks = []
     stable_inputs, stable_target = None, None
     replay_prepare_ms = 0.0
     try:
@@ -146,6 +193,13 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 runtime.poison_workspace()
             cpu = [x.requires_grad_(config['mode'] == 'training' and verify and x.dtype == torch.float32) for x in _examples(config, iteration)]
             tensors = {spec['name']: value.to('cuda') for spec, value in zip(plan['inputs'], cpu)}
+            if (verify and iteration == 0 and config.get('execution', 'direct') == 'direct'
+                    and any(step.get('kernel') == 'custom' for step in plan.get('steps', []))):
+                # One extra forward, before any update, to check each custom kernel alone.
+                runtime.forward({name: value.detach() for name, value in tensors.items()})
+                torch.cuda.synchronize()
+                custom_checks = _custom_op_checks(plan, runtime, config)
+                runtime.discard_tape()
             if config.get('execution', 'direct') == 'cuda_graph':
                 if stable_inputs is None:
                     stable_inputs = tensors
@@ -290,6 +344,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         profiles['iterations_before_first_profile'] = sampled[0] if sampled else None
         profiles['warmup_scope'] = 'preceding requested iterations, no extra warmup or optimizer updates; zero means no warmup'
         unprofiled = [i for i in range(config['steps']) if i not in sampled]
+        checks[:0] = custom_checks
         return {'schema': 1, 'backend': 'openassembler', 'mode': config['mode'],
                 'passed': all(c['passed'] for c in checks), 'verified': verify,
                 'checks': checks, 'iterations': config['steps'], 'host_step_ms': times,
@@ -335,8 +390,9 @@ def process(request: dict) -> dict:
                 examples_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
                 with _cpu_capture():
-                    plan = capture_model(model, examples, math_mode=config['math'])
+                    plan = capture_model(model, examples, math_mode=config['math'], source_root=source)
                 capture_ms = (time.perf_counter()-started)*1000
+                _check_training_contract(plan, config)
                 if config.get('optimizer_fusion',False):plan['optimizer_fusion']=True
                 if config.get('loss','mse')!='mse':plan['loss']=config['loss']
                 if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
