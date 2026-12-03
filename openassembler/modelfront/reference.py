@@ -174,7 +174,7 @@ class CPUReference:
             elif op == "slice_axis":
                 result = xs[0].narrow(attrs["axis"], attrs["start"], dims[attrs["axis"]]).contiguous()
             elif op == "fill":
-                result = torch.full(dims, attrs.get("value", 1.0), dtype=torch.float32)
+                result = torch.full(dims, float(attrs.get("value", 1.0)), dtype=torch.float32)
             elif op == "mse":
                 result = ((xs[0] - xs[1]) ** 2).mean().reshape(dims)
             elif op == "mse_grad":

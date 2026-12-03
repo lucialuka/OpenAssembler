@@ -43,11 +43,22 @@ def _attribute(module, target):
     return module
 
 
+# Tensors created inside forward (torch.arange, fixed masks) become FX constants of
+# the traced module, not attributes of the model; the plan keeps their FP32 bytes.
+CONSTANT_PREFIX = "constant:"
+MAX_CONSTANT_ELEMENTS = 1 << 20
+
+
 def extract_weights(model, plan):
     """Bind the CPU model state to the graph's canonical, alias-aware names."""
     torch = _torch()
     weights = {}
     for spec in plan["parameters"]:
+        if spec["target"].startswith(CONSTANT_PREFIX):
+            import base64
+            data = base64.b64decode(plan["constants"][spec["target"]])
+            weights[spec["name"]] = torch.frombuffer(bytearray(data), dtype=torch.float32).reshape(spec["shape"]).clone()
+            continue
         try:
             value = _attribute(model, spec["target"])
         except AttributeError as exc:
@@ -210,25 +221,33 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         functional.adaptive_avg_pool2d: "adaptive_avg_pool2d",
         functional.max_pool2d: "max_pool2d", functional.avg_pool2d: "avg_pool2d",
         functional.batch_norm: "batch_norm",
+        operator.lt: "lt", operator.le: "le", operator.gt: "gt", operator.ge: "ge", operator.eq: "eq",
+        operator.ne: "ne", torch.lt: "lt", torch.le: "le", torch.gt: "gt", torch.ge: "ge", torch.eq: "eq",
+        torch.ne: "ne", torch.where: "where", torch.masked_fill: "masked_fill", torch.logical_not: "logical_not",
+        operator.invert: "logical_not", operator.and_: "logical_and", operator.or_: "logical_or",
+        torch.logical_and: "logical_and", torch.logical_or: "logical_or", torch.sin: "sin", torch.cos: "cos",
+        torch.zeros_like: "zeros_like", torch.ones_like: "ones_like", torch.full_like: "full_like",
+        functional.group_norm: "group_norm", functional.instance_norm: "instance_norm", functional.conv1d: "conv1d",
+        **({functional.rms_norm: "rms_norm"} if hasattr(functional, "rms_norm") else {}),
     }
     module_ops = (torch.nn.Linear, torch.nn.Conv2d, torch.nn.SiLU, torch.nn.ReLU, torch.nn.Sigmoid, torch.nn.Identity, torch.nn.Flatten, torch.nn.Softmax, torch.nn.GELU, torch.nn.LayerNorm, torch.nn.Embedding, torch.nn.EmbeddingBag,
                   torch.nn.Tanh, torch.nn.LeakyReLU, torch.nn.Hardtanh, torch.nn.Softplus, torch.nn.Hardsigmoid,
                   torch.nn.Hardswish, torch.nn.modules.dropout._DropoutNd, torch.nn.AdaptiveAvgPool2d,
-                  torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm)
+                  torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm,
+                  torch.nn.GroupNorm, torch.nn.modules.instancenorm._InstanceNorm, torch.nn.Conv1d,
+                  *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
     methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
-               "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as"}
+               "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
+               "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
+               "logical_or", "sin", "cos", "float", "type_as"}
     shape_ops = {operator.getitem, getattr}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
         if node.op == "call_module":
             submodule = traced.get_submodule(node.target)
             supported = isinstance(submodule, module_ops)
-            if (isinstance(submodule, torch.nn.modules.batchnorm._BatchNorm) and submodule.training
-                    and submodule.track_running_stats):
-                raise ModelGraphError(_node_error(node, "BatchNorm is supported in eval mode with running "
-                                                        "statistics; training-mode batch statistics and running-stat "
-                                                        "updates are not lowered yet (call model.eval() or freeze BN)"))
+
         elif node.op == "call_function":
             supported = node.target in function_ops or node.target in shape_ops or isinstance(node.target, CustomOp)
         elif node.op == "call_method":
@@ -243,7 +262,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         # ShapeProp retains the failing node in its error. Its stack_trace now
         # also identifies the user's call site, including call_module nodes.
         raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
+    # Training-mode BatchNorm updates its running statistics while shapes propagate;
+    # the compiled step uses batch statistics and leaves those buffers alone.
+    statistics = {f"{prefix}.{stat}" if prefix else stat
+                  for prefix, layer in captured.named_modules()
+                  if isinstance(layer, torch.nn.modules.batchnorm._BatchNorm) and layer.training
+                  for stat in ("running_mean", "running_var", "num_batches_tracked")}
     for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
+        if name in statistics:
+            continue
         if name not in before_state or not torch.equal(value.detach(), before_state[name].to(value.dtype)):
             raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
 
@@ -305,7 +332,27 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         try:
             tensor = _attribute(model, target)
         except AttributeError:
-            fail(node, f"captured constant {target!r} is not owned by the input model")
+            constant = getattr(traced, target, None)
+            if not isinstance(constant, torch.Tensor):
+                fail(node, f"captured constant {target!r} is not owned by the input model")
+            if constant.dtype not in (torch.float32, torch.bool) or any(d <= 0 for d in constant.shape):
+                fail(node, f"a tensor created in forward ({target}) must be FP32 or Boolean, e.g. "
+                           "torch.arange(n, dtype=torch.float32)")
+            key = CONSTANT_PREFIX + target
+            if constant.numel() > MAX_CONSTANT_ELEMENTS:
+                fail(node, f"a tensor created in forward ({target}) has more than {MAX_CONSTANT_ELEMENTS} elements; "
+                           "register it as a buffer instead")
+            if key not in aliases:
+                import base64
+                value = constant.detach().to(torch.float32).contiguous().clone()
+                import struct
+                raw = struct.pack(f"<{value.numel()}f", *value.reshape(-1).tolist())
+                plan.setdefault("constants", {})[key] = base64.b64encode(raw).decode()
+                name = buffer(key, value.shape)
+                aliases[key] = name
+                plan["parameters"].append({"name": name, "target": key, "shape": list(value.shape),
+                                           "dtype": "f32", "requires_grad": False})
+            return aliases[key]
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype != torch.float32 or not tensor.is_contiguous()):
             fail(node, f"state {target!r} must be contiguous CPU FP32")
@@ -380,6 +427,217 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         raise ModelGraphError("model outputs must contain tensors, tuples, lists or string-keyed dictionaries")
 
     compiled_kernels = {}
+
+    def as_operand(value, dims, label, node):
+        """A captured tensor or Python number as an FP32 buffer of exactly `dims`
+        (Boolean masks become 0/1, scalars are filled, smaller shapes broadcast)."""
+        resolved = resolve(value)
+        if isinstance(resolved, str) and resolved in plan["buffers"]:
+            name = resolved
+            if plan["buffers"][name]["dtype"] == "bool":
+                name = emit("from_bool", [name], fresh(label + "_mask", plan["buffers"][name]["shape"]))
+            elif plan["buffers"][name]["dtype"] != "f32":
+                fail(node, "comparisons, where and masked_fill need FP32 or Boolean tensors")
+        else:
+            if type(resolved) is bool:
+                resolved = float(resolved)
+            value = (("inf" if resolved > 0 else "-inf") if type(resolved) is float and math.isinf(resolved)
+                     else scalar(resolved, node))
+            name = emit("fill", [], fresh(label, []), {"value": value})
+        if plan["buffers"][name]["shape"] != list(dims):
+            name = emit("broadcast_to", [name], fresh(label + "_broadcast", dims))
+        return name
+
+    def lower_mask(op, node, dims, name):
+        get = lambda index, key: node.args[index] if len(node.args) > index else node.kwargs.get(key)  # noqa: E731
+        if op in ("lt", "le", "gt", "ge", "eq", "ne"):
+            emit(op, [as_operand(get(0, "input"), dims, "compare_left", node),
+                      as_operand(get(1, "other"), dims, "compare_right", node)], name)
+        elif op == "where":
+            if node.op == "call_method":                 # x.where(condition, other)
+                condition, chosen, other = get(0, "condition"), node.args[0], get(1, "other")
+                condition = node.args[1] if len(node.args) > 1 else node.kwargs.get("condition")
+                other = node.args[2] if len(node.args) > 2 else node.kwargs.get("other")
+            else:
+                condition, chosen, other = get(0, "condition"), get(1, "input"), get(2, "other")
+            if chosen is None or other is None:
+                fail(node, "torch.where(condition) without values is unsupported")
+            emit("select", [as_operand(condition, dims, "where_condition", node),
+                            as_operand(chosen, dims, "where_true", node),
+                            as_operand(other, dims, "where_false", node)], name)
+        elif op == "masked_fill":
+            emit("select", [as_operand(get(1, "mask"), dims, "fill_mask", node),
+                            as_operand(get(2, "value"), dims, "fill_value", node),
+                            as_operand(get(0, "input"), dims, "fill_input", node)], name)
+        elif op == "logical_not":
+            emit("logical_not", [as_operand(get(0, "input"), dims, "not_input", node)], name)
+        elif op == "logical_and":
+            emit("select", [as_operand(get(0, "input"), dims, "and_left", node),
+                            as_operand(get(1, "other"), dims, "and_right", node),
+                            as_operand(0.0, dims, "and_false", node)], name)
+        elif op == "logical_or":
+            emit("select", [as_operand(get(0, "input"), dims, "or_left", node),
+                            as_operand(1.0, dims, "or_true", node),
+                            as_operand(get(1, "other"), dims, "or_right", node)], name)
+        elif op in ("sin", "cos"):
+            emit(op, [as_operand(get(0, "input"), dims, op + "_input", node)], name)
+        elif op in ("zeros_like", "ones_like", "full_like"):
+            value = 0.0 if op == "zeros_like" else 1.0 if op == "ones_like" else scalar(get(1, "fill_value"), node)
+            emit("fill", [], name, {"value": value})
+        elif op in ("float", "type_as"):
+            emit("copy", [as_operand(node.args[0], dims, "float_input", node)], name)
+        return name
+
+    def mean_to(x, kept, label):
+        count = math.prod(plan["buffers"][x]["shape"]) // math.prod(kept)
+        total = emit("sum_to", [x], fresh(label + "_sum", kept))
+        return emit("mul", [total], fresh(label + "_mean", kept), {"scalar": 1.0 / count})
+
+    def normalized(x, kept, eps, label, *, centre=True):
+        """(x - mean) * rsqrt(mean((x - mean)^2) + eps) over the axes where kept is 1
+        (RMS form when centre is False); every step has a native derivative."""
+        xs = plan["buffers"][x]["shape"]
+        if centre:
+            shift = emit("mul", [mean_to(x, kept, label)], fresh(label + "_shift", kept), {"scalar": -1.0})
+            x = emit("broadcast_add", [x, shift], fresh(label + "_centered", xs))
+        variance = mean_to(emit("mul", [x, x], fresh(label + "_square", xs)), kept, label + "_variance")
+        inverse = emit("rsqrt", [emit("add", [variance], fresh(label + "_eps", kept), {"scalar": float(eps)})],
+                       fresh(label + "_inverse", kept))
+        return emit("broadcast_mul", [x, inverse], fresh(label + "_normalized", xs))
+
+    def affine(y, weight, bias, shape, label):
+        ys = plan["buffers"][y]["shape"]
+        if weight is not None:
+            y = emit("broadcast_mul", [y, view([weight], fresh(label + "_weight", shape))], fresh(label + "_scaled", ys))
+        if bias is not None:
+            y = emit("broadcast_add", [y, view([bias], fresh(label + "_bias", shape))], fresh(label + "_shifted", ys))
+        return y
+
+    def conv2d_groups(x, weight, bias, stride, padding, dilation, groups, out, node):
+        """Grouped/depthwise convolution as one dense convolution per group."""
+        from .kernels_coverage import normalize_index
+        xs, ws = plan["buffers"][x]["shape"], plan["buffers"][weight]["shape"]
+        if xs[1] % groups or ws[0] % groups or ws[1] * groups != xs[1]:
+            fail(node, "grouped Conv2d channels must divide by groups")
+        cin, cout = xs[1] // groups, ws[0] // groups
+        if groups > 64:
+            plan.setdefault("notes", []).append(
+                f"{node.name}: grouped convolution with {groups} groups runs as {groups} separate convolutions (slow)")
+        def piece(source, axis, start, length, label):
+            full = plan["buffers"][source]["shape"]
+            key = tuple(slice(start, start + length) if i == axis else slice(None) for i in range(len(full)))
+            selected, index = normalize_index(full, key)
+            return emit("basic_slice", [source], fresh(label, selected), {"index": index})
+        outs = []
+        out_shape = plan["buffers"][out]["shape"] if out in plan["buffers"] else None
+        for g in range(groups):
+            parts = [piece(x, 1, g * cin, cin, "group_input"), piece(weight, 0, g * cout, cout, "group_weight")]
+            if bias is not None:
+                parts.append(piece(bias, 0, g * cout, cout, "group_bias"))
+            shape = [xs[0], cout, *out_shape[2:]]
+            outs.append(emit("conv2d", parts, fresh("group_output", shape),
+                             {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)}))
+        return emit("concat", outs, out, {"axis": 1})
+
+    def lower_layer(op, node, module, dims, name):
+        get = lambda index, key, default=None: (node.args[index] if len(node.args) > index  # noqa: E731
+                                                else node.kwargs.get(key, default))
+        x = tensor(get(0, "input"), node)
+        xs = plan["buffers"][x]["shape"]
+        if plan["buffers"][x]["dtype"] != "f32":
+            fail(node, f"{op} requires FP32 input")
+        state = lambda attribute: (parameter(node.target + "." + attribute, node)  # noqa: E731
+                                   if getattr(module, attribute, None) is not None else None)
+        if op == "rms_norm":
+            if module is not None:
+                shape, weight, eps = list(module.normalized_shape), state("weight"), module.eps
+            else:
+                shape = resolve(get(1, "normalized_shape"))
+                shape = [shape] if type(shape) is int else list(shape)
+                weight = tensor(get(2, "weight"), node) if get(2, "weight") is not None else None
+                eps = resolve(get(3, "eps"))
+            if eps is None:
+                eps = torch.finfo(torch.float32).eps
+            if xs[len(xs) - len(shape):] != shape or len(xs) > 4:
+                fail(node, "RMSNorm normalized_shape must match the last input dimensions (rank <= 4)")
+            kept = xs[:len(xs) - len(shape)] + [1] * len(shape)
+            y = normalized(x, kept, eps, "rms", centre=False)
+            y = affine(y, weight, None, [1] * (len(xs) - len(shape)) + shape, "rms")
+        elif op in ("group_norm", "instance_norm"):
+            if len(xs) < 2 or len(xs) > 4:
+                fail(node, f"{op} needs [N, C, ...] input of rank 2 to 4")
+            if op == "group_norm":
+                groups = module.num_groups if module is not None else resolve(get(1, "num_groups"))
+                weight = state("weight") if module is not None else (tensor(get(2, "weight"), node) if get(2, "weight") is not None else None)
+                bias = state("bias") if module is not None else (tensor(get(3, "bias"), node) if get(3, "bias") is not None else None)
+                eps = module.eps if module is not None else resolve(get(4, "eps", 1e-5))
+            else:
+                if module is not None and module.track_running_stats and not module.training:
+                    fail(node, "InstanceNorm with running statistics in eval mode is unsupported")
+                groups = xs[1]
+                weight = state("weight") if module is not None else (tensor(get(3, "weight"), node) if get(3, "weight") is not None else None)
+                bias = state("bias") if module is not None else (tensor(get(4, "bias"), node) if get(4, "bias") is not None else None)
+                eps = module.eps if module is not None else resolve(get(7, "eps", 1e-5))
+            if type(groups) is not int or groups <= 0 or xs[1] % groups:
+                fail(node, "GroupNorm groups must divide the channels")
+            grouped = view([x], fresh("grouped", [xs[0], groups, math.prod(xs[1:]) // groups]))
+            y = normalized(grouped, [xs[0], groups, 1], eps, op)
+            y = view([y], fresh(op + "_restored", xs))
+            y = affine(y, weight, bias, [1, xs[1]] + [1] * (len(xs) - 2), op)
+        elif op == "batch_norm":
+            if len(xs) < 2 or len(xs) > 4:
+                fail(node, "training-mode BatchNorm needs [N, C, ...] input of rank 2 to 4")
+            weight = state("weight") if module is not None else (tensor(get(3, "weight"), node) if get(3, "weight") is not None else None)
+            bias = state("bias") if module is not None else (tensor(get(4, "bias"), node) if get(4, "bias") is not None else None)
+            eps = module.eps if module is not None else resolve(get(7, "eps", 1e-5))
+            plan.setdefault("notes", []).append(
+                f"{node.name}: training-mode BatchNorm normalizes with batch statistics; its running mean/variance "
+                "are not updated by the compiled step")
+            kept = [1, xs[1]] + [1] * (len(xs) - 2)
+            y = affine(normalized(x, kept, eps, "bn"), weight, bias, kept, "bn")
+        else:                                                   # conv1d, grouped conv2d
+            if module is not None:
+                weight, bias = state("weight"), state("bias")
+                stride, padding, dilation, groups = module.stride, module.padding, module.dilation, module.groups
+                if module.padding_mode != "zeros":
+                    fail(node, "convolution needs zero padding mode")
+            else:
+                weight = tensor(get(1, "weight"), node)
+                bias = tensor(get(2, "bias"), node) if get(2, "bias") is not None else None
+                stride, padding, dilation, groups = (resolve(get(3, "stride", 1)), resolve(get(4, "padding", 0)),
+                                                     resolve(get(5, "dilation", 1)), resolve(get(6, "groups", 1)))
+            if op == "conv1d":
+                one = lambda v: v[0] if isinstance(v, (tuple, list)) else v  # noqa: E731
+                kernel = plan["buffers"][weight]["shape"][2]
+                if padding == "valid":
+                    padding = 0
+                elif padding == "same":
+                    total = one(dilation) * (kernel - 1)
+                    if total % 2:
+                        fail(node, "Conv1d padding='same' with an even receptive field needs asymmetric padding")
+                    padding = total // 2
+                x4 = view([x], fresh("conv1d_input", [xs[0], xs[1], 1, xs[2]]))
+                ws = plan["buffers"][weight]["shape"]
+                w4 = view([weight], fresh("conv1d_weight", [ws[0], ws[1], 1, ws[2]]))
+                out4 = fresh("conv1d_output", [dims[0], dims[1], 1, dims[2]])
+                stride, padding, dilation = (1, one(stride)), (0, one(padding)), (1, one(dilation))
+                if groups == 1:
+                    emit("conv2d", [x4, w4] + ([] if bias is None else [bias]), out4,
+                         {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)})
+                else:
+                    conv2d_groups(x4, w4, bias, stride, padding, dilation, groups, out4, node)
+                y = out4
+            else:
+                pair = lambda v: list(v) if isinstance(v, (tuple, list)) else [v, v]  # noqa: E731
+                if isinstance(padding, str):
+                    fail(node, "grouped Conv2d needs numeric padding")
+                y = conv2d_groups(x, weight, bias, pair(stride), pair(padding), pair(dilation), groups,
+                                  fresh("grouped_conv", dims), node)
+        if plan["buffers"][y]["shape"] != list(dims):
+            return view([y], name)
+        emit("copy", [y], name)
+        plan["steps"][-1]["view"] = True
+        return name
 
     def lower_custom(node):
         from . import custom
@@ -585,6 +843,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
               "embedding" if isinstance(module, torch.nn.Embedding) else
               "linear" if isinstance(module, torch.nn.Linear) else
               "conv2d" if isinstance(module, torch.nn.Conv2d) else
+              "conv1d" if isinstance(module, torch.nn.Conv1d) else
+              "group_norm" if isinstance(module, torch.nn.GroupNorm) else
+              "instance_norm" if isinstance(module, torch.nn.modules.instancenorm._InstanceNorm) else
+              "rms_norm" if hasattr(torch.nn, "RMSNorm") and isinstance(module, torch.nn.RMSNorm) else
               "silu" if isinstance(module, torch.nn.SiLU) else
               "relu" if isinstance(module, torch.nn.ReLU) else
               "sigmoid" if isinstance(module, torch.nn.Sigmoid) else
@@ -652,6 +914,16 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             continue
         dims = shape(node)
         name = buffer(node.name, dims)
+        if op in _MASK_OPS:
+            values[node] = lower_mask(op, node, dims, name)
+            continue
+        if op in ("rms_norm", "group_norm", "instance_norm", "conv1d") or (
+                op == "batch_norm" and (module.training if module is not None
+                                        else resolve(node.args[5] if len(node.args) > 5 else node.kwargs.get("training", False)))) or (
+                op == "conv2d" and (module.groups if module is not None
+                                    else resolve(node.args[6] if len(node.args) > 6 else node.kwargs.get("groups", 1))) != 1):
+            values[node] = lower_layer(op, node, module, dims, name)
+            continue
         if op in ("neg", "square", "sqrt", "rsqrt", "silu"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             if plan["buffers"][x]["dtype"]!="f32" or node.kwargs.get("out") is not None:
@@ -1167,6 +1439,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     return plan
 
 
+_MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill", "logical_not", "logical_and",
+                       "logical_or", "sin", "cos", "zeros_like", "ones_like", "full_like", "float", "type_as"})
+_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool"})
+
 UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
                              "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
                              "adaptive_avg_pool2d", "max_pool2d", "avg_pool2d", "batch_norm"})
@@ -1308,6 +1584,17 @@ def _differentiate(plan, trainable):
                 start += dims[axis]
         elif op == "custom":
             _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate)
+        elif op in _NO_GRADIENT:
+            pass
+        elif op == "select":
+            condition, chosen, other = args
+            accumulate(chosen, emit("select_true_grad", [dy, condition], shapes[1]))
+            accumulate(other, emit("select_false_grad", [dy, condition], shapes[2]))
+        elif op == "sin":
+            accumulate(args[0], emit("mul", [dy, emit("cos", [args[0]], shapes[0])], shapes[0]))
+        elif op == "cos":
+            negative = emit("mul", [emit("sin", [args[0]], shapes[0])], shapes[0], {"scalar": -1.0})
+            accumulate(args[0], emit("mul", [dy, negative], shapes[0]))
         elif op == "add":
             for name in args:
                 accumulate(name, dy)

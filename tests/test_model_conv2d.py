@@ -70,7 +70,7 @@ def test_conv2d_functional_route_and_shape_contract():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"groups": 2}, {"padding_mode": "reflect"}, {"padding": "same"},
+    {"padding_mode": "reflect"}, {"padding": "same"},
 ])
 def test_unsupported_conv2d_modes_fail_during_capture(kwargs):
     class Unsupported(torch.nn.Module):

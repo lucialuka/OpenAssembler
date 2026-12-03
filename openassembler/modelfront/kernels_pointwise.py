@@ -231,7 +231,60 @@ def _reference(op, xs, attrs):
     if op == "pow_backward":
         e = attrs["exponent"]
         return torch.zeros_like(xs[0]) if e == 0 else xs[0] * e * xs[1].pow(e - 1)
+    if op in COMPARISONS:
+        return getattr(torch, op)(xs[0], xs[1]).to(xs[0].dtype)
+    if op == "select": return torch.where(xs[0] != 0, xs[1], xs[2])
+    if op == "select_true_grad": return torch.where(xs[1] != 0, xs[0], torch.zeros_like(xs[0]))
+    if op == "select_false_grad": return torch.where(xs[1] != 0, torch.zeros_like(xs[0]), xs[0])
+    if op == "logical_not": return (xs[0] == 0).to(xs[0].dtype)
+    if op == "from_bool": return xs[0].to(torch.float32)
+    if op == "sin": return torch.sin(xs[0])
+    if op == "cos": return torch.cos(xs[0])
     raise ValueError(op)
+
+
+def _compare(B, a, b, comparison):
+    """1.0 where `a comparison b` holds (NaN compares false except for ne), else 0.0."""
+    holds = B.p()
+    ptx = {"lt": "lt", "le": "le", "gt": "gt", "ge": "ge", "eq": "eq", "ne": "neu"}[comparison]
+    B(f"setp.{ptx}.f32 {holds},{a},{b};")
+    return B.select(holds, _f(1.0), _f(0.0))
+
+
+def _nonzero(B, c):
+    chosen = B.p()
+    B(f"setp.ne.f32 {chosen},{c},0f00000000;")
+    return chosen
+
+
+class _Ptx:
+    """Adapter so the pyfront math sequences (sin/cos) can emit into a _Body."""
+
+    def __init__(self, body):
+        self.body = body
+        self.lines = body.lines
+
+    def new_reg(self, kind):
+        from types import SimpleNamespace
+        if kind == "pred":
+            return SimpleNamespace(name=self.body.p())
+        if kind == "f32":
+            return SimpleNamespace(name=self.body.f())
+        self.body.ints = getattr(self.body, "ints", 0) + 1
+        return SimpleNamespace(name=f"%ri{self.body.ints}")
+
+    def emit(self, text):
+        self.lines.append(text.strip())
+
+
+def _trig(B, x, name):
+    from types import SimpleNamespace
+    from openassembler.pyfront import extras
+    emitter = SimpleNamespace(s=_Ptx(B))
+    return extras.unary(emitter, name, SimpleNamespace(name=x)).name
+
+
+COMPARISONS = ("lt", "le", "gt", "ge", "eq", "ne")
 
 
 # op -> (arity, required attributes, optional attributes, body(B, *inputs, attrs))
@@ -253,6 +306,14 @@ TABLE = {
     "gelu_erf_backward": (2, (), (), lambda B, dy, x, a: _gelu_backward(B, dy, x)),
     "pow": (1, ("exponent",), (), lambda B, x, a: B.pow(x, a["exponent"])),
     "pow_backward": (2, ("exponent",), (), _pow_backward),
+    **{c: (2, (), (), (lambda c: lambda B, a, b, attrs: _compare(B, a, b, c))(c)) for c in COMPARISONS},
+    "select": (3, (), (), lambda B, c, a, b, attrs: B.select(_nonzero(B, c), a, b)),
+    "select_true_grad": (2, (), (), lambda B, dy, c, attrs: B.select(_nonzero(B, c), dy, _f(0.0))),
+    "select_false_grad": (2, (), (), lambda B, dy, c, attrs: B.select(_nonzero(B, c), _f(0.0), dy)),
+    "logical_not": (1, (), (), lambda B, c, attrs: B.select(_nonzero(B, c), _f(0.0), _f(1.0))),
+    "from_bool": (1, (), (), lambda B, c, attrs: B.op("mov.f32", c)),
+    "sin": (1, (), (), lambda B, x, attrs: _trig(B, x, "sin")),
+    "cos": (1, (), (), lambda B, x, attrs: _trig(B, x, "cos")),
 }
 POINTWISE_OPS = frozenset(TABLE)
 THREADS = 256
@@ -262,7 +323,7 @@ def emit_pointwise_kernel(op, inputs, output, attrs=None):
     from .kernels import KernelSpec, canonical, shape_of
     arity, required, optional, body = TABLE[op]
     attrs = {k: v for k, v in dict(attrs or {}).items() if v is not None}
-    shapes = tuple(shape_of(x) for x in inputs)
+    shapes = tuple(shape_of(x, dtypes=("bool",) if op == "from_bool" else ("f32", "float32")) for x in inputs)
     out = shape_of(output)
     if len(shapes) != arity or any(shape != out for shape in shapes):
         raise ValueError(f"{op} requires {arity} input(s) with the output shape")
@@ -283,12 +344,21 @@ def emit_pointwise_kernel(op, inputs, output, attrs=None):
     values = [f"%f{i}" for i in range(arity)]
     result = body(B, *values, attrs)
     params = [f".param .u64 a{i}" for i in range(arity)] + [".param .u64 output"]
+    integers = getattr(B, "ints", 0)
+    if op == "from_bool":
+        B.preds += 1
     lines = [f".visible .entry {name}({','.join(params)}) {{",
-             f".reg .b32 %r<4>; .reg .b64 %d<8>; .reg .f32 %f<{B.regs + 1}>; .reg .pred %p<{B.preds + 1}>;",
+             f".reg .b32 %r<4>; .reg .b64 %d<8>; .reg .f32 %f<{B.regs + 1}>; .reg .pred %p<{B.preds + 1}>;"
+             + (f" .reg .b32 %ri<{integers + 1}>;" if integers else ""),
              "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
              f"mad.lo.u32 %r2,%r1,{THREADS},%r0; setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
              "mul.wide.u32 %d0,%r2,4; ld.param.u64 %d1,[output]; add.u64 %d1,%d1,%d0;"]
     for i in range(arity):
+        if op == "from_bool":
+            lines += ["cvt.u64.u32 %d7,%r2;", f"ld.param.u64 %d{2 + i},[a{i}]; add.u64 %d{2 + i},%d{2 + i},%d7;",
+                      f"ld.global.u8 %r3,[%d{2 + i}]; setp.ne.u32 %p{B.preds},%r3,0; "
+                      f"selp.f32 %f{i},0f3F800000,0f00000000,%p{B.preds};"]
+            continue
         lines += [f"ld.param.u64 %d{2 + i},[a{i}]; add.u64 %d{2 + i},%d{2 + i},%d0; ld.global.f32 %f{i},[%d{2 + i}];"]
     lines += B.lines + [f"st.global.f32 [%d1],{result};", "done:", "ret;", "}"]
     return KernelSpec(name, op, shapes, out, attrs, ((count + THREADS - 1) // THREADS, 1, 1), THREADS,

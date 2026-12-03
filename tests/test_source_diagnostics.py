@@ -42,7 +42,7 @@ def test_color_detection_resolves_current_stream_and_tolerates_closed_stream(mon
     assert supports_color(closed) is False
 
 
-@pytest.mark.parametrize('expression,needle', [('torch.sin(x)','unsupported native model node'),
+@pytest.mark.parametrize('expression,needle', [('torch.cumsum(x, 0)','unsupported native model node'),
                                              ('torch.add(x, self.bias, alpha=2)','add alpha other than one is unsupported')])
 def test_model_rejection_points_to_user_forward(tmp_path,expression,needle):
     torch=pytest.importorskip('torch')

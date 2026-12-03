@@ -179,6 +179,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         state = {**dict(reference.named_buffers()), **dict(reference.named_parameters())}
         with torch.no_grad():
             for parameter in plan['parameters']:
+                if parameter['target'] not in state:          # a constant created in forward
+                    continue
                 item = entries[parameter['name']]
                 data = (output / item['path']).read_bytes()
                 tensor = torch.frombuffer(bytearray(data), dtype=torch.float32).reshape(parameter['shape'])
@@ -299,6 +301,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                             checks.append(_check(result['gradients']['inputs'][spec['name']], value.grad,
                                                  f'{iteration}/input_gradient/{spec["name"]}', config))
                     for parameter in plan['parameters']:
+                        if parameter['target'] not in state:
+                            continue
                         name, original = parameter['name'], state[parameter['target']]
                         if isinstance(original, torch.nn.Parameter) and original.grad is not None:
                             checks.append(_check(result['gradients']['parameters'][name], original.grad,
@@ -315,13 +319,14 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                                        'elements':1,'mismatches':int(native_state['step']!=iteration+1),
                                        'max_abs':abs(native_state['step']-iteration-1)})
                         for parameter in plan['parameters']:
+                            if parameter['target'] not in state:continue
                             original=state[parameter['target']];name=parameter['name']
                             if original in reference_optimizer.state and name in native_state['moments']:
                                 if set(native_state['moments'][name])!=state_keys:raise ValueError('incomplete native optimizer parameter state')
                                 for key,refkey in (('momentum','momentum_buffer'),('m','exp_avg'),('v','exp_avg_sq'),('max_v','max_exp_avg_sq')):
                                     if key not in native_state['moments'][name]:continue
                                     checks.append(_check(native_state['moments'][name][key],reference_optimizer.state[original][refkey],f'{iteration}/optimizer/{name}/{key}',config))
-                    for parameter in plan['parameters']:
+                    for parameter in [p for p in plan['parameters'] if p['target'] in state]:
                         checks.append(_check(runtime.weights[parameter['name']], state[parameter['target']],
                                              f'{iteration}/parameter/{parameter["name"]}', config))
             else:
@@ -461,6 +466,8 @@ def process(request: dict) -> dict:
                     'source_metadata': metadata_ms, 'repository_discovery': discovery_ms,
                     'repository_native_build': repository_build_ms, 'application_validation': validation_ms}
                 report['compile_worker_total_ms'] = (time.perf_counter()-worker_started)*1000
+                if plan.get('notes'):
+                    report['notes'] = list(plan['notes'])
                 report['compile_stage_scope'] = 'non-overlapping worker-local phases; validation includes GPU work only when requested; excludes request transport, remote startup/wait, final report/archive publication; cache and source timings are nested inside native_bundle_and_weights'
                 report['model_bundle_cache']={key:value for key,value in cache_result.items() if key!='native_ledger'}
                 (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))

@@ -1,0 +1,14 @@
+[model]
+entrypoint = "model.py"
+factory = "create_model"
+input_shapes = [[4, 3, 16], [4, 8, 16]]
+input_dtypes = ["f32", "bool"]
+mode = "training"
+loss = "mse"
+optimizer = "sgd"
+momentum = 0.9
+learning_rate = 0.01
+steps = 3
+rtol = 1e-3
+atol = 1e-5
+build_backend = "modal"

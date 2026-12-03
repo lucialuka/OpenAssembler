@@ -24,7 +24,11 @@ CASES = [("tanh", {}, XS), ("exp", {}, XS), ("log", {}, POSITIVE), ("abs", {}, X
          ("leaky_relu", {"slope": 0.01}, XS), ("softplus", {}, XS),
          ("softplus", {"beta": 2.0, "threshold": 10.0}, XS), ("gelu_erf", {}, XS),
          ("pow", {"exponent": 3.0}, XS), ("pow", {"exponent": -2.0}, POSITIVE),
-         ("pow", {"exponent": 0.5}, POSITIVE), ("pow", {"exponent": 1.7}, POSITIVE)]
+         ("pow", {"exponent": 0.5}, POSITIVE), ("pow", {"exponent": 1.7}, POSITIVE),
+         ("sin", {}, XS), ("cos", {}, XS), ("logical_not", {}, XS)]
+# Several-input mask operators (and from_bool, which reads Boolean bytes; it runs on
+# the A100 in testcases/05) have their own tests below.
+MULTI = ("lt", "le", "gt", "ge", "eq", "ne", "select", "select_true_grad", "select_false_grad")
 
 
 def error(got, expected):
@@ -49,7 +53,21 @@ def test_pointwise_forward_and_backward_kernels(op, attrs, data):
 
 def test_every_pointwise_op_has_a_case():
     covered = {op for op, _, _ in CASES} | {op + "_backward" for op, _, _ in CASES if op + "_backward" in TABLE}
-    assert covered == set(TABLE)
+    assert covered | set(MULTI) | {"from_bool"} == set(TABLE)
+
+
+@pytest.mark.parametrize("op", MULTI)
+def test_mask_operators(op):
+    left = [-1.0, 0.0, 0.5, 2.0, float("nan"), 3.0, -0.0, 7.0]
+    right = [0.0, 0.0, 0.25, 2.0, 1.0, 3.5, 0.0, float("inf")]
+    condition = [1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]
+    inputs = {"select": [condition, left, right], "select_true_grad": [left, condition],
+              "select_false_grad": [left, condition]}.get(op, [left, right])
+    spec = {"shape": [len(left)]}
+    kernel = emit_kernel(op, [spec] * len(inputs), spec)
+    expected = reference(op, [torch.tensor(x, dtype=torch.float64) for x in inputs], {}).tolist()
+    got = run(kernel, inputs)
+    assert all((math.isnan(a) and math.isnan(b)) or a == b for a, b in zip(got, expected)), (got, expected)
 
 
 def test_pointwise_attribute_contracts():
@@ -166,7 +184,6 @@ def test_eval_batchnorm_and_pooling_cnn_matches_pytorch_forward_and_autograd():
     assert "norm.weight" in trainable and "norm.running_mean" not in trainable
 
 
-def test_training_mode_batchnorm_reports_the_missing_lowering():
-    from openassembler.modelfront import ModelGraphError
-    with pytest.raises(ModelGraphError, match="BatchNorm is supported in eval mode"):
-        capture_model(ConvNet(), (torch.randn(2, 3, 6, 7),))
+def test_training_mode_batchnorm_uses_batch_statistics():
+    plan = capture_model(ConvNet(), (torch.randn(2, 3, 6, 7),))
+    assert any("batch statistics" in note for note in plan["notes"])

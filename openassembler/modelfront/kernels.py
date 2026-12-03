@@ -35,6 +35,10 @@ def shape_of(spec, *, dtypes=("f32", "float32")):
     return tuple(shape)
 
 
+# masked_fill(mask, -inf) is the usual attention mask; JSON cannot hold infinities.
+_INFINITE_FILLS = {"inf": "0f7F800000", "-inf": "0fFF800000"}
+
+
 def _float(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("scalar must be a finite FP32 number")
@@ -160,7 +164,7 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "bias_grad" and (len(shapes[0]) != 2 or out != (shapes[0][1],)):
         raise ValueError("bias_grad expects [rows,width] -> [width]")
     for key in ("scalar", "value", "lr"):
-        if key in attrs:
+        if key in attrs and not (key == "value" and attrs[key] in _INFINITE_FILLS):
             _float(attrs[key])
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
     if op in ("linear", "linear_dx", "linear_dw", "bias_grad", "mse"):
@@ -196,7 +200,8 @@ def emit_kernel(op, inputs, output, attrs=None):
         for i in range(min(len(shapes), 2)):
             load(i, "%r2", i)
     if op == "fill":
-        lines += [f"mov.f32 %f0,{_float(attrs.get('value', 1.0))};"]
+        value = attrs.get("value", 1.0)
+        lines += [f"mov.f32 %f0,{_INFINITE_FILLS[value] if value in _INFINITE_FILLS else _float(value)};"]
     elif op == "relu":
         lines += ["max.f32 %f0,%f0,0f00000000;"]
     elif op == "relu_backward":

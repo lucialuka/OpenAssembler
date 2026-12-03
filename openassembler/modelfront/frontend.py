@@ -33,6 +33,8 @@ def _print_report(report, path):
     checks = report.get('checks', [])
     print(f"native model {status}: {device}, {report.get('iterations', 0)} iteration(s), "
           f"{len(checks)} check(s), execution={report.get('execution', 'direct')}")
+    for note in report.get('notes', []):
+        print(f"note: {note}")
     print(f"OA compute only; report: {path}")
 
 
@@ -140,6 +142,10 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')
     values['execution'] = execution
+    if 'requirements' in model:
+        if not isinstance(model['requirements'], list) or any(not isinstance(r, str) for r in model['requirements']):
+            raise ModelError('model.requirements must be a list of pip requirement strings')
+        values['requirements'] = model['requirements']
     if 'custom_ops' in model:
         from .registry import validate as validate_custom_ops
         try:
@@ -250,6 +256,13 @@ def _request(request: dict, config: dict) -> dict:
                 raise ModelError(f'unsupported model transport {kind}')
             env = dict(os.environ)
             env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
+            if kind == 'modal' and request.get('source_root'):
+                from .requirements import model_requirements
+                extra = model_requirements(Path(request['source_root']), config['entrypoint'],
+                                           config.get('requirements', []))
+                if extra:
+                    print(f"model worker packages: {', '.join(extra)}")
+                    env['OA_MODEL_PIP'] = '\n'.join(extra)
             try:
                 done = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, timeout=budget + 300)

@@ -7,7 +7,11 @@ import modal
 
 app = modal.App('openassembler-native-model')
 image = modal.Image.from_registry('nvidia/cuda:12.8.1-devel-ubuntu22.04', add_python='3.12').pip_install(
-    'torch==2.7.1', index_url='https://download.pytorch.org/whl/cu128')
+    'torch==2.7.1', index_url='https://download.pytorch.org/whl/cu128').pip_install('numpy', 'einops')
+# Packages the model imports (openassembler.modelfront.requirements), passed by the client.
+_extra = [x for x in __import__('os').environ.get('OA_MODEL_PIP', '').split('\n') if x.strip()]
+if _extra:
+    image = image.pip_install(*_extra)
 
 
 @app.function(image=image, gpu='A100-40GB', timeout=1860, max_containers=1, retries=0)
