@@ -6,25 +6,6 @@ noted: nvcc parses CUDA C/C++ into PTX, ptxas provides the ELF container that OA
 fills with its own code (and a same-source comparison binary), and nvdisasm
 prints the final SASS.
 
-```mermaid
-flowchart TB
-    REPO[Repository] --> MODEL[PyTorch model: config or discovery]
-    REPO --> STATIC[PTX / CUDA C/C++ / typed Python kernels]
-    MODEL --> CAP[CPU FX capture at exact shapes]
-    CAP --> GRAPH[Supported graph + symbolic backward]
-    GRAPH --> PLAN[Storage views and liveness plan]
-    PLAN --> OPS[OA kernel generators: GEMM, conv, reductions, pointwise, loss, optimizer]
-    OPS --> PTX[PTX]
-    STATIC --> FRONT[Python frontend / nvcc / raw PTX]
-    FRONT --> PTX
-    PTX --> SEL[OA instruction selection and register allocation]
-    SEL --> SCHED[Scheduling with scoreboards and tensor dependencies]
-    SCHED --> ENC[OA SM80 encoder]
-    ENC --> SPLICE[Replace executable text and metadata in a ptxas-built container]
-    SPLICE --> BUNDLE[Saved cubins, launch plan, ownership ledger]
-    BUNDLE --> RUN[Runtime: local, SSH or Modal]
-    RUN --> GPU[A100]
-```
 
 ## Standalone kernel pipeline
 
