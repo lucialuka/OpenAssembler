@@ -2,7 +2,8 @@
 from __future__ import annotations
 import ast
 
-ATOMIC_FORMS={'atomic_add':('add',3),'atomic_exchange':('exch',3),'atomic_compare_exchange':('cas',4)}
+ATOMIC_FORMS={'atomic_add':('add',3),'atomic_exchange':('exch',3),'atomic_compare_exchange':('cas',4),
+              'atomic_max':('max',3),'atomic_min':('min',3)}
 
 
 def atomic(emitter,node,name):
@@ -12,8 +13,9 @@ def atomic(emitter,node,name):
     target,index,*arguments=node.args
     if not isinstance(target,ast.Name)or target.id not in emitter.s.arrays:raise c.NotSupported('atomic target must be an Array or Buffer parameter',target)
     array=emitter.s.arrays[target.id]
-    if array.space!='global'or array.elem not in('s32','u32'):raise c.NotSupported('atomics require global i32/u32 elements',node)
-    if operation!='add'and array.elem!='u32':raise c.NotSupported('exchange and compare_exchange require u32 bit values',node)
+    if array.space!='global'or array.elem not in('s32','u32','f32')or array.elem=='f32'and operation!='add':
+        raise c.NotSupported('atomics require global i32/u32 elements (atomic_add also accepts f32)',node)
+    if operation in('exch','cas')and array.elem!='u32':raise c.NotSupported('exchange and compare_exchange require u32 bit values',node)
     nodes=index.elts if isinstance(index,ast.Tuple) else [index]
     if array.view is None and len(nodes)!=1:raise c.NotSupported('flat Array atomic index must be one int32 expression',index)
     indices=[]
@@ -29,7 +31,7 @@ def atomic(emitter,node,name):
         snapshot=emitter.s.new_reg(kind);emitter._mov(snapshot,value,kind);values.append(snapshot)
     def perform(address):
         old=emitter.s.new_reg(array.elem)
-        dtype=array.elem if operation=='add'else'b32'
+        dtype=array.elem if operation in('add','max','min')else'b32'
         emitter.s.emit(f' atom.relaxed.gpu.global.{operation}.{dtype} {old.name}, {address}, '+', '.join(value.name for value in values)+';')
         return old
     sub=ast.copy_location(ast.Subscript(value=target,slice=index,ctx=ast.Load()),node)

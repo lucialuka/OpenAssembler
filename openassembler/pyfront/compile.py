@@ -148,15 +148,18 @@ _SREGS = {
     "tid_x": "%tid.x", "tid_y": "%tid.y", "tid_z": "%tid.z",
     "ctaid_x": "%ctaid.x", "ctaid_y": "%ctaid.y", "ctaid_z": "%ctaid.z",
     "ntid_x": "%ntid.x", "ntid_y": "%ntid.y", "ntid_z": "%ntid.z",
+    "nctaid_x": "%nctaid.x", "nctaid_y": "%nctaid.y", "nctaid_z": "%nctaid.z",
+    "laneid": "%laneid",
 }
 _INTRINSICS = _SREGS  # back-compat name
-_THREAD_VARYING = {"tid_x", "tid_y", "tid_z"}       # differ between threads of one block
-_MATH1 = {"sqrt", "rsqrt", "exp", "log", "tanh"}
-_MATH_MODULE = {"sqrt", "exp", "log", "tanh"}       # also accepted as math.<name>
+_THREAD_VARYING = {"tid_x", "tid_y", "tid_z", "laneid", "shfl_down", "shfl_up", "shfl_xor", "shfl_idx"}
+_MATH1 = {"sqrt", "rsqrt", "exp", "log", "tanh", "sin", "cos", "tan", "erf", "exp2", "log2", "log10"}
+_MATH_MODULE = {"sqrt", "exp", "log", "tanh"}       # math.<name> with the same meaning as the bare intrinsic
 _PF_NAMES = set(_SREGS) | _MATH1 | {"shared_array", "syncthreads", "kernel", "device", "Array", "Buffer", "atomic_add", "atomic_exchange", "atomic_compare_exchange",
-                                    "f32", "i32", "u32", "i64", "u64"}
+                                    "atomic_max", "atomic_min", "shfl_down", "shfl_up", "shfl_xor", "shfl_idx",
+                                    "f32", "i32", "u32", "i64", "u64", "f16", "bf16", "i8", "u8", "i16", "u16"}
 _INT_TYPES = {"i32": "s32", "u32": "u32", "i64": "s64", "u64": "u64"}
-_BUILTINS = {"min", "max", "abs", "float", "int", "range", "bool"}
+_BUILTINS = {"min", "max", "abs", "float", "int", "range", "bool", "round", "pow"}
 
 _LOG2E_F32 = 0x3FB8AA3B     # f32(log2(e)) = 1.44269502, the constant __expf multiplies by
 _LN2_F32 = 0x3F317218       # f32(ln(2))   = 0.693147182
@@ -269,7 +272,7 @@ class _Names:
         mod, _, attr = d.rpartition(".")
         if mod in self._PF_MODULES or mod in ("pyfront", "openassembler.pyfront.types"):
             return "pf." + attr if attr in _PF_NAMES else None
-        if mod == "math" and attr in _MATH_MODULE:
+        if mod == "math":
             return "math." + attr
         return None
 
@@ -293,14 +296,17 @@ def _resolve_type(ann: ast.expr, names: _Names, *, allow_boolean: bool = False) 
             raise NotSupported("Array(...) takes exactly one element type", ann)
         elem = _resolve_type(ann.args[0], names, allow_boolean=True)
         if not isinstance(elem, Scalar):
-            raise NotSupported("Array element type must be f32, i32, u32, i64 or u64", ann)
+            raise NotSupported("Array element type must be f32, i32, u32, i64, u64, f16, bf16, i8, u8, i16 or u16", ann)
         return T.Array(elem)
     if allow_boolean and not isinstance(ann, ast.Call) and r == "bool":
         return T.Scalar("pred")
     if not isinstance(ann, ast.Call) and r in ("pf.f32", "pf.i32", "pf.u32", "pf.i64", "pf.u64"):
         return getattr(T, r[3:])
+    from openassembler.pyfront.extras import NARROW_TYPES
+    if not isinstance(ann, ast.Call) and r in NARROW_TYPES:
+        return T.Scalar(NARROW_TYPES[r])
     raise NotSupported(f"unsupported type annotation {ast.unparse(ann)!r} "
-                       "(use i32, u32, i64, u64, f32 or Array of those types)", ann)
+                       "(use i32, u32, i64, u64, f32, or Array(...) of those or of f16, bf16, i8, u8, i16, u16)", ann)
 
 
 # ---- barrier uniformity ----------------------------------------------------------------------
@@ -335,7 +341,7 @@ class _BarrierCheck:
         for n in ast.walk(e):
             if isinstance(n, ast.Name) and n.id in self.varying:
                 return True
-            if isinstance(n, ast.Call) and self.names.resolve(n.func) in {f"pf.{t}" for t in _THREAD_VARYING | {"atomic_add", "atomic_exchange", "atomic_compare_exchange"}}:
+            if isinstance(n, ast.Call) and self.names.resolve(n.func) in {f"pf.{t}" for t in _THREAD_VARYING | {"atomic_add", "atomic_exchange", "atomic_compare_exchange", "atomic_max", "atomic_min"}}:
                 return True
         return False
 
@@ -410,6 +416,7 @@ class _Arr:
     sym: str | None = None
     length: int | None = None
     view: object = None
+    shape: tuple | None = None   # shared_array(f32, (rows, cols)): row-major multi-dimensional view
 
 
 @dataclass
@@ -522,6 +529,8 @@ class _Emitter:
         if len(node.targets) != 1:
             raise NotSupported("multiple assignment targets", node)
         target = node.targets[0]
+        if isinstance(target, ast.Tuple):
+            return self._assign_tuple(target, node.value, node)
         if isinstance(target, ast.Subscript):
             self._store(target, *self._eval(node.value))
             return
@@ -534,13 +543,37 @@ class _Emitter:
         dst = self.s.var_reg(target.id, kind, node)
         self._mov(dst, val, kind)
 
+    def _assign_tuple(self, target: ast.Tuple, value: ast.expr, node) -> None:
+        """a, b = x, y: every right-hand value is evaluated (and snapshotted) before any
+        target is written, so `a, b = b, a` swaps as in Python."""
+        if not isinstance(value, ast.Tuple) or len(value.elts) != len(target.elts):
+            raise NotSupported("tuple assignment needs a tuple of the same length on the right "
+                               "(a, b = x, y)", node)
+        if any(isinstance(t, (ast.Starred, ast.Tuple, ast.List)) for t in target.elts) or \
+                any(isinstance(v, ast.Starred) for v in value.elts):
+            raise NotSupported("starred or nested tuple assignment is not supported", node)
+        values = []
+        for item in value.elts:
+            reg, kind = self._eval(item)
+            snapshot = self.s.new_reg(kind)
+            self._mov(snapshot, reg, kind)
+            values.append((snapshot, kind))
+        for item, (reg, kind) in zip(target.elts, values):
+            if isinstance(item, ast.Subscript):
+                self._store(item, reg, kind)
+            elif isinstance(item, ast.Name):
+                self._mov(self.s.var_reg(item.id, kind, node), reg, kind)
+            else:
+                raise NotSupported("assignment target must be a name or a[i]", node)
+
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         if isinstance(node.target, ast.Subscript):
             if isinstance(node.target.value,ast.Name) and getattr(self.s.arrays.get(node.target.value.id),"view",None) is not None:
                 raise NotSupported("Buffer augmented stores require an explicit checked load and assignment",node)
             arr, addr = self._address(node.target)
             cur = self._load(arr, addr)
-            res, kind = self._arith(node.op, (cur, arr.elem), node.value, node)
+            from openassembler.pyfront.extras import value_kind
+            res, kind = self._arith(node.op, (cur, value_kind(arr.elem)), node.value, node)
             self._store_at(arr, addr, res, kind, node.target)
             return
         if not isinstance(node.target, ast.Name):
@@ -744,7 +777,7 @@ class _Emitter:
                 raise NotSupported("syncthreads() takes no arguments", node)
             self.s.emit(" bar.sync 0;")
             return
-        if isinstance(v,ast.Call) and self.names.resolve(v.func) in {"pf.atomic_add", "pf.atomic_exchange", "pf.atomic_compare_exchange"}:
+        if isinstance(v,ast.Call) and self.names.resolve(v.func) in {"pf.atomic_add", "pf.atomic_exchange", "pf.atomic_compare_exchange", "pf.atomic_max", "pf.atomic_min"}:
             self._call(v)
             return
         raise NotSupported("expression statement with no supported effect", node)
@@ -777,11 +810,21 @@ class _Emitter:
         if name in self.s.arrays or name in self.s.vars:
             raise NotSupported(f"{name!r} is already defined; a shared_array needs its own name", node)
         if len(call.args) != 2 or call.keywords:
-            raise NotSupported("shared_array(type, count) takes exactly two arguments", node)
+            raise NotSupported("shared_array(type, count) takes exactly two arguments "
+                               "(a count, or a tuple of dimensions such as (16, 16))", node)
         elem = _resolve_type(call.args[0], self.names, allow_boolean=True)
-        count = _const_value(call.args[1])
+        shape = None
+        if isinstance(call.args[1], ast.Tuple):
+            shape = tuple(_const_value(x) for x in call.args[1].elts)
+            if not shape or any(type(d) is not int or d <= 0 for d in shape):
+                raise NotSupported("shared_array dimensions must be positive integer literals "
+                                   "or Final constants", node)
+            count = math.prod(shape)
+        else:
+            count = _const_value(call.args[1])
         if not isinstance(elem, Scalar):
-            raise NotSupported("shared_array element type must be f32, i32, u32, i64 or u64", node)
+            raise NotSupported("shared_array element type must be f32, i32, u32, i64, u64, f16, bf16, "
+                               "i8, u8, i16 or u16", node)
         if type(count) is not int or count <= 0:
             raise NotSupported("shared_array count must be a positive integer literal", node)
         element_bytes = _element_bytes(elem.ptx)
@@ -796,7 +839,7 @@ class _Emitter:
         reg = self.s.new_reg("u32")
         self.s.emit(f" mov.u32 {reg.name}, {sym};")         # 32-bit shared-window address
         self.s.shared.append((sym, elem.ptx, count))
-        self.s.arrays[name] = _Arr("shared", elem.ptx, reg, sym, count)
+        self.s.arrays[name] = _Arr("shared", elem.ptx, reg, sym, count, shape=shape)
 
     def _jump(self, test: ast.expr, label: str, when: bool) -> None:
         """Branch to `label` iff bool(test) == when; otherwise fall through."""
@@ -937,6 +980,16 @@ class _Emitter:
         cv = _const_value(node)
         if cv is not None:
             return self._lit_as(cv, "f32" if isinstance(cv, float) else "s32", node)
+        if isinstance(node, ast.IfExp):
+            return self._ifexp(node)
+        if isinstance(node, (ast.Attribute, ast.Name)) and not (
+                isinstance(node, ast.Name) and (node.id in self.s.vars or node.id in self.s.arrays)):
+            target = self.names.resolve(node)
+            if target is not None and target.startswith("math."):
+                from openassembler.pyfront.extras import MATH_CONSTANTS, math_supported
+                if target[5:] not in MATH_CONSTANTS:
+                    raise NotSupported(f"{target} is not available in kernels (supported: {math_supported()})", node)
+                return self._lit_as(MATH_CONSTANTS[target[5:]], "f32", node)
         if isinstance(node, ast.Name):
             if node.id in self.s.arrays:
                 raise NotSupported(f"array {node.id!r} used as a value (index it: {node.id}[i])", node)
@@ -964,12 +1017,54 @@ class _Emitter:
                 from openassembler.pyfront.buffers import access
                 return access(self,node)
             arr, addr = self._address(node)
-            return self._load(arr, addr), arr.elem
+            from openassembler.pyfront.extras import value_kind
+            return self._load(arr, addr), value_kind(arr.elem)
         if isinstance(node, ast.Constant) and isinstance(node.value, bool):
             value, kind = self._lit_as(int(node.value), "s32", node)
             self._note_value(node, "pred")
             return self._boolean_value(value, kind), "pred"
-        raise NotSupported(f"unsupported expression: {type(node).__name__}", node)
+        hint = {"List": "lists are not available in kernels; use an Array parameter or shared_array",
+                "Tuple": "tuples are only allowed in `a, b = x, y` assignments and multi-dimensional indices",
+                "Dict": "dicts are not available in kernels", "JoinedStr": "strings are not available in kernels",
+                "Constant": "only int, float and bool constants are available in kernels",
+                "Attribute": "attribute access other than math.* and pyfront intrinsics is not available",
+                "Lambda": "lambdas are not available; use a @device function"}.get(type(node).__name__)
+        raise NotSupported(f"unsupported expression: {type(node).__name__}" + (f" ({hint})" if hint else ""), node)
+
+    def _ifexp(self, node: ast.IfExp) -> tuple[_Reg, str]:
+        """`a if c else b`. Pure branches are both evaluated and selected (no divergence);
+        a branch that loads memory or has an effect only runs when chosen, as in Python."""
+        from openassembler.pyfront.extras import has_side_effect_or_load
+        body, orelse = node.body, node.orelse
+        lb, lo = _const_value(body), _const_value(orelse)
+        if not (has_side_effect_or_load(self.names, body) or has_side_effect_or_load(self.names, orelse)):
+            a, ka, b, kb = self._pair(body, orelse, node)
+            if ka != kb:
+                self._mixed(ka, kb, node)
+            if ka == "pred":
+                raise NotSupported("conditional expression of comparisons: use and/or", node)
+            test, tk = self._eval(node.test)
+            pred = self._boolean_value(test, tk)
+            dst = self.s.new_reg(ka)
+            self.s.emit(f" selp.{ka} {dst.name}, {a.name}, {b.name}, {pred.name};")
+            return dst, ka
+        first, second, when = (orelse, body, True) if lb is not None and lo is None else (body, orelse, False)
+        other, done = self.s.new_label("ifexp_other"), self.s.new_label("ifexp_done")
+        self._jump(node.test, other, when=when)
+        a, ka = self._eval(first)
+        if ka == "pred":
+            raise NotSupported("conditional expression of comparisons: use and/or", node)
+        dst = self.s.new_reg(ka)
+        self._mov(dst, a, ka)
+        self.s.emit(f" bra {done};")
+        self.s.emit(f"{other}:")
+        cv = _const_value(second)
+        b, kb = self._lit_as(cv, ka, second) if cv is not None else self._eval(second)
+        if kb != ka:
+            self._mixed(ka, kb, node)
+        self._mov(dst, b, ka)
+        self.s.emit(f"{done}:")
+        return dst, ka
 
     def _lit_as(self, v, want: str, node: ast.AST) -> tuple[_Reg, str]:
         """Materialize literal v. An int literal next to an f32 operand becomes an f32
@@ -1032,6 +1127,8 @@ class _Emitter:
             return self._truediv(left, right, node)
         if isinstance(op, (ast.FloorDiv, ast.Mod)):
             return self._floordiv(op, left, right, node)
+        if isinstance(op, ast.Pow):
+            return self._pow(left, right, node)
         mnem = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}.get(type(op))
         if mnem is None:
             raise NotSupported(f"operator {type(op).__name__} is not supported", node)
@@ -1046,6 +1143,51 @@ class _Emitter:
         else:
             self.s.emit(f" {mnem}{'.lo' if mnem == 'mul' else ''}.{ka if ka in ('s64','u64') else 's32'} {dst.name}, {a.name}, {b.name};")
         return dst, ka
+
+    def _pow(self, left, right, node) -> tuple[_Reg, str]:
+        """x ** n with a constant integer n: repeated multiplication (exact for integers,
+        each step rounds for floats; negative n gives 1 / x ** -n for floats). x ** 0.5 is
+        sqrt. Any other exponent: approximate 2 ** (y * log2(x)) like CUDA's __powf."""
+        from openassembler.pyfront import extras
+        lv = None if isinstance(left, tuple) else _const_value(left)
+        rv = None if isinstance(right, tuple) else _const_value(right)
+        if lv is not None and rv is not None:
+            try:
+                folded = lv ** rv
+            except (OverflowError, ZeroDivisionError) as error:
+                raise NotSupported(f"constant power: {error}", node) from None
+            if isinstance(folded, complex):
+                raise NotSupported("constant power with a complex result", node)
+            return self._lit_as(folded, "f32" if isinstance(folded, float) else "s32", node)
+        integral = type(rv) is int or (type(rv) is float and rv.is_integer() and abs(rv) <= 64)
+        if integral:
+            n = int(rv)
+            base, kind = self._ev(left)
+            if type(rv) is float or n < 0:
+                base, kind = self._to_f32((base, kind), node), "f32"
+            if kind == "pred":
+                raise NotSupported("power of a comparison result", node)
+            if kind not in ("f32", "s32", "u32", "s64", "u64"):
+                raise NotSupported(f"** on {kind}", node)
+            if abs(n) > 64:
+                raise NotSupported("constant exponents are limited to |n| <= 64", node)
+            result = extras.integer_power(self, base, kind, abs(n))
+            if n < 0:
+                inverse = self.s.new_reg("f32")
+                self.s.emit(f" div.rn.f32 {inverse.name}, 0f3F800000, {result.name};")
+                return inverse, "f32"
+            return result, kind
+        value, kind = self._ev(left) if lv is None else self._lit_as(lv, "f32", node)
+        if kind != "f32":
+            raise NotSupported("operator Pow: an integer base needs a constant integer exponent "
+                               "(x ** 3); for a variable exponent write float(x) ** y", node)
+        base = value
+        if rv == 0.5:
+            dst = self.s.new_reg("f32")
+            self.s.emit(f" sqrt.rn.f32 {dst.name}, {base.name};")
+            return dst, "f32"
+        exponent = self._to_f32(right, node)
+        return extras.power(self, base, exponent), "f32"
 
     def _integer_bits(self, op, left, right, node, into=None):
         if isinstance(op, (ast.LShift, ast.RShift)):
@@ -1314,6 +1456,10 @@ class _Emitter:
         if node.keywords:
             raise NotSupported(f"{fname}() keyword arguments are not supported", node)
         args, short = node.args, fname.split(".")[-1]
+        from openassembler.pyfront import extras
+        if (fname.startswith("math.") and short not in _MATH_MODULE) or fname in ("round", "pow") or (
+                fname.startswith("pf.") and (short in extras.SHUFFLES or short in extras.PF_MATH)):
+            return self._extra_call(fname, short, args, node)
         if fname == "bool":
             if len(args) != 1:
                 raise NotSupported("bool() takes exactly one scalar argument", node)
@@ -1366,6 +1512,11 @@ class _Emitter:
                 raise NotSupported(f"abs() of {k}", node)
             return dst, k
         if fname == "float":
+            if isinstance(args[0], ast.Constant) and isinstance(args[0].value, str):
+                text = args[0].value.strip().lower()
+                if text.lstrip("+-") not in ("inf", "infinity", "nan"):
+                    raise NotSupported("float() of a string accepts only 'inf', '-inf' and 'nan'", node)
+                return self._lit_as(float(text), "f32", node)
             cv = _const_value(args[0])
             return (self._lit_as(float(cv), "f32", node) if cv is not None
                     else (self._to_f32(args[0], node), "f32"))
@@ -1376,6 +1527,10 @@ class _Emitter:
             v, k = self._eval(args[0])
             if k == "s32":
                 return v, k
+            if k == "pred":                                   # int(True) == 1, as in Python
+                dst = self.s.new_reg("s32")
+                self.s.emit(f" selp.s32 {dst.name}, 1, 0, {v.name};")
+                return dst, "s32"
             if k != "f32":
                 raise NotSupported(f"int() of {k} is not supported; use an explicit i32/u32/i64/u64 cast for integer bit conversion", node)
             dst = self.s.new_reg("s32")
@@ -1389,6 +1544,48 @@ class _Emitter:
             raise NotSupported("shared_array() must be assigned directly to a name at the "
                                "kernel's top level: s = shared_array(f32, 256)", node)
         raise NotSupported(f"call to {ast.unparse(node.func)!r} is not supported", node)
+
+    def _extra_call(self, fname, short, args, node) -> tuple[_Reg, str]:
+        from openassembler.pyfront import extras
+        if fname.startswith("math."):
+            if short not in extras.MATH_FUNCTIONS:
+                raise NotSupported(f"{fname}() is not available in kernels (supported: {extras.math_supported()})", node)
+            want = extras.MATH_FUNCTIONS[short]
+            if len(args) != want:
+                raise NotSupported(f"{fname}() takes {want} argument{'s' if want > 1 else ''}", node)
+            if short == "pow":                                  # math.pow always returns a float
+                return self._pow((self._to_f32(args[0], node), "f32"), args[1], node)
+            x = self._to_f32(args[0], node)
+            if short in ("floor", "ceil", "trunc"):
+                return extras.rounding(self, short, x), "s32"
+            if short in ("isnan", "isinf", "isfinite"):
+                return extras.classify(self, short, x), "pred"
+            return extras.unary(self, short, x), "f32"
+        if fname == "round":
+            if len(args) != 1:
+                raise NotSupported("round() takes one argument (round(x, ndigits) is not supported)", node)
+            value, kind = self._eval(args[0])
+            if kind in ("s32", "u32", "s64", "u64"):
+                return value, kind
+            return extras.rounding(self, "round", self._to_f32((value, kind), node)), "s32"
+        if fname == "pow":
+            if len(args) != 2:
+                raise NotSupported("pow() takes two arguments (no modulus)", node)
+            return self._pow(args[0], args[1], node)
+        if short in extras.SHUFFLES:
+            if len(args) != 2:
+                raise NotSupported(f"{short}(value, lane) takes two arguments", node)
+            value, kind = self._eval(args[0])
+            if kind not in ("s32", "u32", "f32"):
+                raise NotSupported(f"{short}() moves 32-bit values (i32, u32, f32), not {kind}", node)
+            cv = _const_value(args[1])
+            lane, lane_kind = self._lit_as(cv, "s32", args[1]) if cv is not None else self._eval(args[1])
+            if lane_kind not in ("s32", "u32"):
+                raise NotSupported(f"{short}() lane/offset must be an int", node)
+            return extras.shuffle(self, short, value, kind, lane), kind
+        if len(args) != 1:
+            raise NotSupported(f"{short}() takes exactly one argument", node)
+        return extras.unary(self, short, self._to_f32(args[0], node)), "f32"
 
     def _minmax(self, fname, a, ka, b, kb, node) -> _Reg:
         if ka != kb:
@@ -1433,9 +1630,37 @@ class _Emitter:
     def _address(self, sub: ast.Subscript) -> tuple[_Arr, str]:
         """PTX address operand for arr[i] (with the address arithmetic emitted)."""
         if not isinstance(sub.value, ast.Name) or sub.value.id not in self.s.arrays:
-            raise NotSupported("subscript target must be a declared array", sub)
+            raise NotSupported("subscript target must be an Array parameter or a shared_array "
+                               "(lists and tuples are not available in kernels)", sub)
         arr = self.s.arrays[sub.value.id]
         element_bytes = _element_bytes(arr.elem)
+        if isinstance(sub.slice, ast.Tuple):
+            if arr.shape is None or len(arr.shape) != len(sub.slice.elts):
+                raise NotSupported("multi-dimensional index on an array without that many dimensions "
+                                   "(declare shared_array(f32, (rows, cols)), or use a Buffer parameter)", sub)
+            constants = [_const_value(x) for x in sub.slice.elts]
+            if all(type(c) is int for c in constants):
+                if any(c < 0 or c >= d for c, d in zip(constants, arr.shape)):
+                    raise NotSupported(f"index {tuple(constants)} out of range for shared_array of shape {arr.shape}", sub)
+                flat = 0
+                for c, d in zip(constants, arr.shape):
+                    flat = flat * d + c
+                return arr, f"[{arr.sym}+{element_bytes * flat}]"
+            flat = None
+            for x, d in zip(sub.slice.elts, arr.shape):
+                value, kind = self._eval(x) if _const_value(x) is None else self._lit_as(_const_value(x), "s32", x)
+                if kind != "s32":
+                    raise NotSupported(f"array index must be an int32 expression, not {kind}", x)
+                if flat is None:
+                    flat = value
+                else:
+                    nxt = self.s.new_reg("s32")
+                    self.s.emit(f" mad.lo.s32 {nxt.name}, {flat.name}, {d}, {value.name};")
+                    flat = nxt
+            off, addr = self.s.new_reg("u32"), self.s.new_reg("u32")
+            self.s.emit(f" shl.b32 {off.name}, {flat.name}, {element_bytes.bit_length() - 1};")
+            self.s.emit(f" add.s32 {addr.name}, {off.name}, {arr.base.name};")
+            return arr, f"[{addr.name}]"
         ci = _const_value(sub.slice)
         if isinstance(ci, int):
             if ci < 0:
@@ -1451,6 +1676,8 @@ class _Emitter:
             raise NotSupported(f"array index must be an int32 expression, not {idx_kind}", sub)
         if arr.space == "shared":
             off, addr = self.s.new_reg("u32"), self.s.new_reg("u32")
+            if arr.shape is not None and len(arr.shape) > 1:
+                raise NotSupported(f"shared_array of shape {arr.shape} needs {len(arr.shape)} indices", sub)
             self.s.emit(f" shl.b32 {off.name}, {idx.name}, {element_bytes.bit_length() - 1};")
             self.s.emit(f" add.s32 {addr.name}, {off.name}, {arr.base.name};")
             return arr, f"[{addr.name}]"
@@ -1464,6 +1691,9 @@ class _Emitter:
         return arr, f"[{addr.name}]"
 
     def _load(self, arr: _Arr, addr: str) -> _Reg:
+        from openassembler.pyfront import extras
+        if arr.elem in extras.NARROW:
+            return extras.load(self, arr.elem, arr.space, addr)
         dst = self.s.new_reg(arr.elem)
         if arr.elem == "pred":
             byte = self.s.new_reg("u32")
@@ -1482,6 +1712,14 @@ class _Emitter:
         self._store_at(arr, addr, val, kind, target)
 
     def _store_at(self, arr: _Arr, addr: str, val: _Reg, kind: str, node) -> None:
+        from openassembler.pyfront import extras
+        if arr.elem in extras.NARROW:
+            want = extras.NARROW[arr.elem]
+            if kind != want:
+                raise NotSupported(f"storing a {kind} value into an Array of {arr.elem} (its values are "
+                                   f"{want}; convert with float()/int())", node)
+            extras.store(self, arr.elem, arr.space, addr, val)
+            return
         if kind != arr.elem:
             # `out[i] = 1` into an Array(f32) would store the integer's raw bits (1.4e-45,
             # not 1.0) and --verify can't see it: interpreter and SASS agree on the wrong value.
@@ -1570,6 +1808,10 @@ def _compile_entry(fdef: ast.FunctionDef, names: _Names, arch: str) -> str:
             from openassembler.pyfront.buffers import BufferType
             if isinstance(t,BufferType):scope.arrays[arg.arg].view=t
         else:
+            from openassembler.pyfront.extras import NARROW
+            if t.ptx in NARROW:
+                raise NotSupported(f"parameter {arg.arg!r}: {t.ptx} exists only as an Array element type; "
+                                   f"pass a scalar as {NARROW[t.ptx].replace('s32', 'i32')}", fdef)
             scope.params.append(("u8" if t.ptx == "pred" else t.ptx, arg.arg))
             scope.vars[arg.arg] = scope.new_reg(t.ptx)
             if t.ptx == "pred":scope.boolean_inputs[arg.arg] = scope.new_reg("u32")
@@ -1581,7 +1823,8 @@ def _compile_entry(fdef: ast.FunctionDef, names: _Names, arch: str) -> str:
 def _render(name: str, s: _Scope) -> str:
     param_list = ", ".join(f".param .{t} {n}" for t, n in s.params)
     out = [f".visible .entry {name}({param_list})\n{{"]
-    if s.boolean_inputs or s.wide_integer or any(a.elem == "pred" or a.view is not None for a in s.arrays.values()):
+    from openassembler.pyfront.extras import NARROW
+    if s.boolean_inputs or s.wide_integer or any(a.elem == "pred" or a.elem in NARROW or a.view is not None for a in s.arrays.values()):
         contract = {"schema": 1, "kernel": name, "parameters": [
             {"name": pname, "kind": "array" if pname in s.arrays else "scalar",
              "dtype": logical_dtype(s.arrays[pname].elem) if pname in s.arrays else "bool" if pname in s.boolean_inputs else ptx_t}
@@ -1593,7 +1836,7 @@ def _render(name: str, s: _Scope) -> str:
         out.insert(0,"// openassembler-pyfront-buffer-v1 "+json.dumps({"schema":1,"kernel":name,"buffers":[metadata(pname,view) for pname,view in views]},sort_keys=True,separators=(",",":")))
     for sym, ty, count in s.shared:
         element_bytes = _element_bytes(ty)
-        storage_type = "b8" if element_bytes == 1 else "b64" if element_bytes == 8 else "f32" if ty == "f32" else "b32"
+        storage_type = {1: "b8", 2: "b16", 8: "b64"}.get(element_bytes, "f32" if ty == "f32" else "b32")
         out.append(f" .shared .align {element_bytes} .{storage_type} {sym}[{count}];")
     if s.n_p:
         out.append(f" .reg .pred %p<{s.n_p + 1}>;")

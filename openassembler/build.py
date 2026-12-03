@@ -361,7 +361,7 @@ def sanity_check_listing(section_text: str, code) -> str | None:
     be the one we encoded (branch targets are renamed by nvdisasm, so those lines
     legitimately differ, and nvdisasm prints an f32 immediate we wrote as raw bits,
     FADD R3, R3, 0x3f800000, as its value, 1). Returns a warning or None."""
-    norm = lambda s: re.sub(r"\s+", "", s)  # noqa: E731
+    norm = lambda s: re.sub(r"\s+", "", s).replace("+0x0]", "]")  # noqa: E731
 
     def same(w: str, g: str) -> bool:
         if norm(w) == norm(g):
@@ -377,6 +377,9 @@ def sanity_check_listing(section_text: str, code) -> str | None:
                 return False
             if b == f"{m[1]}{int(m[2], 16)}":          # integer immediate printed in decimal
                 continue
+            n = re.fullmatch(r"-0x([0-9a-f]{1,8})", b)
+            if n and not m[1] and int(m[2], 16) == (-int(n[1], 16)) & 0xFFFFFFFF:
+                continue                                  # the same 32-bit immediate, printed negative
             try:
                 v = struct.unpack("<f", struct.pack("<I", int(m[2], 16)))[0]
                 if m[1]:

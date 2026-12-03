@@ -39,7 +39,8 @@ from openassembler.ptx.parse import Kernel, Module, parse_module
 _SCALAR_FMT = {"b8":"<B", "u8":"<B", "s8":"<b", "b16":"<H", "u16":"<H", "s16":"<h", "u32": "<I", "s32": "<i", "f32": "<f", "u64": "<Q", "s64": "<q", "f64": "<d"}
 PARAM_BASE = {"sm_80": 0x160, "sm_86": 0x160, "sm_89": 0x160, "sm_90": 0x210, "sm_100": 0x380}
 _TYPE_METADATA = '// openassembler-pyfront-types-v1 '
-_TYPED_WIDTH = {'bool': 1, 'f32': 4, 's32': 4, 'u32': 4, 's64': 8, 'u64': 8}
+_TYPED_WIDTH = {'bool': 1, 'f32': 4, 's32': 4, 'u32': 4, 's64': 8, 'u64': 8,
+                'f16': 2, 'bf16': 2, 'i8': 1, 'u8': 1, 'i16': 2, 'u16': 2}
 
 
 @dataclass
@@ -242,9 +243,14 @@ def _typed_bits(rng, dtype, index):
     if dtype == 'bool':return index % 2
     if dtype == 'f32':
         return struct.unpack('<I', struct.pack('<f', rng.uniform(-8, 8)))[0]
+    if dtype == 'f16':
+        return struct.unpack('<H', struct.pack('<e', rng.uniform(-8, 8)))[0]
+    if dtype == 'bf16':
+        return struct.unpack('<I', struct.pack('<f', rng.uniform(-8, 8)))[0] >> 16
     width = _TYPED_WIDTH[dtype] * 8
-    edges = (0, 1, (1 << (width - 1)) - 1, 1 << (width - 1), (1 << width) - 1,
-             0xffffffff, 0x100000000 & ((1 << width) - 1), 0x13579bdf2468ace0 & ((1 << width) - 1))
+    mask = (1 << width) - 1
+    edges = (0, 1, (1 << (width - 1)) - 1, 1 << (width - 1), mask,
+             0xffffffff & mask, 0x100000000 & mask, 0x13579bdf2468ace0 & mask)
     return edges[index % len(edges)] if index < len(edges) else rng.getrandbits(width)
 
 

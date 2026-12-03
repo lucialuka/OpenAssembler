@@ -46,3 +46,11 @@ __all__ += ["Buffer", "BufferType"]
 
 from openassembler.pyfront.intrinsics import atomic_add, atomic_exchange, atomic_compare_exchange
 __all__ += ["atomic_add", "atomic_exchange", "atomic_compare_exchange"]
+
+from openassembler.pyfront.intrinsics import (atomic_max, atomic_min, cos, erf, exp2, laneid, log2,
+                                              log10, nctaid_x, nctaid_y, nctaid_z, shfl_down, shfl_idx,
+                                              shfl_up, shfl_xor, sin, tan)
+from openassembler.pyfront.types import bf16, f16, i8, i16, u8, u16
+__all__ += ["sin", "cos", "tan", "erf", "exp2", "log2", "log10", "nctaid_x", "nctaid_y", "nctaid_z",
+            "laneid", "shfl_down", "shfl_up", "shfl_xor", "shfl_idx", "atomic_max", "atomic_min",
+            "f16", "bf16", "i8", "u8", "i16", "u16"]

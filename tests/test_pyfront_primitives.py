@@ -35,7 +35,7 @@ def test_primitive_unsupported_contracts_reject(tmp_path,body,diagnostic):
     p=tmp_path/'bad.py';p.write_text(f'@kernel\ndef k(a:Array(i32)):\n    {body}\n')
     with pytest.raises(NotSupported,match=diagnostic):compile_file(p)
 
-@pytest.mark.parametrize('annotation', ['Buffer(i32,(4,),access="read")','Array(f32)','Array(i64)'])
+@pytest.mark.parametrize('annotation', ['Buffer(i32,(4,),access="read")','Array(f16)','Array(i64)'])
 def test_primitive_wrong_storage_rejects(tmp_path,annotation):
     p=tmp_path/'bad.py';p.write_text(f'@kernel\ndef k(a:{annotation}):\n    atomic_add(a,0,1)\n')
     with pytest.raises(NotSupported):compile_file(p)

@@ -43,3 +43,25 @@ __all__ = ["tid_x", "tid_y", "tid_z", "ctaid_x", "ctaid_y", "ctaid_z", "ntid_x",
 atomic_add = _stub("atomic_add", "GPU relaxed 32-bit integer atomic add; returns old value.")
 atomic_exchange = _stub("atomic_exchange", "GPU relaxed u32 atomic exchange; returns old bits.")
 atomic_compare_exchange = _stub("atomic_compare_exchange", "GPU relaxed u32 atomic CAS; returns old bits.")
+
+sin = _stub("sin", "f32 sine: Cody-Waite reduction + minimax polynomial (2 ulp for |x| <= 1e5).")
+cos = _stub("cos", "f32 cosine: Cody-Waite reduction + minimax polynomial (2 ulp for |x| <= 1e5).")
+tan = _stub("tan", "f32 tangent: sin(x) / cos(x).")
+erf = _stub("erf", "f32 error function (within 3 ulp).")
+exp2 = _stub("exp2", "Approximate 2**x (ex2.approx.f32).")
+log2 = _stub("log2", "Approximate log2(x) (lg2.approx.f32).")
+log10 = _stub("log10", "Approximate log10(x) (lg2.approx.f32 * log10(2)).")
+nctaid_x = _stub("nctaid_x", "Blocks in the grid, x (%nctaid.x, CUDA's gridDim.x).")
+nctaid_y = _stub("nctaid_y", "Blocks in the grid, y (%nctaid.y).")
+nctaid_z = _stub("nctaid_z", "Blocks in the grid, z (%nctaid.z).")
+laneid = _stub("laneid", "Lane index within the warp, 0..31 (%laneid).")
+shfl_down = _stub("shfl_down", "shfl_down(v, delta): v from lane + delta (full warp; own value past lane 31).")
+shfl_up = _stub("shfl_up", "shfl_up(v, delta): v from lane - delta (full warp; own value below lane 0).")
+shfl_xor = _stub("shfl_xor", "shfl_xor(v, mask): v from lane ^ mask (full warp butterfly).")
+shfl_idx = _stub("shfl_idx", "shfl_idx(v, lane): v from the given lane (full warp broadcast).")
+atomic_max = _stub("atomic_max", "GPU relaxed 32-bit integer atomic max; returns old value.")
+atomic_min = _stub("atomic_min", "GPU relaxed 32-bit integer atomic min; returns old value.")
+
+__all__ += ["sin", "cos", "tan", "erf", "exp2", "log2", "log10", "nctaid_x", "nctaid_y",
+            "nctaid_z", "laneid", "shfl_down", "shfl_up", "shfl_xor", "shfl_idx", "atomic_max",
+            "atomic_min"]
