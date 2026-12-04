@@ -94,6 +94,10 @@ does not use Triton, Inductor or vendor GPU fallback. See
 >[!NOTE]
 >Make sure that all of the customized kernel (python) should start with: 
 >``@kernel``
+>
+> If you'd like to adjust (trust me, it is just a simple process and it will not take you long, just follow the instructions) your own arbitary (make sure it is bug free, tho OpenAssembler can also detect the bugs for you) ML repo so that it can be compiled and ran successfully by OpenAssembler, please visit [***Guide for Engineer***](docs/ML_REPO_GUIDE.md).
+> 
+> If you do not want to do the work, you can let your agent do the adjustment work for you, the prompt are in [***Prompt for Your Agent***](docs/ML_REPO_AGENT_PROMPT.md). 
 
 After starting `openassembler`, use the same repository path across the workflow:
 
