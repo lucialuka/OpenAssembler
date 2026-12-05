@@ -99,6 +99,45 @@ _C_COMMENT = re.compile(r"//[^\\n]*|/\\*.*?\\*/", re.S)
 _PTX_ENTRY = re.compile(r"\.entry\s+[\w$]+")
 
 
+_PYTORCH_EXT_INCLUDE = re.compile(
+    r'(?m)^\s*#\s*include\s*[<"]\s*(?:torch/(?:extension|torch|types|script)\.h|ATen/[^">]+|c10/[^">]+|pybind11/[^">]+)\s*[>"]'
+)
+_PYTORCH_HOST_TOKEN = re.compile(
+    r'\b(?:PYBIND11_MODULE|AT_DISPATCH_[A-Z0-9_]+|TORCH_CHECK|TORCH_INTERNAL_ASSERT|C10_CUDA_CHECK|AT_CUDA_CHECK|torch::|at::|c10::)\b'
+)
+
+
+def has_pytorch_extension(text: str) -> bool:
+    """Detect PyTorch C++/CUDA extension headers or host-only PyTorch/pybind11 constructs."""
+    stripped = re.sub(r"//[^\n]*|/\*.*?\*/", "\n", text, flags=re.S)
+    if _PYTORCH_EXT_INCLUDE.search(stripped):
+        return True
+    no_strings = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', stripped)
+    return bool(_PYTORCH_HOST_TOKEN.search(no_strings))
+
+
+def pytorch_extension_details(text: str) -> dict:
+    """Return detected PyTorch extension headers and host-only constructs in CUDA/C++ text."""
+    stripped = re.sub(r"//[^\n]*|/\*.*?\*/", "\n", text, flags=re.S)
+    includes = sorted({
+        m.group(1)
+        for m in re.finditer(
+            r'(?m)^\s*#\s*include\s*[<"]\s*((?:torch/(?:extension|torch|types|script)\.h|ATen/[^">]+|c10/[^">]+|pybind11/[^">]+))\s*[>"]',
+            stripped,
+        )
+    })
+    no_strings = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', stripped)
+    constructs = sorted(set(_PYTORCH_HOST_TOKEN.findall(no_strings)))
+    has_kernel_launch = "<<<" in no_strings
+    if has_kernel_launch:
+        constructs.append("<<<...>>>")
+    return {
+        "is_pytorch_extension": bool(includes or constructs),
+        "includes": includes,
+        "host_constructs": constructs,
+    }
+
+
 def has_cuda_kernel(text: str) -> bool:
     """Detect a __global__ function outside comments and string/char literals."""
     text = re.sub(r"//[^\n]*|/\*.*?\*/", " ", text, flags=re.S)

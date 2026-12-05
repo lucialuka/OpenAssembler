@@ -58,13 +58,17 @@ def _boundary(runtime):
         raise ValueError('checkpoint requires the runtime initialization CUDA stream')
 
 
-def _raw_f32(value,torch,shape):
-    if not isinstance(value,torch.Tensor) or value.dtype!=torch.float32 or list(value.shape)!=list(shape):
-        raise ValueError('checkpoint needs complete FP32 model and optimizer tensors')
-    cpu=value.detach().cpu().contiguous()
-    raw=bytes(cpu.reshape(-1).view(torch.uint8).tolist())
-    if sys.byteorder!='little':
-        data=array.array('I');data.frombytes(raw);data.byteswap();raw=data.tobytes()
+def _raw_tensor(value, torch, shape, dtype="f32"):
+    expected_torch = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}[dtype]
+    if not isinstance(value, torch.Tensor) or value.dtype != expected_torch or list(value.shape) != list(shape):
+        raise ValueError(f'checkpoint needs complete {dtype} model and optimizer tensors')
+    cpu = value.detach().cpu().contiguous()
+    if dtype == "bool":
+        return bytes(1 if v else 0 for v in cpu.reshape(-1).tolist())
+    raw = bytes(cpu.reshape(-1).view(torch.uint8).tolist())
+    if sys.byteorder != 'little':
+        code = 'I' if dtype == 'f32' else 'Q'
+        data = array.array(code); data.frombytes(raw); data.byteswap(); raw = data.tobytes()
     return raw
 
 
@@ -94,16 +98,18 @@ def save_checkpoint(runtime,path,*,application=None,include_rng=True):
     application=_application(application);runtime.synchronize();torch=runtime.torch;files={}
     expected={p['name']:p for p in runtime.plan['parameters']}
     if set(runtime.weights)!=set(expected):raise ValueError('checkpoint model state inventory mismatch')
-    model={n:_encode_tensor('model/'+n,_raw_f32(runtime.weights[n],torch,s['shape']),s['shape'],'f32',files) for n,s in expected.items()}
+    model={n:_encode_tensor('model/'+n,_raw_tensor(runtime.weights[n],torch,s['shape'],s.get('dtype','f32')),s['shape'],s.get('dtype','f32'),files) for n,s in expected.items()}
     state=runtime.optimizer_state_dict();runtime._validate_optimizer_state_dict(state,allow_nonfinite=True)
     encoded={'schema':state['schema'],'options':state['options'],'step':state['step'],'moments':{}}
     for n,pair in state['moments'].items():
-        encoded['moments'][n]={k:_encode_tensor('optimizer/'+n+'/'+k,_raw_f32(v,torch,expected[n]['shape']),expected[n]['shape'],'f32',files) for k,v in pair.items()}
+        encoded['moments'][n]={k:_encode_tensor('optimizer/'+n+'/'+k,_raw_tensor(v,torch,expected[n]['shape'],'f32'),expected[n]['shape'],'f32',files) for k,v in pair.items()}
     rng=None
     if include_rng:
         py=_python_rng(random.getstate());raw=bytes(torch.get_rng_state().tolist())
         rng={'python':py,'python_runtime':list(sys.version_info[:2]),'torch_runtime':torch.__version__.split('+')[0],
              'torch':_encode_tensor('rng/torch',raw,[len(raw)],'u8',files)}
+        if getattr(runtime,'_has_rng_steps',False):
+            rng['rng_step']=runtime._rng_step
     manifest={'format':FORMAT,'version':VERSION,'program':_program(runtime),'model':model,
               'optimizer':encoded,'rng':rng,'application':application}
     data=canonical(manifest)
@@ -149,7 +155,8 @@ def read_checkpoint(runtime,path,*,restore_rng=True):
                 raise ValueError('checkpoint format or exact native program identity mismatch')
             app=_application(manifest['application'])
             def tensor(role,entry,shape,dtype):
-                size=math.prod(shape)*(1 if dtype=='u8' else 4);path=_tensor_path(role)
+                elem_size={'u8':1,'bool':1,'f32':4,'i64':8}[dtype]
+                size=math.prod(shape)*elem_size;path=_tensor_path(role)
                 if (type(entry)is not dict or set(entry)!={'path','shape','dtype','sha256'} or entry['path']!=path
                         or entry['shape']!=list(shape) or any(type(v)is not int for v in entry['shape'])
                         or entry['dtype']!=dtype or path in used):raise ValueError('invalid checkpoint tensor metadata')
@@ -158,11 +165,14 @@ def read_checkpoint(runtime,path,*,restore_rng=True):
                 raw=z.read(path)
                 if len(raw)!=size or _hash(raw)!=entry['sha256']:raise ValueError('checkpoint tensor integrity mismatch')
                 if dtype=='u8':return torch.tensor(list(raw),dtype=torch.uint8)
+                if dtype=='bool':return torch.tensor([bool(b) for b in raw],dtype=torch.bool).reshape(shape)
                 if sys.byteorder!='little':
-                    values=array.array('I');values.frombytes(raw);values.byteswap();raw=values.tobytes()
-                return torch.frombuffer(bytearray(raw),dtype=torch.float32).reshape(shape).clone()
+                    code='I' if dtype=='f32' else 'Q'
+                    values=array.array(code);values.frombytes(raw);values.byteswap();raw=values.tobytes()
+                torch_dt=torch.float32 if dtype=='f32' else torch.int64
+                return torch.frombuffer(bytearray(raw),dtype=torch_dt).reshape(shape).clone()
             if type(manifest['model'])is not dict or set(manifest['model'])!=set(expected):raise ValueError('checkpoint model state inventory mismatch')
-            weights={n:tensor('model/'+n,manifest['model'][n],spec['shape'],'f32') for n,spec in expected.items()}
+            weights={n:tensor('model/'+n,manifest['model'][n],spec['shape'],spec.get('dtype','f32')) for n,spec in expected.items()}
             opt=manifest['optimizer']
             if type(opt)is not dict or set(opt)!={'schema','options','step','moments'} or type(opt['schema'])is not int or type(opt['moments'])is not dict:
                 raise ValueError('invalid checkpoint optimizer metadata')
@@ -171,18 +181,25 @@ def read_checkpoint(runtime,path,*,restore_rng=True):
                 if n not in expected or type(pair)is not dict:raise ValueError('checkpoint optimizer state inventory mismatch')
                 state['moments'][n]={k:tensor('optimizer/'+n+'/'+k,entry,expected[n]['shape'],'f32') for k,entry in pair.items()}
             runtime._validate_optimizer_state_dict(state,allow_nonfinite=True)
-            rng=manifest['rng'];host_rng=None
+            rng=manifest['rng'];host_rng=None;rng_step=None
             if rng is not None:
-                if (type(rng)is not dict or set(rng)!={'python','python_runtime','torch_runtime','torch'}
+                expected_rng_keys={'python','python_runtime','torch_runtime','torch'}
+                if getattr(runtime,'_has_rng_steps',False):
+                    expected_rng_keys.add('rng_step')
+                if (type(rng)is not dict or set(rng)!=expected_rng_keys
                         or rng['python_runtime']!=list(sys.version_info[:2]) or rng['torch_runtime']!=torch.__version__.split('+')[0]):
                     raise ValueError('checkpoint CPU RNG runtime compatibility mismatch')
+                if 'rng_step' in rng:
+                    if type(rng['rng_step'])is not int or rng['rng_step']<0:
+                        raise ValueError('checkpoint invalid Philox rng_step')
+                    rng_step=rng['rng_step']
                 py=_python_rng(rng['python'])
                 tr=tensor('rng/torch',rng['torch'],[torch.get_rng_state().numel()],'u8')
                 torch.Generator(device='cpu').set_state(tr)
                 host_rng=(py,tr)
             elif restore_rng:raise ValueError('checkpoint has no CPU RNG state; request restore_rng=False explicitly')
             if used!=set(names):raise ValueError('checkpoint has unaccounted or missing entries')
-        return {'weights':weights,'optimizer':state,'application':app,'rng':host_rng if restore_rng else None}
+        return {'weights':weights,'optimizer':state,'application':app,'rng':host_rng if restore_rng else None,'rng_step':rng_step if restore_rng else None}
     except (KeyError,TypeError,zipfile.BadZipFile,RuntimeError,UnicodeDecodeError) as exc:
         raise ValueError('invalid owned-state checkpoint: '+str(exc)) from exc
 
@@ -196,6 +213,7 @@ class StagedCheckpoint:
     guards:list
     application:dict
     rng:object
+    rng_step:object=None
 
 
 def stage_checkpoint(runtime,path,*,device=None,restore_rng=True):
@@ -215,13 +233,14 @@ def stage_checkpoint(runtime,path,*,device=None,restore_rng=True):
     # Reuse the runtime's guarded allocator on a separate ownership ledger.
     from .runtime import Runtime
     staged=SimpleNamespace(torch=torch,_device=runtime._device,_driver=runtime._driver,_allocations=[],_guards=[])
+    dtype_str={torch.float32:'f32',torch.int64:'i64',torch.bool:'bool'}
     def allocate(value):
-        tensor=Runtime._allocate(staged,list(value.shape));tensor.copy_(value);return tensor
+        tensor=Runtime._allocate(staged,list(value.shape),dtype=dtype_str[value.dtype]);tensor.copy_(value);return tensor
     with torch.cuda.device(runtime._device),torch.cuda.stream(runtime._stream),runtime._context_scope():
         weights={n:allocate(v) for n,v in state['weights'].items()}
         moments={n:{k:allocate(v) for k,v in pair.items()} for n,pair in state['optimizer']['moments'].items()}
         runtime._stream.synchronize()
-    return StagedCheckpoint(weights,moments,state['optimizer']['step'],staged._allocations,staged._guards,state['application'],state['rng'])
+    return StagedCheckpoint(weights,moments,state['optimizer']['step'],staged._allocations,staged._guards,state['application'],state['rng'],state.get('rng_step'))
 
 
 def commit_checkpoint(runtime,staged):
@@ -243,6 +262,8 @@ def commit_checkpoint(runtime,staged):
             runtime.torch.set_rng_state(previous[1]);random.setstate(previous[0]);raise
     runtime.weights=staged.weights
     runtime._optimizer_state=staged.moments;runtime._optimizer_step=staged.step
+    if staged.rng_step is not None:
+        runtime._rng_step=staged.rng_step
     runtime._allocations=allocations;runtime._guards=guards;runtime._checkpoint_backings=list(staged.allocations)
     runtime._last=None;runtime._saved_versions={};runtime._gradients=None;runtime._tape=None;runtime._backward_ready=False
     runtime._packed_ready.clear();runtime._forward_epoch+=1

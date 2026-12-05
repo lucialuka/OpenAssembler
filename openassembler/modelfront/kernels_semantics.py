@@ -3,7 +3,9 @@ import hashlib
 import math
 
 SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad',
-                       'masked_softmax','ce_rows','ce_grad','mean','adam_m','adam_v','adam_update','adam_fused',
+                       'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
+                       'dropout_rng','dropout_rng_backward',
+                       'adam_m','adam_v','adam_update','adam_fused',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
 # Ops indexing memory with runtime data take a trailing ``status`` pointer.
@@ -30,12 +32,14 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     from .kernels_optimizer import OPTIMIZER_OPS,emit_optimizer_kernel
     if op in OPTIMIZER_OPS:return emit_optimizer_kernel(op,inputs,output,attrs)
     from .kernels import KernelSpec,canonical,shape_of,_float
-    attrs=dict(attrs or {});out=shape_of(output)
+    attrs=dict(attrs or {})
+    out_dtype=output.get('dtype','f32')
+    out=shape_of(output,dtypes=AUX_DTYPES if op=='broadcast_to' else ('f32',))
     shapes=tuple(shape_of(s,dtypes=AUX_DTYPES) for s in inputs)
     types=[s.get('dtype','f32') for s in inputs]
     valid=False
     if op=='broadcast_to':
-        valid=len(shapes)==1 and types==['f32'] and broadcast_shape(shapes[0],out)==out and len(shapes[0])<=len(out) and not attrs
+        valid=len(shapes)==1 and types==[out_dtype] and broadcast_shape(shapes[0],out)==out and len(shapes[0])<=len(out) and not attrs
     elif op in ('broadcast_add','broadcast_mul'):
         valid=len(shapes)==2 and types==['f32','f32'] and broadcast_shape(*shapes)==out and not attrs
     elif op=='sum_to':
@@ -49,9 +53,38 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                and set(attrs)=={'causal'} and type(attrs['causal']) is bool
                and (len(shapes)==1 or types[1]=='bool' and broadcast_shape(shapes[0],shapes[1])==out and not attrs['causal']))
     elif op in ('ce_rows','ce_grad'):
-        valid=(len(shapes)==2 and types==['f32','i64'] and len(shapes[0])==2 and shapes[0][1]<=1024
-               and shapes[1]==shapes[0][:1] and out==(shapes[0][:1] if op=='ce_rows' else shapes[0]) and not attrs)
+        if set(attrs)-{'ignore_index','label_smoothing'}:
+            raise ValueError(f'invalid {op} attributes')
+        ign=attrs.get('ignore_index')
+        ls=float(attrs.get('label_smoothing',0.0))
+        if ign is not None and type(ign) is not int:
+            raise ValueError('cross_entropy ignore_index must be an integer or None')
+        if not 0.0<=ls<=1.0 or not math.isfinite(ls):
+            raise ValueError('cross_entropy label_smoothing must be in [0, 1]')
+        norm_attrs={}
+        if ign is not None:norm_attrs['ignore_index']=ign
+        if ls!=0.0:norm_attrs['label_smoothing']=ls
+        attrs=norm_attrs
+        expected_types=['f32','i64','f32'] if (op=='ce_grad' and ign is not None) else ['f32','i64']
+        valid=(len(shapes)==len(expected_types) and types==expected_types and len(shapes[0])>=2
+               and shapes[0][-1]<=1024 and shapes[1]==shapes[0][:-1]
+               and (len(shapes)<3 or math.prod(shapes[2])==1)
+               and out==(shapes[0][:-1] if op=='ce_rows' else shapes[0]))
     elif op=='mean':valid=len(shapes)==1 and types==['f32'] and math.prod(out)==1 and not attrs
+    elif op=='inv_valid':
+        valid=(len(shapes)==1 and types==['i64'] and math.prod(out)==1
+               and set(attrs)=={'ignore_index'} and type(attrs['ignore_index']) is int)
+    elif op=='ce_mean':
+        valid=(len(shapes)==2 and types==['f32','f32'] and math.prod(out)==1
+               and math.prod(shapes[1])==1 and not attrs)
+    elif op in ('dropout_rng','dropout_rng_backward'):
+        valid=(len(shapes)==1 and types==['f32'] and shapes[0]==out
+               and set(attrs)=={'p','seed','op_salt'}
+               and isinstance(attrs['p'],(int,float)) and not isinstance(attrs['p'],bool)
+               and 0.0<float(attrs['p'])<1.0
+               and type(attrs['seed']) is int and type(attrs['op_salt']) is int)
+        if valid:
+            attrs={'p':float(attrs['p']),'seed':int(attrs['seed']),'op_salt':int(attrs['op_salt'])}
     elif op.startswith('adam_'):
         from .optimizer import optimizer_options
         attrs=optimizer_options(attrs)
@@ -66,9 +99,11 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                          mask_shape=shapes[1] if len(shapes)==2 else None)
     # Dtypes are fixed by each op contract, hence cannot collide with FP32 operators.
     sig={'op':op,'inputs':shapes,'output':out,'attrs':attrs}
+    if op=='broadcast_to' and out_dtype!='f32':sig['dtype']=out_dtype
     name='oa_model_'+hashlib.sha256(canonical(sig)).hexdigest()[:20]
     params=[f'.param .u64 a{i}' for i in range(len(inputs))]+['.param .u64 output']
     if op in ('adam_update','adam_fused'):params+=['.param .f32 rate','.param .f32 correction1','.param .f32 correction2']
+    if op in ('dropout_rng','dropout_rng_backward'):params.append('.param .u64 rng_step')
     if op in STATUS_OPS:params.append('.param .u64 status')
     lines=[f'.visible .entry {name}({",".join(params)}) {{',
            '.reg .b32 %r<64>; .reg .b64 %d<16>; .reg .f32 %f<120>; .reg .pred %p<8>;']
@@ -86,9 +121,80 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         lines.extend([f'mul.wide.u32 %d10,{idx},{size}; add.u64 %d11,%d{base},%d10;',f'ld.global.{kind} {reg},[%d11];'])
     def store(idx,reg='%f0'):
         lines.extend([f'mul.wide.u32 %d10,{idx},4; add.u64 %d11,%d4,%d10;',f'st.global.f32 [%d11],{reg};'])
-    if op in ('masked_softmax','ce_rows','ce_grad'):
+    if op in ('dropout_rng','dropout_rng_backward'):
+        n_quads=(count+3)//4
+        grid=((n_quads+127)//128,1,1)
+        p_val=attrs['p'];inv_keep=_float(1.0/(1.0-p_val));p_hex=_float(p_val)
+        k0_init=attrs['seed']&0xFFFFFFFF;k1_init=((attrs['seed']>>32)^attrs['op_salt'])&0xFFFFFFFF
+        lines += [
+            'ld.param.u64 %d5,[rng_step]; mov.b64 {%r8,%r9},%d5;',
+            f'mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{n_quads}; @%p0 bra done;',
+            f'mov.u32 %r10,%r2; mov.u32 %r11,0; mov.u32 %r12,%r8; mov.u32 %r13,%r9;',
+            f'mov.u32 %r14,{k0_init:#x}; mov.u32 %r15,{k1_init:#x};',
+        ]
+        for rnd in range(10):
+            lines += [
+                'mul.lo.u32 %r16,%r10,0xd2511f53; mul.hi.u32 %r17,%r10,0xd2511f53;',
+                'mul.lo.u32 %r18,%r12,0xcd9e8d57; mul.hi.u32 %r19,%r12,0xcd9e8d57;',
+                'xor.b32 %r10,%r19,%r11; xor.b32 %r10,%r10,%r14;',
+                'xor.b32 %r12,%r17,%r13; xor.b32 %r12,%r12,%r15;',
+                'mov.u32 %r11,%r18; mov.u32 %r13,%r16;',
+            ]
+            if rnd<9:
+                lines += ['add.u32 %r14,%r14,0x9e3779b9; add.u32 %r15,%r15,0xbb67ae85;']
+        lines += ['shl.b32 %r20,%r2,2;']
+        for j in range(4):
+            lines += [
+                f'add.u32 %r21,%r20,{j}; setp.ge.u32 %p1,%r21,{count}; @%p1 bra done;',
+                f'cvt.u64.u32 %d6,%r{10+j}; cvt.rn.f32.u64 %f1,%d6;',
+                'mul.rn.f32 %f1,%f1,0f2f800000;',
+                f'setp.ge.f32 %p2,%f1,{p_hex};',
+                'mul.wide.u32 %d10,%r21,4; add.u64 %d11,%d0,%d10; ld.global.f32 %f0,[%d11];',
+                f'mul.rn.f32 %f0,%f0,{inv_keep}; selp.f32 %f0,%f0,0f00000000,%p2;',
+                'add.u64 %d11,%d4,%d10; st.global.f32 [%d11],%f0;',
+            ]
+    elif op=='inv_valid':
+        warps=4;grid=(1,1,1);threads=128;total=math.prod(shapes[0]);ign=attrs['ignore_index']
+        lines=[lines[0],'.shared .align 4 .b8 partials[16];']+lines[1:]
+        lines+=['mov.u32 %r2,0; mov.u32 %r3,%r0;',
+                'iv_loop:',f'setp.ge.u32 %p0,%r3,{total}; @%p0 bra iv_done;',
+                'mul.wide.u32 %d10,%r3,8; add.u64 %d11,%d0,%d10; ld.global.s64 %d12,[%d11];',
+                f'setp.ne.s64 %p1,%d12,{ign}; selp.u32 %r4,1,0,%p1; add.u32 %r2,%r2,%r4;',
+                f'add.u32 %r3,%r3,{threads}; bra iv_loop;','iv_done:']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %r4,%r2,{delta},31,0xffffffff; add.u32 %r2,%r2,%r4;']
+        lines+=['and.b32 %r5,%r0,31; shr.u32 %r6,%r0,5; mov.u32 %r7,partials; mad.lo.u32 %r8,%r6,4,%r7;',
+                'setp.eq.u32 %p1,%r5,0; @%p1 st.shared.u32 [%r8],%r2; bar.sync 0;',
+                'setp.ne.u32 %p2,%r6,0; @%p2 bra done;',
+                f'setp.lt.u32 %p1,%r5,{warps}; mad.lo.u32 %r8,%r5,4,%r7; mov.u32 %r2,0;',
+                '@%p1 ld.shared.u32 %r2,[%r8];']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %r4,%r2,{delta},31,0xffffffff; add.u32 %r2,%r2,%r4;']
+        lines+=['max.u32 %r2,%r2,1; cvt.u64.u32 %d12,%r2; cvt.rn.f32.u64 %f0,%d12;',
+                'div.rn.f32 %f0,0f3f800000,%f0;',
+                'setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%d4],%f0;']
+    elif op=='ce_mean':
+        warps=4;grid=(1,1,1);threads=128;total=math.prod(shapes[0])
+        lines=[lines[0],'.shared .align 4 .b8 partials[16];']+lines[1:]
+        lines+=['mov.f32 %f0,0f00000000; mov.u32 %r3,%r0;',
+                'cm_loop:',f'setp.ge.u32 %p0,%r3,{total}; @%p0 bra cm_done;',
+                'mul.wide.u32 %d10,%r3,4; add.u64 %d11,%d0,%d10; ld.global.f32 %f1,[%d11];',
+                f'add.rn.f32 %f0,%f0,%f1; add.u32 %r3,%r3,{threads}; bra cm_loop;','cm_done:']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %f1,%f0,{delta},31,0xffffffff; add.rn.f32 %f0,%f0,%f1;']
+        lines+=['and.b32 %r5,%r0,31; shr.u32 %r6,%r0,5; mov.u32 %r7,partials; mad.lo.u32 %r8,%r6,4,%r7;',
+                'setp.eq.u32 %p1,%r5,0; @%p1 st.shared.f32 [%r8],%f0; bar.sync 0;',
+                'setp.ne.u32 %p2,%r6,0; @%p2 bra done;',
+                f'setp.lt.u32 %p1,%r5,{warps}; mad.lo.u32 %r8,%r5,4,%r7; mov.f32 %f0,0f00000000;',
+                '@%p1 ld.shared.f32 %f0,[%r8];']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %f1,%f0,{delta},31,0xffffffff; add.rn.f32 %f0,%f0,%f1;']
+        lines+=['ld.global.f32 %f2,[%d1]; mul.rn.f32 %f0,%f0,%f2;',
+                'setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%d4],%f0;']
+    elif op in ('masked_softmax','ce_rows','ce_grad'):
         rows=math.prod(shapes[0][:-1]);width=shapes[0][-1];chunks=(width+31)//32
         grid=((rows+3)//4,1,1)
+        ign=attrs.get('ignore_index');ls=attrs.get('label_smoothing',0.0)
         lines += ['and.b32 %r2,%r0,31; shr.u32 %r3,%r0,5; mad.lo.u32 %r4,%r1,4,%r3;',
                   f'setp.ge.u32 %p0,%r4,{rows}; @%p0 bra done;']
         for j in range(chunks):
@@ -108,31 +214,67 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
             for delta in (16,8,4,2,1):lines.extend([f'shfl.sync.bfly.b32 %f119,%f{target},{delta},31,0xffffffff;',f'{kind}.f32 %f{target},%f{target},%f119;'])
         reduce('max',0,96)
         lines += ['setp.eq.f32 %p3,%f96,0fff800000; @%p3 mov.f32 %f96,0f00000000;']
+        if op=='ce_rows' and ls>0.0:
+            lines += ['mov.f32 %f101,0f00000000;']
+            for j in range(chunks):
+                lines += [f'setp.ne.u32 %p2,%r{32+j},0; @%p2 add.rn.f32 %f101,%f101,%f{j};']
+            for delta in (16,8,4,2,1):
+                lines += [f'shfl.sync.bfly.b32 %f119,%f101,{delta},31,0xffffffff;','add.rn.f32 %f101,%f101,%f119;']
         for j in range(chunks):
             lines += [f'sub.rn.f32 %f{64+j},%f{j},%f96; mul.rn.f32 %f{64+j},%f{64+j},{_float(math.log2(math.e))};',
                       f'ex2.approx.ftz.f32 %f{64+j},%f{64+j}; setp.eq.u32 %p2,%r{32+j},0; @%p2 mov.f32 %f{64+j},0f00000000;']
         reduce('add',64,97)
         lines += [f'max.f32 %f98,%f97,{_float(1e-30)}; rcp.approx.ftz.f32 %f98,%f98;']
         if op=='ce_rows':
-            load(1,'%r4','%d12',8,'u64');checked_index(lines,'%d12',width)
+            load(1,'%r4','%d12',8,'u64')
+            if ign is not None:
+                lines += [f'setp.eq.s64 %p6,%d12,{ign}; selp.u64 %d12,0,%d12,%p6;']
+            checked_index(lines,'%d12',width)
             lines += ['cvt.u32.u64 %r8,%d12;',f'mad.lo.u32 %r8,%r4,{width},%r8;']
             load(0,'%r8','%f99')
             lines += [f'lg2.approx.ftz.f32 %f100,%f97; mul.rn.f32 %f100,%f100,{_float(math.log(2))};',
-                      'sub.rn.f32 %f0,%f96,%f99; add.rn.f32 %f0,%f0,%f100; @!%p7 mov.f32 %f0,0f7fc00000;',
-                      'setp.ne.u32 %p2,%r2,0; @%p2 bra done;']
+                      'sub.rn.f32 %f0,%f96,%f99; add.rn.f32 %f0,%f0,%f100;']
+            if ls>0.0:
+                lines += [f'mul.rn.f32 %f102,%f101,{_float(1.0/width)};',
+                          'add.rn.f32 %f103,%f96,%f100; sub.rn.f32 %f103,%f103,%f102;',
+                          f'mul.rn.f32 %f0,%f0,{_float(1.0-ls)}; fma.rn.f32 %f0,%f103,{_float(ls)},%f0;']
+            lines += ['selp.f32 %f0,%f0,0f7fc00000,%p7;']
+            if ign is not None:
+                lines += ['selp.f32 %f0,0f00000000,%f0,%p6;']
+            lines += ['setp.ne.u32 %p2,%r2,0; @%p2 bra done;']
             store('%r4')
         else:
             if op=='ce_grad':
                 load(1,'%r4','%d12',8,'u64');lines+=['cvt.u32.u64 %r8,%d12;']
+                if ign is not None:
+                    lines += [f'setp.eq.s64 %p6,%d12,{ign};','ld.global.f32 %f102,[%d2];']
+                    inv_scale='%f102'
+                else:
+                    inv_scale=_float(1/rows)
             for j in range(chunks):
                 lines += [f'add.u32 %r5,%r2,{32*j}; setp.lt.u32 %p1,%r5,{width};',f'mad.lo.u32 %r6,%r4,{width},%r5;',f'mul.rn.f32 %f0,%f{64+j},%f98;']
                 if op=='ce_grad':
-                    lines += [f'setp.eq.u32 %p2,%r5,%r8; selp.f32 %f1,{_float(1)},0f00000000,%p2;',f'sub.rn.f32 %f0,%f0,%f1; mul.rn.f32 %f0,%f0,{_float(1/rows)};']
+                    lines += [f'setp.eq.u32 %p2,%r5,%r8;']
+                    if ls>0.0:
+                        lines += [f'selp.f32 %f1,{_float(1.0-ls)},0f00000000,%p2;',
+                                  f'add.rn.f32 %f1,%f1,{_float(ls/width)};']
+                    else:
+                        lines += [f'selp.f32 %f1,{_float(1)},0f00000000,%p2;']
+                    lines += [f'sub.rn.f32 %f0,%f0,%f1; mul.rn.f32 %f0,%f0,{inv_scale};']
+                    if ign is not None:
+                        lines += ['selp.f32 %f0,0f00000000,%f0,%p6;']
                 lines+=['mul.wide.u32 %d10,%r6,4; add.u64 %d11,%d4,%d10; @%p1 st.global.f32 [%d11],%f0;']
     else:
         lines += [f'mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;']
         if op=='broadcast_to':
-            index('%r2',out,shapes[0],'%r3');load(0,'%r3','%f0')
+            index('%r2',out,shapes[0],'%r3')
+            if out_dtype=='f32':load(0,'%r3','%f0')
+            elif out_dtype=='i64':
+                load(0,'%r3','%d6',8,'s64')
+                lines+=['mul.wide.u32 %d10,%r2,8; add.u64 %d11,%d4,%d10; st.global.s64 [%d11],%d6;','bra done;']
+            else:
+                load(0,'%r3','%r30',1,'u8')
+                lines+=['cvt.u64.u32 %d10,%r2; add.u64 %d11,%d4,%d10; st.global.u8 [%d11],%r30;','bra done;']
         elif op in ('broadcast_add','broadcast_mul'):
             for i,s in enumerate(shapes):index('%r2',out,s,'%r3');load(i,'%r3',f'%f{i}')
             lines.append(f'{"add" if op.endswith("add") else "mul"}.rn.f32 %f0,%f0,%f1;')
@@ -195,7 +337,8 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                       'div.rn.f32 %f1,%f1,%f2; mul.rn.f32 %f1,%f1,%f4;']
             if attrs['name']=='adamw':lines += [f'mul.rn.f32 %f6,%f3,{_float(attrs["weight_decay"])}; sub.rn.f32 %f6,{_float(1)},%f6; mul.rn.f32 %f0,%f0,%f6;']
             lines += ['sub.rn.f32 %f0,%f0,%f1;']
-        store('%r2')
+        if not (op=='broadcast_to' and out_dtype!='f32'):
+            store('%r2')
     lines += ['done:','ret;','}']
     kernel = KernelSpec(name,op,shapes,out,attrs,grid,threads,'\n'.join(lines)+'\n')
     from . import kernels_general as general

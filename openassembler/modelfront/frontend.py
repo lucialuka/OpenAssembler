@@ -170,6 +170,52 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         raise ModelError('model.autograd_functions must be "error" or "differentiate"')
     if 'autograd_functions' in model:
         values['autograd_functions'] = model['autograd_functions']
+    dropout_mode = model.get('dropout', 'error')
+    if dropout_mode not in ('error', 'eval', 'rng'):
+        raise ModelError('model.dropout must be "error", "eval", or "rng"')
+    if dropout_mode == 'rng' and execution == 'cuda_graph':
+        raise ModelError('model.dropout = "rng" requires execution = "direct"')
+    values['dropout'] = dropout_mode
+    allow_inplace = model.get('allow_inplace', False)
+    if type(allow_inplace) is not bool:
+        raise ModelError('model.allow_inplace must be true or false')
+    values['allow_inplace'] = allow_inplace
+    prepare_mode = model.get('prepare', 'strict')
+    if prepare_mode not in ('strict', 'auto_cpu_fp32'):
+        raise ModelError('model.prepare must be "strict" or "auto_cpu_fp32"')
+    values['prepare'] = prepare_mode
+    if 'ignore_index' in model and model['ignore_index'] is not None:
+        ign = model['ignore_index']
+        if type(ign) is not int:
+            raise ModelError('model.ignore_index must be an integer')
+        values['ignore_index'] = ign
+    label_smoothing = model.get('label_smoothing', 0.0)
+    if type(label_smoothing) not in (int, float) or not 0.0 <= float(label_smoothing) < 1.0:
+        raise ModelError('model.label_smoothing must be in [0.0, 1.0)')
+    values['label_smoothing'] = float(label_smoothing)
+    if 'output_key' in model and model['output_key'] is not None:
+        if not isinstance(model['output_key'], str) or not model['output_key']:
+            raise ModelError('model.output_key must be a nonempty string')
+        values['output_key'] = model['output_key']
+    if 'output_index' in model and model['output_index'] is not None:
+        if type(model['output_index']) is not int or model['output_index'] < 0:
+            raise ModelError('model.output_index must be a nonnegative integer')
+        values['output_index'] = model['output_index']
+    if 'output_key' in values and 'output_index' in values:
+        raise ModelError('specify at most one of model.output_key or model.output_index')
+    if 'factory_config' in model and model['factory_config'] is not None:
+        fc = model['factory_config']
+        if (not isinstance(fc, dict) or set(fc) - {'module', 'class', 'kwargs', 'as_kwarg'}
+                or not isinstance(fc.get('class'), str) or not fc['class'].isidentifier()):
+            raise ModelError('model.factory_config must specify {class, kwargs, optional module, optional as_kwarg}')
+        if 'module' in fc and (not isinstance(fc['module'], str) or not fc['module']):
+            raise ModelError('model.factory_config.module must be a nonempty string')
+        if 'as_kwarg' in fc and (not isinstance(fc['as_kwarg'], str) or not fc['as_kwarg'].isidentifier()):
+            raise ModelError('model.factory_config.as_kwarg must be a Python identifier')
+        fc_kwargs = fc.get('kwargs', {})
+        if not isinstance(fc_kwargs, dict) or not _json_value(fc_kwargs) or any(not k.isidentifier() for k in fc_kwargs):
+            raise ModelError('model.factory_config.kwargs must be finite JSON keyword arguments')
+        values['factory_config'] = dict(fc)
     if type(model.get('sass_listings', True)) is not bool:
         raise ModelError('model.sass_listings must be true or false')
     values['sass_listings'] = model.get('sass_listings', True)
@@ -403,6 +449,7 @@ def deployment_files(out_dir: Path, *, verification: bool = False) -> dict[str, 
     if (out_dir / 'model.json').is_file():
         names.add('model.json')
     names.update(record['module'] for record in ledger.get('tensor_kernels', {}).values())
+    names.update(record['module'] for record in ledger.get('custom_kernels', {}).values())
     weights = json.loads((out_dir / 'weights.json').read_text())
     if set(weights) != {p['name'] for p in plan['parameters']}:
         raise ModelError('model weight inventory differs from the saved plan')

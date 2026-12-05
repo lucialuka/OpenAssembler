@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
+import weakref
 
 __all__ = ["custom_op", "CustomOp"]
 
@@ -58,7 +59,8 @@ class CustomOp:
     """A PyTorch reference function paired with an OA-compiled kernel."""
 
     def __init__(self, reference, kernel, *, grid=None, block=256, args=None, smem=0,
-                 backward="derive", name=None, defined_in=None, zero_outputs=False):
+                 backward="derive", name=None, defined_in=None, zero_outputs=False,
+                 _bind_self: bool = False, _pass_self_to_reference: bool = True):
         if not callable(reference):
             raise TypeError("custom_op needs a callable PyTorch reference")
         if not isinstance(kernel, str) or ":" not in kernel:
@@ -72,10 +74,54 @@ class CustomOp:
         self.zero_outputs = bool(zero_outputs)
         self.name = name or getattr(reference, "__name__", "custom_op")
         self.defined_in = defined_in
+        self._bind_self = bool(_bind_self)
+        self._pass_self_to_reference = bool(_pass_self_to_reference)
+        self._bound_cache: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self.__name__ = self.name
         self.__qualname__ = getattr(reference, "__qualname__", self.name)
         self.__doc__ = getattr(reference, "__doc__", None)
         self.__wrapped__ = reference
+
+    def __get__(self, instance, owner=None):
+        if instance is None or not self._bind_self:
+            return self
+        try:
+            cached = self._bound_cache.get(instance)
+        except TypeError:
+            cached = None
+        if cached is not None:
+            return cached
+        orig_ref = self.reference
+        if self._pass_self_to_reference:
+            def bound_reference(*args, **kwargs):
+                return orig_ref(instance, *args, **kwargs)
+            bound_reference.__name__ = self.name
+            try:
+                sig = inspect.signature(orig_ref)
+                params = list(sig.parameters.values())[1:]
+                bound_reference.__signature__ = sig.replace(parameters=params)
+            except (TypeError, ValueError):
+                pass
+        else:
+            bound_reference = orig_ref
+        bound = CustomOp(
+            bound_reference,
+            self.kernel,
+            grid=self.grid,
+            block=self.block,
+            args=self.args,
+            smem=self.smem,
+            backward=self.backward,
+            name=self.name,
+            defined_in=self.defined_in,
+            zero_outputs=self.zero_outputs,
+            _bind_self=False,
+        )
+        try:
+            self._bound_cache[instance] = bound
+        except TypeError:
+            pass
+        return bound
 
     def __repr__(self):
         return f"<custom_op {self.name} -> {self.kernel}>"

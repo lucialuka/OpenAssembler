@@ -19,7 +19,23 @@ BASE = ("numpy", "einops")
 _PIP_NAMES = {"sklearn": "scikit-learn", "PIL": "pillow", "yaml": "pyyaml", "cv2": "opencv-python-headless",
               "hydra": "hydra-core", "skimage": "scikit-image", "Bio": "biopython", "attr": "attrs",
               "google": None, "torch": None, "torchvision": None, "torchaudio": None, "triton": None,
+              "numba": None, "pybind11": None, "setuptools": None, "wheel": None, "Cython": None,
+              "bitsandbytes": None, "flash_attn": None, "xformers": None,
               "openassembler": None, "nvidia": None, "cuda": None, "pycuda": None, "cupy": None, "modal": None}
+
+
+def _catches_import_error(node: ast.Try) -> bool:
+    for h in node.handlers:
+        if h.type is None:
+            return True
+        if isinstance(h.type, ast.Name) and h.type.id in ("ImportError", "ModuleNotFoundError", "Exception"):
+            return True
+        if isinstance(h.type, ast.Tuple) and any(
+            isinstance(e, ast.Name) and e.id in ("ImportError", "ModuleNotFoundError", "Exception")
+            for e in h.type.elts
+        ):
+            return True
+    return False
 
 
 def _imports(path: Path) -> set[str]:
@@ -28,11 +44,23 @@ def _imports(path: Path) -> set[str]:
     except (SyntaxError, ValueError, OSError):
         return set()
     names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names.add(node.module.split(".")[0])
+
+    def visit(node: ast.AST, optional: bool = False):
+        if isinstance(node, ast.Try) and _catches_import_error(node):
+            for child in node.body:
+                visit(child, optional=True)
+            for child in (*node.handlers, *node.orelse, *node.finalbody):
+                visit(child, optional=optional)
+            return
+        if not optional:
+            if isinstance(node, ast.Import):
+                names.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.split(".")[0])
+        for child in ast.iter_child_nodes(node):
+            visit(child, optional=optional)
+
+    visit(tree)
     return names
 
 

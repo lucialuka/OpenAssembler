@@ -52,19 +52,23 @@ MAX_CONSTANT_ELEMENTS = 1 << 20
 def extract_weights(model, plan):
     """Bind the CPU model state to the graph's canonical, alias-aware names."""
     torch = _torch()
+    dtype_map = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
     weights = {}
     for spec in plan["parameters"]:
+        expected_dtype = dtype_map.get(spec.get("dtype", "f32"))
+        if expected_dtype is None:
+            raise ModelGraphError(f"unsupported parameter dtype {spec.get('dtype')!r}")
         if spec["target"].startswith(CONSTANT_PREFIX):
             import base64
             data = base64.b64decode(plan["constants"][spec["target"]])
-            weights[spec["name"]] = torch.frombuffer(bytearray(data), dtype=torch.float32).reshape(spec["shape"]).clone()
+            weights[spec["name"]] = torch.frombuffer(bytearray(data), dtype=expected_dtype).reshape(spec["shape"]).clone()
             continue
         try:
             value = _attribute(model, spec["target"])
         except AttributeError as exc:
             raise ModelGraphError(f"missing captured model state {spec['target']!r}") from exc
         if (not isinstance(value, torch.Tensor) or value.device.type != "cpu"
-                or value.dtype != torch.float32 or list(value.shape) != spec["shape"]):
+                or value.dtype != expected_dtype or list(value.shape) != spec["shape"]):
             raise ModelGraphError(f"model state {spec['target']!r} changed shape, dtype or CPU ownership")
         weights[spec["name"]] = value.detach().contiguous().clone()
     return weights
@@ -77,18 +81,23 @@ def flatten_outputs(plan, actual):
     canonical names when the same tensor is returned in multiple positions.
     """
     torch = _torch()
+    dtype_map = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
     result = {}
 
     def visit(structure, value, location):
         if "tensor" in structure:
             name = structure["tensor"]
             spec = plan["buffers"][name]
+            expected_dtype = dtype_map.get(spec.get("dtype", "f32"), torch.float32)
             if (not isinstance(value, torch.Tensor) or list(value.shape) != spec["shape"]
-                    or value.dtype != torch.float32):
-                raise ModelGraphError(f"{location}: model output differs from captured FP32 tensor shape {spec['shape']}")
+                    or value.dtype != expected_dtype):
+                raise ModelGraphError(f"{location}: model output differs from captured tensor shape {spec['shape']}")
             if name in result and result[name] is not value:
                 raise ModelGraphError(f"{location}: captured repeated tensor output no longer aliases the same value")
             result[name] = value
+        elif structure == {"const": None}:
+            if value is not None:
+                raise ModelGraphError(f"{location}: model output differs from captured None")
         elif "tuple" in structure or "list" in structure:
             key = "tuple" if "tuple" in structure else "list"
             kind = tuple if key == "tuple" else list
@@ -113,7 +122,156 @@ def flatten_outputs(plan, actual):
     return result
 
 
-def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
+def _build_concrete_args(model, num_inputs):
+    sig = inspect.signature(model.forward)
+    params = [p for p in sig.parameters.values()
+              if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)]
+    if len(params) <= num_inputs:
+        return None
+    concrete = {}
+    for p in params[num_inputs:]:
+        if p.default is not inspect.Parameter.empty:
+            concrete[p.name] = p.default
+    return concrete or None
+
+
+def _make_oa_tracer(torch, example_inputs, root_module):
+    from openassembler.ops import CustomOp
+
+    class _OAMetaProxy(torch.fx.Proxy):
+        def __init__(self, node, tracer, meta=None):
+            super().__init__(node, tracer)
+            self._oa_meta = meta
+
+        def size(self, dim=None):
+            if self._oa_meta is not None:
+                return self._oa_meta.size(dim) if dim is not None else self._oa_meta.size()
+            attr = super().__getattr__("size")
+            return attr(dim) if dim is not None else attr()
+
+        def dim(self):
+            if self._oa_meta is not None:
+                return self._oa_meta.dim()
+            return super().__getattr__("dim")()
+
+        @property
+        def shape(self):
+            if self._oa_meta is not None:
+                return self._oa_meta.shape
+            return super().__getattr__("shape")
+
+        @property
+        def ndim(self):
+            if self._oa_meta is not None:
+                return self._oa_meta.ndim
+            return super().__getattr__("ndim")
+
+        @property
+        def dtype(self):
+            if self._oa_meta is not None:
+                return self._oa_meta.dtype
+            return super().__getattr__("dtype")
+
+        @property
+        def device(self):
+            return torch.device("cpu")
+
+    class OAFxTracer(torch.fx.Tracer):
+        def __init__(self):
+            super().__init__()
+            self.record_stack_traces = True
+            self._example_inputs = example_inputs
+            self._placeholder_idx = 0
+            self._meta_root = copy.deepcopy(root_module).to("meta")
+
+        def is_leaf_module(self, m, module_qualified_name):
+            if isinstance(m, torch.nn.MultiheadAttention):
+                return True
+            return super().is_leaf_module(m, module_qualified_name)
+
+        def _unwrap_meta(self, obj, *, cpu_fallback=False):
+            if isinstance(obj, _OAMetaProxy):
+                m = obj._oa_meta if obj._oa_meta is not None else getattr(obj, "_oa_tuple_meta", None)
+                if cpu_fallback and isinstance(m, torch.Tensor):
+                    return torch.empty(m.shape, dtype=m.dtype, device="cpu")
+                return m
+            if isinstance(obj, tuple):
+                return tuple(self._unwrap_meta(x, cpu_fallback=cpu_fallback) for x in obj)
+            if isinstance(obj, list):
+                return [self._unwrap_meta(x, cpu_fallback=cpu_fallback) for x in obj]
+            if isinstance(obj, dict):
+                return {k: self._unwrap_meta(v, cpu_fallback=cpu_fallback) for k, v in obj.items()}
+            if isinstance(obj, torch.Tensor):
+                if cpu_fallback:
+                    return torch.empty(obj.shape, dtype=obj.dtype, device="cpu") if obj.device.type != "cpu" else obj
+                if obj.device.type != "meta":
+                    return torch.empty(obj.shape, dtype=obj.dtype, device="meta")
+            return obj
+
+        def create_proxy(self, kind, target, args, kwargs, name=None, type_expr=None, proxy_factory_fn=None):
+            proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)
+            meta = None
+            try:
+                if kind == "placeholder":
+                    if self._placeholder_idx < len(self._example_inputs):
+                        ex = self._example_inputs[self._placeholder_idx]
+                        meta = torch.empty(ex.shape, dtype=ex.dtype, device="meta")
+                        self._placeholder_idx += 1
+                elif kind == "get_attr":
+                    attr = self._meta_root
+                    for part in target.split("."):
+                        attr = getattr(attr, part)
+                    if isinstance(attr, torch.Tensor):
+                        meta = attr
+                elif kind == "call_function":
+                    if isinstance(target, CustomOp):
+                        ma = self._unwrap_meta(args, cpu_fallback=True)
+                        mk = self._unwrap_meta(kwargs, cpu_fallback=True)
+                        with torch.no_grad():
+                            res = target.reference(*ma, **mk)
+                        if isinstance(res, torch.Tensor):
+                            meta = torch.empty(res.shape, dtype=res.dtype, device="meta")
+                        elif isinstance(res, (tuple, list)):
+                            meta = tuple(torch.empty(r.shape, dtype=r.dtype, device="meta") if isinstance(r, torch.Tensor) else r for r in res)
+                    elif getattr(target, "__module__", "") != "torch.fx._symbolic_trace":
+                        ma = self._unwrap_meta(args)
+                        mk = self._unwrap_meta(kwargs)
+                        with torch.no_grad():
+                            res = target(*ma, **mk)
+                        if isinstance(res, torch.Tensor) or (isinstance(res, (tuple, list)) and any(isinstance(r, torch.Tensor) for r in res)):
+                            meta = res
+                elif kind == "call_method":
+                    ma = self._unwrap_meta(args)
+                    mk = self._unwrap_meta(kwargs)
+                    with torch.no_grad():
+                        res = getattr(ma[0], target)(*ma[1:], **mk)
+                    if isinstance(res, torch.Tensor) or (isinstance(res, (tuple, list)) and any(isinstance(r, torch.Tensor) for r in res)):
+                        meta = res
+                elif kind == "call_module":
+                    ma = self._unwrap_meta(args)
+                    mk = self._unwrap_meta(kwargs)
+                    submod = self._meta_root.get_submodule(target)
+                    with torch.no_grad():
+                        res = submod.forward(*ma, **mk)
+                    if isinstance(res, torch.Tensor) or (isinstance(res, (tuple, list)) and any(isinstance(r, torch.Tensor) for r in res)):
+                        meta = res
+            except Exception:
+                meta = None
+            if isinstance(meta, (tuple, list)):
+                proxy._oa_tuple_meta = meta
+            else:
+                proxy._oa_meta = meta
+            return proxy
+
+        def proxy(self, node):
+            return _OAMetaProxy(node, self, None)
+
+    return OAFxTracer()
+
+
+def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
+                  allow_inplace=False, dropout="error", seed=7,
+                  output_key=None, output_index=None):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
     Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
@@ -129,6 +287,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     torch = _torch()
     if math_mode not in ("fp32", "f16_rne_f32_accum"):
         raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+    if type(allow_inplace) is not bool:
+        raise ModelGraphError("allow_inplace must be Boolean")
+    if dropout not in ("error", "eval", "rng"):
+        raise ModelGraphError("dropout must be 'error', 'eval', or 'rng'")
+    if type(seed) is not int:
+        raise ModelGraphError("seed must be an integer")
+    if output_key is not None and output_index is not None:
+        raise ModelGraphError("specify at most one of output_key or output_index")
     if not isinstance(model, torch.nn.Module):
         raise ModelGraphError("model factory must return a torch.nn.Module")
     if isinstance(example_inputs, torch.Tensor):
@@ -140,15 +306,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     if not example_inputs:
         raise ModelGraphError("capture requires at least one tensor input")
     model_state = [*model.named_parameters(), *model.named_buffers()]
-    # Non-FP32 buffers (BatchNorm's int64 step counter) are allowed while the
-    # graph never reads them; parameter() rejects any use.
-    model_state = [(n, t) for n, t in model_state
-                   if isinstance(t, torch.nn.Parameter) or not isinstance(t, torch.Tensor) or t.is_floating_point()]
     for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
+        is_param = label != "input" and isinstance(tensor, torch.nn.Parameter)
+        allowed_dtypes = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
-                or tensor.dtype not in ((torch.float32, torch.int64, torch.bool) if label == "input" else (torch.float32,)) or tensor.layout != torch.strided
+                or tensor.dtype not in allowed_dtypes or tensor.layout != torch.strided
                 or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
-            dtypes = "FP32, int64 index or Boolean mask" if label == "input" else "FP32"
+            dtypes = "FP32" if is_param else "FP32, int64 index or Boolean mask"
             raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
         if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
             raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
@@ -164,7 +328,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                     [*captured.named_parameters(), *captured.named_buffers()]}
     from openassembler.ops import CustomOp
     autograd_functions = []
-    original_apply = torch.autograd.Function.apply.__func__
+    raw_apply = torch.autograd.Function.__dict__.get("apply")
+    original_apply = getattr(torch.autograd.Function.apply, "__func__", None)
 
     def observed_apply(cls, *args, **kwargs):
         # A custom autograd.Function's forward is traced like any code; its own
@@ -177,17 +342,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             entry = {"name": cls.__qualname__, "where": where}
             if entry not in autograd_functions:
                 autograd_functions.append(entry)
-        return original_apply(cls, *args, **kwargs)
+        if original_apply is not None:
+            return original_apply(cls, *args, **kwargs)
+        return raw_apply.__get__(None, cls)(*args, **kwargs)
 
+    concrete = _build_concrete_args(captured, len(example_inputs))
     try:
         # Never execute shape propagation against the caller's mutable state.
-        tracer = torch.fx.Tracer()
-        tracer.record_stack_traces = True
+        tracer = _make_oa_tracer(torch, example_inputs, captured)
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
-            traced = torch.fx.GraphModule(captured, tracer.trace(captured))
+            traced = torch.fx.GraphModule(captured, tracer.trace(captured, concrete_args=concrete))
         finally:
-            torch.autograd.Function.apply = classmethod(original_apply)
+            torch.autograd.Function.apply = raw_apply if original_apply is None else classmethod(original_apply)
     except Exception as exc:
         import traceback
         frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
@@ -198,6 +365,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     functional = torch.nn.functional
     function_ops = {
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
+        operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
         operator.sub: "sub", torch.sub: "sub", operator.truediv: "divide", torch.div: "divide",
         operator.neg: "neg", torch.neg: "neg", torch.square: "square",
         torch.sqrt: "sqrt", torch.rsqrt: "rsqrt", functional.silu: "silu",
@@ -211,7 +379,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         functional.conv2d: "conv2d",
         functional.layer_norm: "layernorm",
         functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
-        torch.cat: "concat", torch.concat: "concat",
+        torch.cat: "concat", torch.concat: "concat", torch.stack: "stack",
+        functional.pad: "pad", torch.tril: "tril", torch.triu: "triu",
+        torch.repeat_interleave: "repeat_interleave",
+        torch.arange: "arange", torch.ones: "ones", torch.zeros: "zeros", torch.full: "full",
         torch.tanh: "tanh", functional.tanh: "tanh", torch.exp: "exp", torch.log: "log", torch.abs: "abs",
         torch.pow: "pow", operator.pow: "pow", torch.clamp: "clamp", torch.clip: "clamp",
         functional.hardtanh: "hardtanh", functional.relu6: "relu6", functional.leaky_relu: "leaky_relu",
@@ -235,13 +406,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                   torch.nn.Hardswish, torch.nn.modules.dropout._DropoutNd, torch.nn.AdaptiveAvgPool2d,
                   torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm,
                   torch.nn.GroupNorm, torch.nn.modules.instancenorm._InstanceNorm, torch.nn.Conv1d,
+                  torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
     methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
-               "logical_or", "sin", "cos", "float", "type_as"}
-    shape_ops = {operator.getitem, getattr}
+               "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
+               "tril", "triu", "repeat", "repeat_interleave"}
+    shape_ops = {operator.getitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
         if node.op == "call_module":
@@ -249,7 +422,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             supported = isinstance(submodule, module_ops)
 
         elif node.op == "call_function":
-            supported = node.target in function_ops or node.target in shape_ops or isinstance(node.target, CustomOp)
+            supported = (node.target in function_ops or node.target in shape_ops
+                         or isinstance(node.target, CustomOp)
+                         or getattr(node.target, "__module__", "") == "torch.fx._symbolic_trace")
         elif node.op == "call_method":
             supported = node.target in methods
         if not supported:
@@ -294,6 +469,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     trainable = set()
     reserved_names = {node.name for node in traced.graph.nodes}
     serial = 0
+    dropout_salt = 0
 
     def fail(node, reason):
         raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
@@ -311,13 +487,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         plan["buffers"][name] = {"shape": list(dims), "dtype": dtype}
         return name
 
-    def fresh(stem, dims):
+    def fresh(stem, dims, dtype="f32"):
         nonlocal serial
         serial += 1
         while (f"_oa_{stem}_{serial}" in plan["buffers"]
                or f"_oa_{stem}_{serial}" in reserved_names):
             serial += 1
-        return buffer(f"_oa_{stem}_{serial}", dims)
+        return buffer(f"_oa_{stem}_{serial}", dims, dtype=dtype)
 
     def emit(kernel, inputs, output, attrs=None):
         plan["steps"].append({"kernel": kernel, "inputs": list(inputs), "output": output, "attrs": attrs or {}})
@@ -328,6 +504,44 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         plan["steps"][-1]["view"] = True
         return output
 
+    def require_f32(tname, node, msg="operation requires FP32 tensor operands"):
+        if plan["buffers"][tname]["dtype"] != "f32":
+            if tname.startswith(CONSTANT_PREFIX) and plan["buffers"][tname]["dtype"] == "i64":
+                fail(node, f"a tensor created in forward ({tname}) used in arithmetic must be FP32 or Boolean, "
+                           "e.g. torch.arange(n, dtype=torch.float32)")
+            fail(node, msg)
+
+    def _register_constant(constant, key, node):
+        import base64
+        import struct
+        if constant.dtype not in (torch.float32, torch.int64, torch.bool) or any(d <= 0 for d in constant.shape):
+            fail(node, f"a tensor created in forward ({key}) must be FP32, int64 or Boolean, e.g. "
+                       "torch.arange(n, dtype=torch.float32)")
+        if constant.numel() > MAX_CONSTANT_ELEMENTS:
+            fail(node, f"a tensor created in forward ({key}) has more than {MAX_CONSTANT_ELEMENTS} elements; "
+                       "register it as a buffer instead")
+        if key not in aliases:
+            if constant.dtype == torch.float32:
+                value = constant.detach().to(torch.float32).contiguous().clone()
+                if not bool(torch.isfinite(value).all()):
+                    fail(node, f"a tensor created in forward ({key}) must contain finite FP32 values")
+                raw = struct.pack(f"<{value.numel()}f", *value.reshape(-1).tolist())
+                dtype_str = "f32"
+            elif constant.dtype == torch.int64:
+                value = constant.detach().to(torch.int64).contiguous().clone()
+                raw = struct.pack(f"<{value.numel()}q", *value.reshape(-1).tolist())
+                dtype_str = "i64"
+            else:
+                value = constant.detach().to(torch.bool).contiguous().clone()
+                raw = bytes(1 if v else 0 for v in value.reshape(-1).tolist())
+                dtype_str = "bool"
+            plan.setdefault("constants", {})[key] = base64.b64encode(raw).decode()
+            name = buffer(key, value.shape, dtype=dtype_str)
+            aliases[key] = name
+            plan["parameters"].append({"name": name, "target": key, "shape": list(value.shape),
+                                       "dtype": dtype_str, "requires_grad": False})
+        return aliases[key]
+
     def parameter(target, node):
         try:
             tensor = _attribute(model, target)
@@ -335,34 +549,20 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             constant = getattr(traced, target, None)
             if not isinstance(constant, torch.Tensor):
                 fail(node, f"captured constant {target!r} is not owned by the input model")
-            if constant.dtype not in (torch.float32, torch.bool) or any(d <= 0 for d in constant.shape):
-                fail(node, f"a tensor created in forward ({target}) must be FP32 or Boolean, e.g. "
-                           "torch.arange(n, dtype=torch.float32)")
-            key = CONSTANT_PREFIX + target
-            if constant.numel() > MAX_CONSTANT_ELEMENTS:
-                fail(node, f"a tensor created in forward ({target}) has more than {MAX_CONSTANT_ELEMENTS} elements; "
-                           "register it as a buffer instead")
-            if key not in aliases:
-                import base64
-                value = constant.detach().to(torch.float32).contiguous().clone()
-                import struct
-                raw = struct.pack(f"<{value.numel()}f", *value.reshape(-1).tolist())
-                plan.setdefault("constants", {})[key] = base64.b64encode(raw).decode()
-                name = buffer(key, value.shape)
-                aliases[key] = name
-                plan["parameters"].append({"name": name, "target": key, "shape": list(value.shape),
-                                           "dtype": "f32", "requires_grad": False})
-            return aliases[key]
+            return _register_constant(constant, CONSTANT_PREFIX + target, node)
+        is_param = isinstance(tensor, torch.nn.Parameter)
+        allowed = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
-                or tensor.dtype != torch.float32 or not tensor.is_contiguous()):
-            fail(node, f"state {target!r} must be contiguous CPU FP32")
+                or tensor.dtype not in allowed or not tensor.is_contiguous()):
+            fail(node, f"state {target!r} must be contiguous CPU {'FP32' if is_param else 'FP32, int64 or Boolean'}")
         if id(tensor) in aliases:
             return aliases[id(tensor)]
-        name = buffer("parameter:" + target, tensor.shape)
+        dtype_str = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[tensor.dtype]
+        name = buffer("parameter:" + target, tensor.shape, dtype=dtype_str)
         aliases[id(tensor)] = name
-        requires_grad = bool(isinstance(tensor, torch.nn.Parameter) and tensor.requires_grad)
+        requires_grad = bool(is_param and tensor.requires_grad)
         plan["parameters"].append({"name": name, "target": target, "shape": list(tensor.shape),
-                                   "dtype": "f32", "requires_grad": requires_grad})
+                                   "dtype": dtype_str, "requires_grad": requires_grad})
         if requires_grad:
             trainable.add(name)
         return name
@@ -405,17 +605,24 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         return name
 
     def structure(value):
+        if value is None:
+            return {"const": None}
         if isinstance(value, torch.fx.Node):
             resolved = resolve(value)
+            if resolved is None:
+                return {"const": None}
             if isinstance(resolved, (tuple, list)):
                 parts = []
                 for item in resolved:
-                    if not isinstance(item,str) or item not in plan["buffers"]:
+                    if item is None:
+                        parts.append({"const": None})
+                        continue
+                    if not isinstance(item, str) or item not in plan["buffers"]:
                         raise ModelGraphError("model output tuple must contain captured tensors")
                     if item not in plan["outputs"]:
                         plan["outputs"].append(item)
                     parts.append({"tensor": item})
-                return {"tuple": parts}
+                return {"tuple" if isinstance(resolved, tuple) else "list": parts}
             name = tensor(value, value)
             if name not in plan["outputs"]:
                 plan["outputs"].append(name)
@@ -484,8 +691,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         elif op in ("zeros_like", "ones_like", "full_like"):
             value = 0.0 if op == "zeros_like" else 1.0 if op == "ones_like" else scalar(get(1, "fill_value"), node)
             emit("fill", [], name, {"value": value})
-        elif op in ("float", "type_as"):
-            emit("copy", [as_operand(node.args[0], dims, "float_input", node)], name)
         return name
 
     def mean_to(x, kept, label):
@@ -642,8 +847,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
     def lower_custom(node):
         from . import custom
         op = node.target
-        if math_mode != "fp32":
-            fail(node, "custom_op kernels require math='fp32'")
         try:
             signature = inspect.signature(op.reference)
             bound = signature.bind(*node.args, **node.kwargs)
@@ -702,7 +905,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                  "call": [list(item) for item in call]}
         custom.LIVE_OPS[kernel["entry"]] = op
         try:
-            attrs["backward"] = custom_backward(op, node, call, inputs, input_specs, output_specs)
+            attrs["backward"] = custom_backward(op, node, call, inputs, input_specs, output_specs, offsets, counts)
         except custom.CustomOpError as error:
             fail(node, str(error))
         emit("custom", inputs, out, attrs)
@@ -717,14 +920,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                          else flat)
         return tuple(parts)
 
-    def custom_backward(op, node, call, inputs, input_specs, output_specs):
+    def custom_backward(op, node, call, inputs, input_specs, output_specs, offsets, counts):
         from . import custom
         if op.backward is None:
             return None
         if op.backward == "derive":
-            if len(output_specs) != 1:
-                return {"unavailable": f"custom_op {op.name}: backward='derive' supports one output; "
-                                       "pass backward=<a backward custom_op>"}
             generator = torch.Generator().manual_seed(1234)
             examples = [torch.randn(spec["shape"], generator=generator) * 0.5 if spec.get("dtype", "f32") == "f32"
                         else torch.zeros(spec["shape"], dtype=torch.int64 if spec["dtype"] == "i64" else torch.bool)
@@ -736,10 +936,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                 raise custom.CustomOpError(f"custom_op {op.name}: internal buffer names collide: {sorted(clash)[:3]}")
             plan["buffers"].update(region["buffers"])
             plan.setdefault("custom_regions", {})[region_id] = region
-            return {"derive": region_id}
+            if len(output_specs) <= 1:
+                return {"derive": region_id}
+            return {"derive": region_id, "outputs": output_specs, "offsets": offsets, "counts": counts}
         backward = op.backward
-        if len(output_specs) != 1:
-            return {"unavailable": f"custom_op {op.name}: backward kernels support one output for now"}
         uses_outputs = custom.backward_call(op, input_specs, output_specs)
         generator = torch.Generator().manual_seed(4321)
         def example(spec):
@@ -787,17 +987,39 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         plan.setdefault("custom_kernels", {})[bkernel["entry"]] = {
             key: bkernel[key] for key in ("ptx", "source", "kernel", "language", "params")}
         return {"kernel": {"entry": bkernel["entry"], "name": backward.name, **launch},
-                "grad_for": grad_for, "uses_outputs": uses_outputs}
+                "grad_for": grad_for, "uses_outputs": uses_outputs,
+                "outputs": output_specs, "offsets": offsets, "counts": counts}
+
+    def _resolve_slice_arg(arg):
+        if isinstance(arg, slice):
+            return slice(resolve(arg.start), resolve(arg.stop), resolve(arg.step))
+        if isinstance(arg, tuple):
+            return tuple(_resolve_slice_arg(item) for item in arg)
+        return resolve(arg)
+
+    def _has_tensor_ref(obj):
+        if isinstance(obj, str) and obj in plan["buffers"]:
+            return True
+        if isinstance(obj, (tuple, list)):
+            return any(_has_tensor_ref(x) for x in obj)
+        if isinstance(obj, dict):
+            return any(_has_tensor_ref(v) for v in obj.values())
+        return False
 
     input_index = 0
     for node in traced.graph.nodes:
         if node.op == "placeholder":
-            if input_index >= len(example_inputs):
+            if input_index < len(example_inputs):
+                name = buffer(node.name, shape(node), {torch.float32:"f32", torch.int64:"i64", torch.bool:"bool"}[node.meta["tensor_meta"].dtype])
+                plan["inputs"].append({"name": name, **plan["buffers"][name]})
+                values[node] = name
+                input_index += 1
+            elif node.args:
+                constants[node] = node.args[0]
+            else:
                 fail(node, "all model arguments must be supplied tensor inputs")
-            name = buffer(node.name, shape(node), {torch.float32:"f32", torch.int64:"i64", torch.bool:"bool"}[node.meta["tensor_meta"].dtype])
-            plan["inputs"].append({"name": name, **plan["buffers"][name]})
-            values[node] = name
-            input_index += 1
+            continue
+        if node.op == "call_function" and getattr(node.target, "__module__", "") == "torch.fx._symbolic_trace":
             continue
         if node.op == "get_attr":
             values[node] = parameter(node.target, node)
@@ -822,21 +1044,38 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             source = resolve(node.args[0])
             if isinstance(source, str):
                 from .kernels_coverage import normalize_index
-                if plan["buffers"][source]["dtype"] != "f32":
-                    fail(node, "basic tensor slicing requires FP32 input")
+                src_dtype = plan["buffers"][source]["dtype"]
+                if src_dtype not in ("f32", "i64", "bool"):
+                    fail(node, "basic tensor slicing requires FP32, int64 or Boolean input")
                 try:
-                    selected, index = normalize_index(plan["buffers"][source]["shape"], node.args[1])
+                    selected, index = normalize_index(plan["buffers"][source]["shape"], _resolve_slice_arg(node.args[1]))
                 except ValueError as error:
                     fail(node, str(error))
-                name = buffer(node.name, selected)
+                name = buffer(node.name, selected, dtype=src_dtype)
                 emit("basic_slice", [source], name, {"index": index})
                 values[node] = name
                 continue
             try:
-                constants[node] = source[resolve(node.args[1])]
+                picked = source[resolve(node.args[1])]
             except (TypeError, IndexError) as exc:
                 fail(node, f"invalid specialized shape index: {exc}")
+            if isinstance(picked, str) and picked in plan["buffers"]:
+                values[node] = picked
+            else:
+                constants[node] = picked
             continue
+        if (node.op == "call_function"
+                and node.target in (operator.add, operator.sub, operator.mul, operator.floordiv,
+                                    operator.mod, operator.truediv, math.prod, min, max)
+                and node.meta.get("tensor_meta") is None):
+            ra = resolve(node.args)
+            rk = {k: resolve(v) for k, v in node.kwargs.items()}
+            if not _has_tensor_ref(ra) and not _has_tensor_ref(rk):
+                try:
+                    constants[node] = node.target(*ra, **rk)
+                except Exception as exc:
+                    fail(node, f"static shape arithmetic failed: {exc}")
+                continue
 
         module = traced.get_submodule(node.target) if node.op == "call_module" else None
         op = ("embedding_bag" if isinstance(module, torch.nn.EmbeddingBag) else
@@ -865,11 +1104,174 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
               "max_pool2d" if isinstance(module, torch.nn.MaxPool2d) else
               "avg_pool2d" if isinstance(module, torch.nn.AvgPool2d) else
               "batch_norm" if isinstance(module, torch.nn.modules.batchnorm._BatchNorm) else
+              "mha" if isinstance(module, torch.nn.MultiheadAttention) else
               function_ops.get(node.target) if node.op == "call_function" else node.target)
         op = {"unsqueeze": "reshape", "squeeze": "reshape", "view_as": "reshape", "reshape_as": "reshape",
               "expand_as": "expand", "clip": "clamp"}.get(op, op)
+        if op == "mha":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            q_in = tensor(get(0, "query"), node)
+            k_in = tensor(get(1, "key"), node)
+            v_in = tensor(get(2, "value"), node)
+            key_padding_mask = get(3, "key_padding_mask")
+            need_weights = resolve(get(4, "need_weights", True))
+            attn_mask = get(5, "attn_mask")
+            average_attn_weights = resolve(get(6, "average_attn_weights", True))
+            is_causal = resolve(get(7, "is_causal", False))
+            if (module.bias_k is not None or module.bias_v is not None or module.add_zero_attn
+                    or type(need_weights) is not bool or type(average_attn_weights) is not bool
+                    or type(is_causal) is not bool):
+                fail(node, "MultiheadAttention supports standard QKV projections without bias_k/bias_v/add_zero_attn")
+            if attn_mask is not None and is_causal:
+                fail(node, "MultiheadAttention attn_mask and is_causal cannot both be set")
+            E = module.embed_dim
+            H = module.num_heads
+            if E % H:
+                fail(node, "MultiheadAttention embed_dim must divide by num_heads")
+            D = E // H
+            qs_in = plan["buffers"][q_in]["shape"]
+            ks_in = plan["buffers"][k_in]["shape"]
+            vs_in = plan["buffers"][v_in]["shape"]
+            unbatched = len(qs_in) == 2
+            if unbatched:
+                if len(ks_in) != 2 or len(vs_in) != 2:
+                    fail(node, "MultiheadAttention inputs must share rank")
+                q_b = view([q_in], fresh("mha_qb", [1, *qs_in]))
+                k_b = view([k_in], fresh("mha_kb", [1, *ks_in]))
+                v_b = view([v_in], fresh("mha_vb", [1, *vs_in]))
+            else:
+                if len(qs_in) != 3 or len(ks_in) != 3 or len(vs_in) != 3:
+                    fail(node, "MultiheadAttention requires rank-2 or rank-3 inputs")
+                q_b, k_b, v_b = q_in, k_in, v_in
+                if not module.batch_first:
+                    q_b = emit("permute", [q_b], fresh("mha_qt", [qs_in[1], qs_in[0], qs_in[2]]), {"axes": [1, 0, 2]})
+                    k_b = emit("permute", [k_b], fresh("mha_kt", [ks_in[1], ks_in[0], ks_in[2]]), {"axes": [1, 0, 2]})
+                    v_b = emit("permute", [v_b], fresh("mha_vt", [vs_in[1], vs_in[0], vs_in[2]]), {"axes": [1, 0, 2]})
+            def _mha_linear(src, w, b, out_dim, stem):
+                ss = plan["buffers"][src]["shape"]
+                m = math.prod(ss[:-1])
+                x2 = view([src], fresh(stem + "_in", [m, ss[-1]]))
+                o2 = fresh(stem + "_out", [m, out_dim])
+                emit("linear", [x2, w] + ([] if b is None else [b]), o2, {"m": m, "n": out_dim, "k": ss[-1]})
+                return view([o2], fresh(stem, [*ss[:-1], out_dim]))
+            from .kernels_coverage import normalize_index
+            if module._qkv_same_embed_dim:
+                in_w = parameter(node.target + ".in_proj_weight", node)
+                in_b = parameter(node.target + ".in_proj_bias", node) if module.in_proj_bias is not None else None
+                if q_b == k_b == v_b:
+                    qkv = _mha_linear(q_b, in_w, in_b, 3 * E, "mha_qkv")
+                    B_d, L_d, _ = plan["buffers"][qkv]["shape"]
+                    S_d = L_d
+                    parts = []
+                    for idx_p in range(3):
+                        sel, idx_spec = normalize_index([B_d, L_d, 3 * E], (slice(None), slice(None), slice(idx_p * E, (idx_p + 1) * E)))
+                        parts.append(emit("basic_slice", [qkv], fresh("mha_qkv_part", sel), {"index": idx_spec}))
+                    qp, kp, vp = parts
+                else:
+                    w_slices, b_slices = [], []
+                    for idx_p in range(3):
+                        sel, idx_spec = normalize_index([3 * E, E], (slice(idx_p * E, (idx_p + 1) * E), slice(None)))
+                        w_slices.append(emit("basic_slice", [in_w], fresh("mha_w", sel), {"index": idx_spec}))
+                        if in_b is not None:
+                            bsel, bidx = normalize_index([3 * E], (slice(idx_p * E, (idx_p + 1) * E),))
+                            b_slices.append(emit("basic_slice", [in_b], fresh("mha_b", bsel), {"index": bidx}))
+                        else:
+                            b_slices.append(None)
+                    qp = _mha_linear(q_b, w_slices[0], b_slices[0], E, "mha_q")
+                    kp = _mha_linear(k_b, w_slices[1], b_slices[1], E, "mha_k")
+                    vp = _mha_linear(v_b, w_slices[2], b_slices[2], E, "mha_v")
+            else:
+                wq = parameter(node.target + ".q_proj_weight", node)
+                wk = parameter(node.target + ".k_proj_weight", node)
+                wv = parameter(node.target + ".v_proj_weight", node)
+                in_b = parameter(node.target + ".in_proj_bias", node) if module.in_proj_bias is not None else None
+                b_slices = []
+                for idx_p in range(3):
+                    if in_b is not None:
+                        bsel, bidx = normalize_index([3 * E], (slice(idx_p * E, (idx_p + 1) * E),))
+                        b_slices.append(emit("basic_slice", [in_b], fresh("mha_b", bsel), {"index": bidx}))
+                    else:
+                        b_slices.append(None)
+                qp = _mha_linear(q_b, wq, b_slices[0], E, "mha_q")
+                kp = _mha_linear(k_b, wk, b_slices[1], E, "mha_k")
+                vp = _mha_linear(v_b, wv, b_slices[2], E, "mha_v")
+            B_d, L_d, _ = plan["buffers"][qp]["shape"]
+            S_d = plan["buffers"][kp]["shape"][1]
+            qh4 = emit("permute", [view([qp], fresh("mha_q4", [B_d, L_d, H, D]))], fresh("mha_qh", [B_d, H, L_d, D]), {"axes": [0, 2, 1, 3]})
+            kh4 = emit("permute", [view([kp], fresh("mha_k4", [B_d, S_d, H, D]))], fresh("mha_kh", [B_d, H, S_d, D]), {"axes": [0, 2, 1, 3]})
+            vh4 = emit("permute", [view([vp], fresh("mha_v4", [B_d, S_d, H, D]))], fresh("mha_vh", [B_d, H, S_d, D]), {"axes": [0, 2, 1, 3]})
+            qv = view([qh4], fresh("mha_qv", [B_d * H, L_d, D]))
+            kv = view([kh4], fresh("mha_kv", [B_d * H, S_d, D]))
+            vv = view([vh4], fresh("mha_vv", [B_d * H, S_d, D]))
+            kt = emit("permute", [kv], fresh("mha_kt", [B_d * H, D, S_d]), {"axes": [0, 2, 1]})
+            scores = emit("bmm", [qv, kt], fresh("mha_scores", [B_d * H, L_d, S_d]))
+            scaled = emit("mul", [scores], fresh("mha_scaled", [B_d * H, L_d, S_d]), {"scalar": D ** -0.5})
+            sdims = [B_d, H, L_d, S_d]
+            scored = view([scaled], fresh("mha_attn_scores", sdims))
+            neg_inf = emit("fill", [], fresh("mha_ninf", []), {"value": "-inf"})
+            neg_inf_b = emit("broadcast_to", [neg_inf], fresh("mha_ninf_b", sdims))
+            if attn_mask is not None:
+                am = tensor(attn_mask, node)
+                if plan["buffers"][am]["dtype"] == "bool":
+                    am_f = as_operand(am, sdims, "mha_amask", node)
+                    scored = emit("select", [am_f, neg_inf_b, scored], fresh("mha_amasked", sdims))
+                else:
+                    if plan["buffers"][am]["shape"] != sdims:
+                        am = emit("broadcast_to", [am], fresh("mha_am_b", sdims))
+                    scored = emit("broadcast_add", [scored, am], fresh("mha_amasked", sdims))
+            if key_padding_mask is not None:
+                kpm = tensor(key_padding_mask, node)
+                kpm_4 = view([kpm], fresh("mha_kpm4", [B_d, 1, 1, S_d], dtype=plan["buffers"][kpm]["dtype"]))
+                kpm_f = as_operand(kpm_4, sdims, "mha_kpm", node)
+                scored = emit("select", [kpm_f, neg_inf_b, scored], fresh("mha_kpm_masked", sdims))
+            probs = emit("masked_softmax", [scored], fresh("mha_probs", sdims), {"causal": is_causal})
+            if module.training and module.dropout > 0:
+                if dropout == "error":
+                    fail(node, "dropout with p>0 in training mode needs a device RNG that matches PyTorch; "
+                               "call model.eval() for inference or set p=0")
+                elif dropout == "rng":
+                    dropout_salt += 1
+                    probs = emit("dropout_rng", [probs], fresh("mha_drop", sdims),
+                                 {"p": float(module.dropout), "seed": int(seed), "op_salt": dropout_salt})
+            pv = view([probs], fresh("mha_pv", [B_d * H, L_d, S_d]))
+            ov = emit("bmm", [pv, vv], fresh("mha_ov", [B_d * H, L_d, D]))
+            ov4 = emit("permute", [view([ov], fresh("mha_ov4", [B_d, H, L_d, D]))], fresh("mha_ov4p", [B_d, L_d, H, D]), {"axes": [0, 2, 1, 3]})
+            attn_flat = view([ov4], fresh("mha_attn", [B_d, L_d, E]))
+            out_w = parameter(node.target + ".out_proj.weight", node)
+            out_b = parameter(node.target + ".out_proj.bias", node) if module.out_proj.bias is not None else None
+            out = _mha_linear(attn_flat, out_w, out_b, E, "mha_out")
+            if unbatched:
+                out = view([out], buffer(f"{node.name}_0", [L_d, E]))
+            elif not module.batch_first:
+                out = emit("permute", [out], buffer(f"{node.name}_0", [L_d, B_d, E]), {"axes": [1, 0, 2]})
+            else:
+                out = view([out], buffer(f"{node.name}_0", [B_d, L_d, E]))
+            if need_weights:
+                if average_attn_weights:
+                    w_sum = emit("sum_to", [probs], fresh("mha_wsum", [B_d, 1, L_d, S_d]))
+                    w_mean = emit("mul", [w_sum], fresh("mha_wmean", [B_d, 1, L_d, S_d]), {"scalar": 1.0 / H})
+                    w_out = view([w_mean], buffer(f"{node.name}_1", [L_d, S_d] if unbatched else [B_d, L_d, S_d]))
+                else:
+                    w_out = view([probs], buffer(f"{node.name}_1", [H, L_d, S_d] if unbatched else [B_d, H, L_d, S_d]))
+                values[node] = (out, w_out)
+            else:
+                values[node] = (out, None)
+            continue
+        if op in ("arange", "ones", "zeros", "full"):
+            ra = resolve(node.args)
+            rk = {k: resolve(v) for k, v in node.kwargs.items() if k != "device"}
+            if _has_tensor_ref(ra) or _has_tensor_ref(rk):
+                fail(node, f"{op} requires static shape and bound arguments")
+            try:
+                with torch.no_grad():
+                    const_val = node.target(*ra, **rk, device="cpu")
+            except Exception as exc:
+                fail(node, f"{op} failed: {exc}")
+            values[node] = _register_constant(const_val, CONSTANT_PREFIX + node.name, node)
+            continue
         if op == "linear":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            require_f32(x, node, "Linear requires FP32 input")
             if module is not None:
                 w = parameter(node.target + ".weight", node)
                 b = parameter(node.target + ".bias", node) if module.bias is not None else None
@@ -882,8 +1284,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         if op in ("chunk", "split"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input", node.kwargs.get("tensor")), node)
             full = plan["buffers"][x]["shape"]
-            if plan["buffers"][x]["dtype"] != "f32" or not 1 <= len(full) <= 4:
-                fail(node, "chunk/split requires FP32 rank one through four")
+            if plan["buffers"][x]["dtype"] != "f32" or not 1 <= len(full) <= 5:
+                fail(node, "chunk/split requires FP32 rank one through five")
             axis = resolve(node.args[2] if len(node.args)>2 else node.kwargs.get("dim",0))
             if type(axis) is not int or not -len(full)<=axis<len(full):
                 fail(node, "chunk/split dimension must be static and in range")
@@ -913,7 +1315,20 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             values[node] = lower_custom(node)
             continue
         dims = shape(node)
-        name = buffer(node.name, dims)
+        out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
+        if op in ("to", "float", "long", "bool", "type_as"):
+            buf_dtype = out_dtype_meta
+        elif op in ("reshape", "view", "flatten", "contiguous", "clone", "transpose", "t", "permute",
+                    "expand", "tril", "triu", "repeat", "repeat_interleave"):
+            _src0 = resolve(node.args[0] if node.args else node.kwargs.get("input"))
+            buf_dtype = plan["buffers"][_src0]["dtype"] if isinstance(_src0, str) and _src0 in plan["buffers"] else out_dtype_meta
+        elif op in ("concat", "stack"):
+            _raw_in = node.args[0] if node.args else node.kwargs.get("tensors")
+            _first = resolve(_raw_in[0]) if isinstance(_raw_in, (tuple, list)) and _raw_in else None
+            buf_dtype = plan["buffers"][_first]["dtype"] if isinstance(_first, str) and _first in plan["buffers"] else out_dtype_meta
+        else:
+            buf_dtype = "f32"
+        name = buffer(node.name, dims, dtype=buf_dtype)
         if op in _MASK_OPS:
             values[node] = lower_mask(op, node, dims, name)
             continue
@@ -933,11 +1348,12 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             elif op == "square":
                 emit("mul",[x,x],name)
             elif op == "silu":
-                if (node.kwargs.get("inplace",False) or len(node.args)>1 and node.args[1]
-                        or isinstance(module,torch.nn.SiLU) and module.inplace):
+                if (not allow_inplace
+                        and (node.kwargs.get("inplace", False) or len(node.args) > 1 and node.args[1]
+                             or isinstance(module, torch.nn.SiLU) and module.inplace)):
                     fail(node, "in-place SiLU is unsupported")
-                sigmoid = emit("sigmoid",[x],fresh("silu_sigmoid",dims))
-                emit("mul",[x,sigmoid],name)
+                sigmoid = emit("sigmoid", [x], fresh("silu_sigmoid", dims))
+                emit("mul", [x, sigmoid], name)
             else:
                 emit(op,[x],name)
             values[node] = name
@@ -1096,22 +1512,47 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                 frequency, sparse = get(5,"scale_grad_by_freq",False), get(6,"sparse",False)
             if max_norm is not None or sparse or frequency or padding is not None:
                 fail(node, "embedding requires dense gradients, no padding_idx, max_norm or frequency scaling")
-            emit("embedding", [x,w], name)
-            domain = {"name": x, "lower": 0, "upper": plan["buffers"][w]["shape"][0]}
-            if domain not in plan.setdefault("index_domains", []): plan["index_domains"].append(domain)
+            require_f32(w, node, "embedding weight must be FP32")
+            if plan["buffers"][x]["dtype"] != "i64":
+                fail(node, "embedding indices must be int64")
+            emit("embedding", [x, w], name)
+            if x in {v["name"] for v in plan["inputs"]}:
+                domain = {"name": x, "lower": 0, "upper": plan["buffers"][w]["shape"][0]}
+                if domain not in plan.setdefault("index_domains", []):
+                    plan["index_domains"].append(domain)
         elif op == "sdpa":
             get = lambda i, k, default=None: node.args[i] if len(node.args)>i else node.kwargs.get(k,default)
             q,k,v = [tensor(get(i,key),node) for i,key in enumerate(("query","key","value"))]
-            mask,dropout,causal = get(3,"attn_mask"),get(4,"dropout_p",0.0),get(5,"is_causal",False)
-            if dropout != 0 or type(causal) is not bool or node.kwargs.get("enable_gqa",False):
-                fail(node,"SDPA requires dropout_p=0 and no GQA")
+            mask = get(3,"attn_mask")
+            dropout_p = resolve(get(4,"dropout_p",0.0))
+            causal = resolve(get(5,"is_causal",False))
+            scale_arg = resolve(get(6,"scale",None))
+            enable_gqa = resolve(get(7,"enable_gqa",False))
+            if type(causal) is not bool or type(enable_gqa) is not bool or not isinstance(dropout_p, (int, float)):
+                fail(node,"SDPA dropout_p, is_causal and enable_gqa must be static")
+            if dropout_p > 0 and dropout == "error":
+                fail(node,"SDPA requires dropout_p=0 when model.dropout='error'")
             if mask is not None and causal: fail(node,"SDPA mask and is_causal cannot both be set")
             qs,ks,vs = [plan["buffers"][x]["shape"] for x in (q,k,v)]
             if (not 3<=len(qs)<=4 or len(ks)!=len(qs) or len(vs)!=len(qs)
-                    or qs[:-2]!=ks[:-2] or ks[:-2]!=vs[:-2] or qs[-1]!=ks[-1] or ks[-2]!=vs[-2]):
+                    or qs[-1]!=ks[-1] or ks[-2]!=vs[-2]):
+                fail(node,"SDPA requires rank3/4 matching batch axes and compatible head dimensions")
+            if enable_gqa and qs[:-2] != ks[:-2]:
+                if len(qs) < 3 or qs[:-3] != ks[:-3] or ks[:-3] != vs[:-3] or ks[-3] != vs[-3] or qs[-3] % ks[-3]:
+                    fail(node,"SDPA GQA requires query heads divisible by key/value heads with matching batch axes")
+                ratio = qs[-3] // ks[-3]
+                kh_dim = ks[-3]
+                k5 = view([k], fresh("sdpa_k5", [*ks[:-3], kh_dim, 1, ks[-2], ks[-1]]))
+                v5 = view([v], fresh("sdpa_v5", [*vs[:-3], kh_dim, 1, vs[-2], vs[-1]]))
+                k5b = emit("broadcast_to", [k5], fresh("sdpa_kb", [*ks[:-3], kh_dim, ratio, ks[-2], ks[-1]]))
+                v5b = emit("broadcast_to", [v5], fresh("sdpa_vb", [*vs[:-3], kh_dim, ratio, vs[-2], vs[-1]]))
+                k = view([k5b], fresh("sdpa_kg", [*qs[:-2], ks[-2], ks[-1]]))
+                v = view([v5b], fresh("sdpa_vg", [*qs[:-2], vs[-2], vs[-1]]))
+                ks, vs = plan["buffers"][k]["shape"], plan["buffers"][v]["shape"]
+            elif qs[:-2]!=ks[:-2] or ks[:-2]!=vs[:-2]:
                 fail(node,"SDPA requires rank3/4 matching batch axes and compatible head dimensions")
             batch = math.prod(qs[:-2]); length,width,head=qs[-2],ks[-2],qs[-1]
-            scale=scalar(head**-0.5 if node.kwargs.get("scale") is None else node.kwargs["scale"],node)
+            scale=scalar(head**-0.5 if scale_arg is None else scale_arg,node)
             qv=view([q],fresh("query",[batch,length,head]))
             kv=view([k],fresh("key",[batch,width,head]))
             vv=view([v],fresh("value",[batch,width,vs[-1]]))
@@ -1123,6 +1564,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             scored=view([scaled],fresh("attention_scores",sdims))
             args=[scored] if mask is None else [scored,tensor(mask,node)]
             probs=emit("masked_softmax",args,fresh("probabilities",sdims),{"causal":causal})
+            if dropout_p > 0 and dropout == "rng":
+                dropout_salt += 1
+                probs = emit("dropout_rng", [probs], fresh("sdpa_drop", sdims),
+                             {"p": float(dropout_p), "seed": int(seed), "op_salt": dropout_salt})
             pv=view([probs],fresh("probabilities3",[batch,length,width]))
             ov=emit("bmm",[pv,vv],fresh("attention_output",[batch,length,vs[-1]]))
             view([ov],name)
@@ -1131,9 +1576,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             if not isinstance(raw_inputs, (tuple, list)) or len(raw_inputs) < 2:
                 fail(node, "native concatenation requires at least two tensor operands")
             inputs = [tensor(x, node) for x in raw_inputs]
+            if any(plan["buffers"][t]["dtype"] != buf_dtype for t in inputs):
+                fail(node, "native concatenation requires matching operand dtypes")
             axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim", 0))
-            if type(axis) is not int or not -len(dims) <= axis < len(dims) or not 2 <= len(dims) <= 4:
-                fail(node, "native concatenation requires rank two through four and a constant valid axis")
+            if type(axis) is not int or not -len(dims) <= axis < len(dims) or not 1 <= len(dims) <= 5:
+                fail(node, "native concatenation requires rank one through five and a constant valid axis")
             if node.kwargs.get("out") is not None:
                 fail(node, "concatenation out= mutation is unsupported")
             emit("concat", inputs, name, {"axis": axis % len(dims)})
@@ -1231,6 +1678,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             rhs = node.args[1] if len(node.args) > 1 else node.kwargs.get("other")
             a, b = resolve(lhs), resolve(rhs)
             tensors = [x for x in (a, b) if isinstance(x, str) and x in plan["buffers"]]
+            for tname in tensors:
+                require_f32(tname, node)
             if len(tensors) == 2:
                 broadcast = any(plan["buffers"][x]["shape"] != dims for x in tensors)
                 emit("broadcast_"+op if broadcast else op, tensors, name)
@@ -1243,12 +1692,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
         elif op == "relu":
             positional_inplace = (node.op == "call_function" and node.target is functional.relu
                                   and len(node.args) > 1 and node.args[1])
-            if (node.kwargs.get("inplace", False) or positional_inplace
-                    or isinstance(module, torch.nn.ReLU) and module.inplace):
+            if (not allow_inplace
+                    and (node.kwargs.get("inplace", False) or positional_inplace
+                         or isinstance(module, torch.nn.ReLU) and module.inplace)):
                 fail(node, "in-place ReLU is unsupported")
-            emit("relu", [tensor(node.args[0] if node.args else node.kwargs.get("input"), node)], name)
+            rx = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            require_f32(rx, node)
+            emit("relu", [rx], name)
         elif op in ("reshape", "view", "flatten", "contiguous", "clone"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            if plan["buffers"][x]["dtype"] != buf_dtype:
+                fail(node, "reshape/view/clone cannot change tensor dtype")
             if math.prod(plan["buffers"][x]["shape"]) != math.prod(dims):
                 fail(node, "reshape must preserve element count")
             if node.kwargs.get("memory_format") not in (None, torch.contiguous_format):
@@ -1260,8 +1714,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             before = plan["buffers"][x]["shape"]
             rank = len(before)
-            if not 2 <= rank <= 4:
-                fail(node, "native transpose requires tensor rank two through four")
+            if not 2 <= rank <= 5:
+                fail(node, "native transpose requires tensor rank two through five")
             if op == "t":
                 if rank != 2:
                     fail(node, "t() requires rank two")
@@ -1269,9 +1723,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             elif op == "permute":
                 raw = resolve(node.args[1:])
                 axes = tuple(raw[0]) if len(raw) == 1 and isinstance(raw[0], (tuple, list)) else tuple(raw)
-                if any(type(x) is not int or not -rank <= x < rank for x in axes):
+                if any(type(ax) is not int or not -rank <= ax < rank for ax in axes):
                     fail(node, "invalid permutation axis")
-                axes = tuple(x % rank for x in axes)
+                axes = tuple(ax % rank for ax in axes)
                 if sorted(axes) != list(range(rank)):
                     fail(node, "invalid tensor permutation")
             else:
@@ -1284,7 +1738,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                 axes = tuple(axes)
             if axes == tuple(range(rank)):
                 emit("copy", [x], name)
-            elif rank == 2:
+            elif rank == 2 and plan["buffers"][x]["dtype"] == "f32":
                 emit("transpose2d", [x], name)
             else:
                 emit("permute", [x], name, {"axes": list(axes)})
@@ -1293,7 +1747,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
             x = tensor(get(0, "input"), node)
             if plan["buffers"][x]["dtype"] != "f32" or node.kwargs.get("out") is not None:
                 fail(node, f"{op} requires FP32 input without out= mutation")
-            if node.kwargs.get("inplace") or getattr(module, "inplace", False) and op != "dropout":
+            if not allow_inplace and (node.kwargs.get("inplace") or getattr(module, "inplace", False) and op != "dropout"):
                 fail(node, f"in-place {op} is unsupported")
             def constant(value, label):
                 value = resolve(value)
@@ -1348,9 +1802,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                 if type(training) is not bool or not isinstance(p, (int, float)):
                     fail(node, "dropout p and training must be static")
                 if training and p > 0:
-                    fail(node, "dropout with p>0 in training mode needs a device RNG that matches PyTorch; "
-                               "call model.eval() for inference or set p=0")
-                emit("copy", [x], name)
+                    if dropout == "error":
+                        fail(node, "dropout with p>0 in training mode needs a device RNG that matches PyTorch; "
+                                   "call model.eval() for inference or set p=0")
+                    if dropout == "eval":
+                        emit("copy", [x], name)
+                    elif dropout == "rng":
+                        dropout_salt += 1
+                        emit("dropout_rng", [x], name,
+                             {"p": float(p), "seed": int(seed), "op_salt": dropout_salt})
+                else:
+                    emit("copy", [x], name)
             elif op == "expand":
                 if math.prod(plan["buffers"][x]["shape"]) == math.prod(dims):
                     emit("copy", [x], name)
@@ -1430,18 +1892,125 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None):
                 kept = [*xs[:-2], 1, 1]
                 reduced = emit("sum_to", [x], fresh("pooled", kept))
                 emit("mul", [reduced], name, {"scalar": 1 / (xs[-1] * xs[-2])})
+        elif op == "pad":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            xs = plan["buffers"][x]["shape"]
+            raw_pad = resolve(get(1, "pad"))
+            mode = resolve(get(2, "mode", "constant"))
+            val = resolve(get(3, "value", 0.0))
+            if val is None:
+                val = 0.0
+            if (plan["buffers"][x]["dtype"] != "f32" or mode != "constant"
+                    or not isinstance(raw_pad, (tuple, list)) or len(raw_pad) % 2 != 0
+                    or len(raw_pad) > 2 * len(xs) or not 1 <= len(xs) <= 5
+                    or any(type(p) is not int or p < 0 for p in raw_pad)):
+                fail(node, "F.pad requires FP32 rank 1..5 input with constant nonnegative even padding")
+            padding = [[0, 0] for _ in xs]
+            pairs = len(raw_pad) // 2
+            for idx_p in range(pairs):
+                padding[len(xs) - 1 - idx_p] = [raw_pad[2 * idx_p], raw_pad[2 * idx_p + 1]]
+            emit("pad", [x], name, {"padding": padding, "value": scalar(val, node)})
+        elif op in ("tril", "triu"):
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            xs = plan["buffers"][x]["shape"]
+            diagonal = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("diagonal", 0))
+            if type(diagonal) is not int or not 2 <= len(xs) <= 5 or plan["buffers"][x]["dtype"] != buf_dtype:
+                fail(node, f"{op} requires rank 2..5 tensor, matching dtype, and integer diagonal")
+            emit(op, [x], name, {"diagonal": int(diagonal)})
+        elif op == "stack":
+            raw_inputs = node.args[0] if node.args else node.kwargs.get("tensors")
+            if not isinstance(raw_inputs, (tuple, list)) or not raw_inputs:
+                fail(node, "torch.stack requires at least one tensor operand")
+            inputs = [tensor(t, node) for t in raw_inputs]
+            first_shape = plan["buffers"][inputs[0]]["shape"]
+            if any(plan["buffers"][t]["shape"] != first_shape or plan["buffers"][t]["dtype"] != buf_dtype for t in inputs):
+                fail(node, "torch.stack requires matching operand shapes and dtypes")
+            axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim", 0))
+            if type(axis) is not int or not -len(dims) <= axis < len(dims) or not 1 <= len(dims) <= 5:
+                fail(node, "torch.stack requires rank 1..5 output and constant valid dim")
+            axis %= len(dims)
+            single_shape = [*first_shape[:axis], 1, *first_shape[axis:]]
+            expanded = [view([t], fresh("stack_item", single_shape, dtype=buf_dtype)) for t in inputs]
+            if len(expanded) == 1:
+                emit("copy", [expanded[0]], name)
+                plan["steps"][-1]["view"] = True
+            else:
+                emit("concat", expanded, name, {"axis": axis})
+        elif op == "repeat":
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            xs = plan["buffers"][x]["shape"]
+            raw = resolve(node.args[1:])
+            repeats = list(raw[0]) if len(raw) == 1 and isinstance(raw[0], (tuple, list)) else list(raw)
+            if (any(type(r) is not int or r < 1 for r in repeats)
+                    or len(repeats) < len(xs) or not 1 <= len(repeats) <= 5
+                    or plan["buffers"][x]["dtype"] != buf_dtype):
+                fail(node, "repeat requires positive integer factors of rank 1..5")
+            src = x
+            if len(repeats) > len(xs):
+                src = view([x], fresh("repeat_pad", [1] * (len(repeats) - len(xs)) + xs, dtype=buf_dtype))
+            emit("repeat", [src], name, {"repeats": repeats})
+        elif op == "repeat_interleave":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            xs = plan["buffers"][x]["shape"]
+            repeats = resolve(get(1, "repeats"))
+            dim = resolve(get(2, "dim"))
+            if (type(repeats) is not int or repeats < 1 or plan["buffers"][x]["dtype"] != buf_dtype):
+                fail(node, "repeat_interleave requires positive integer repeats")
+            if repeats == 1 and xs == dims:
+                emit("copy", [x], name)
+                plan["steps"][-1]["view"] = True
+            elif dim is None:
+                flat = view([x], fresh("ri_flat", [math.prod(xs), 1], dtype=buf_dtype))
+                rep = emit("repeat", [flat], fresh("ri_rep", [math.prod(xs), repeats], dtype=buf_dtype),
+                           {"repeats": [1, repeats]})
+                view([rep], name)
+            else:
+                if type(dim) is not int or not -len(xs) <= dim < len(xs):
+                    fail(node, "repeat_interleave dim must be static and in range")
+                axis = dim % len(xs)
+                pre = math.prod(xs[:axis]) if axis > 0 else 1
+                post = math.prod(xs[axis + 1:]) if axis + 1 < len(xs) else 1
+                v4 = view([x], fresh("ri_v", [pre, xs[axis], 1, post], dtype=buf_dtype))
+                rep = emit("repeat", [v4], fresh("ri_rep", [pre, xs[axis], repeats, post], dtype=buf_dtype),
+                           {"repeats": [1, 1, repeats, 1]})
+                view([rep], name)
+        elif op in ("to", "float", "long", "bool", "type_as"):
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            in_dtype = plan["buffers"][x]["dtype"]
+            if in_dtype == out_dtype_meta:
+                emit("copy", [x], name)
+                plan["steps"][-1]["view"] = True
+            else:
+                emit("cast", [x], name)
         else:
             fail(node, "unsupported native model operation")
         values[node] = name
     if input_index != len(example_inputs) or not plan["outputs"]:
         raise ModelGraphError("capture input count differs from examples or produced no tensor output")
+    if output_key is not None and output_index is not None:
+        raise ModelGraphError("specify at most one of output_key or output_index")
+    if output_key is not None:
+        struct = plan["output_structure"]
+        if "dict" not in struct or output_key not in struct["dict"] or "tensor" not in struct["dict"][output_key]:
+            raise ModelGraphError(f"model.output_key {output_key!r} is not a tensor entry in model output dict")
+        plan["loss_output"] = struct["dict"][output_key]["tensor"]
+    elif output_index is not None:
+        struct = plan["output_structure"]
+        items = struct.get("tuple", struct.get("list"))
+        if items is None or not 0 <= output_index < len(items) or "tensor" not in items[output_index]:
+            raise ModelGraphError(f"model.output_index {output_index!r} is not a valid tensor entry in model outputs")
+        plan["loss_output"] = items[output_index]["tensor"]
+    elif len(plan["outputs"]) == 1:
+        plan["loss_output"] = plan["outputs"][0]
     _differentiate(plan, trainable)
     return plan
 
 
 _MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill", "logical_not", "logical_and",
-                       "logical_or", "sin", "cos", "zeros_like", "ones_like", "full_like", "float", "type_as"})
-_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool"})
+                       "logical_or", "sin", "cos", "zeros_like", "ones_like", "full_like"})
+_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast"})
 
 UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
                              "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
@@ -1477,6 +2046,8 @@ def _differentiate(plan, trainable):
             grads[name] = value
 
     for output in plan["outputs"]:
+        if plan["buffers"][output]["dtype"] != "f32":
+            continue
         seed = fresh("seed", plan["buffers"][output]["shape"])
         seeds[output] = seed
         accumulate(output, seed)
@@ -1512,7 +2083,8 @@ def _differentiate(plan, trainable):
         elif op == "relu":
             accumulate(args[0], emit("relu_backward", [dy, args[0]], shapes[0]))
         elif op == "basic_slice":
-            accumulate(args[0],emit("basic_slice_backward",[dy],shapes[0],attrs))
+            if plan["buffers"][args[0]]["dtype"] == "f32":
+                accumulate(args[0], emit("basic_slice_backward", [dy], shapes[0], attrs))
         elif op == "divide":
             accumulate(args[0],emit("divide",[dy,args[1]],shapes[0]))
             scaled = emit("mul",[dy,out],shapes[0])
@@ -1530,15 +2102,27 @@ def _differentiate(plan, trainable):
         elif op == "fill":
             pass
         elif op == "copy":
-            derivative = emit("copy", [dy], shapes[0])
-            if step.get("view"):
-                steps[-1]["view"] = True
-            accumulate(args[0], derivative)
+            if plan["buffers"][args[0]]["dtype"] == "f32":
+                derivative = emit("copy", [dy], shapes[0])
+                if step.get("view"):
+                    steps[-1]["view"] = True
+                accumulate(args[0], derivative)
         elif op == "transpose2d":
             accumulate(args[0], emit("transpose2d", [dy], shapes[0]))
         elif op == "permute":
-            axes = attrs["axes"]
-            accumulate(args[0], emit("permute", [dy], shapes[0], {"axes": [axes.index(i) for i in range(len(axes))]}))
+            if plan["buffers"][args[0]]["dtype"] == "f32":
+                axes = attrs["axes"]
+                accumulate(args[0], emit("permute", [dy], shapes[0], {"axes": [axes.index(i) for i in range(len(axes))]}))
+        elif op == "pad":
+            accumulate(args[0], emit("pad_backward", [dy], shapes[0], {"padding": attrs["padding"]}))
+        elif op in ("tril", "triu"):
+            if plan["buffers"][args[0]]["dtype"] == "f32":
+                accumulate(args[0], emit(op, [dy], shapes[0], attrs))
+        elif op == "repeat":
+            if plan["buffers"][args[0]]["dtype"] == "f32":
+                accumulate(args[0], emit("repeat_backward", [dy], shapes[0], attrs))
+        elif op == "dropout_rng":
+            accumulate(args[0], emit("dropout_rng_backward", [dy], shapes[0], attrs))
         elif op == "embedding_bag":
             accumulate(args[2], emit("embedding_bag_grad", [args[0],args[1],dy], shapes[2], attrs))
         elif op == "embedding":
@@ -1580,7 +2164,8 @@ def _differentiate(plan, trainable):
         elif op == "concat":
             start, axis = 0, attrs["axis"]
             for arg, dims in zip(args, shapes):
-                accumulate(arg, emit("slice_axis", [dy], dims, {"axis": axis, "start": start}))
+                if plan["buffers"][arg]["dtype"] == "f32":
+                    accumulate(arg, emit("slice_axis", [dy], dims, {"axis": axis, "start": start}))
                 start += dims[axis]
         elif op == "custom":
             _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate)
@@ -1631,7 +2216,22 @@ def _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate):
     if "derive" in mode:
         region = plan["custom_regions"][mode["derive"]]
         mapping = dict(zip(region["inputs"], args))
-        mapping.update({seed: dy for seed in region["seeds"].values()})
+        if len(mode.get("outputs", [])) <= 1:
+            mapping.update({seed: dy for seed in region["seeds"].values()})
+        else:
+            from .kernels_coverage import normalize_index
+            offsets, counts = mode["offsets"], mode["counts"]
+            total = sum(-(-c // 4) * 4 for c in counts)
+            out_bufs = list(region["seeds"].keys())
+            for out_key, offset, count in zip(out_bufs, offsets, counts):
+                seed_name = region["seeds"][out_key]
+                spec = mode["outputs"][out_bufs.index(out_key)]
+                selected, key = normalize_index([total], (slice(offset, offset + count),))
+                flat = emit("basic_slice", [dy], selected, {"index": key})
+                if len(spec["shape"]) != 1:
+                    flat = emit("copy", [flat], spec["shape"])
+                    steps[-1]["view"] = True
+                mapping[seed_name] = flat
         name = lambda value: mapping.get(value, value)  # noqa: E731
         # Recompute only the forward values the region's backward reads.
         needed = {x for sub in region["backward"] for x in sub["inputs"]}
@@ -1647,7 +2247,27 @@ def _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate):
         return
     kernel = mode["kernel"]
     out = step["output"]
-    inputs = [dy, *args, *([out] if mode["uses_outputs"] else [])]
+    out_specs = mode.get("outputs", [])
+    if len(out_specs) <= 1:
+        dy_inputs = [dy]
+        fwd_out_inputs = [out] if mode["uses_outputs"] else []
+    else:
+        from .kernels_coverage import normalize_index
+        offsets, counts = mode["offsets"], mode["counts"]
+        total = plan["buffers"][out]["shape"][0]
+        def _slice_packed(buf_name, stem):
+            parts = []
+            for spec, offset, count in zip(out_specs, offsets, counts):
+                selected, key = normalize_index([total], (slice(offset, offset + count),))
+                flat = emit("basic_slice", [buf_name], selected, {"index": key})
+                if len(spec["shape"]) != 1:
+                    flat = emit("copy", [flat], spec["shape"])
+                    steps[-1]["view"] = True
+                parts.append(flat)
+            return parts
+        dy_inputs = _slice_packed(dy, "custom_dy")
+        fwd_out_inputs = _slice_packed(out, "custom_out") if mode["uses_outputs"] else []
+    inputs = [*dy_inputs, *args, *fwd_out_inputs]
     shapes = [plan["buffers"][args[i]]["shape"] for i in mode["grad_for"]]
     if len(shapes) == 1:
         gradient = fresh("custom", shapes[0])
@@ -1706,3 +2326,97 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
     if reuse_storage:
         result['storage'] = storage_layout(result)
     return result
+
+
+def preflight_model_graph(
+    model,
+    example_inputs,
+    *,
+    allow_inplace=False,
+    dropout="error",
+    autograd_functions="error",
+    math_mode="fp32",
+    optimizer_name="sgd",
+):
+    """Inspect a PyTorch module and return structured compatibility diagnostics without raising on graph issues."""
+    import torch
+
+    allow_inplace = bool(allow_inplace)
+    dropout = dropout or "error"
+    autograd_functions = autograd_functions or "error"
+    math_mode = math_mode or "fp32"
+    optimizer_name = optimizer_name or "sgd"
+    errors, warnings = [], []
+    has_dropout = False
+    has_inplace = False
+    for mod in model.modules():
+        if isinstance(mod, torch.nn.modules.dropout._DropoutNd) and getattr(mod, "p", 0.0) > 0 and mod.training:
+            has_dropout = True
+        if getattr(mod, "inplace", False) and not isinstance(mod, torch.nn.modules.dropout._DropoutNd):
+            has_inplace = True
+
+    detected_autograd = []
+    seen_autograd = set()
+    raw_apply = torch.autograd.Function.__dict__["apply"]
+
+    def _recording_apply(cls, *args, **kwargs):
+        name = cls.__qualname__
+        if name not in seen_autograd:
+            seen_autograd.add(name)
+            detected_autograd.append(name)
+        return raw_apply.__get__(None, cls)(*args, **kwargs)
+
+    output_structure = None
+    adam_risks = []
+    try:
+        torch.autograd.Function.apply = classmethod(_recording_apply)
+        plan = capture_model(
+            model,
+            example_inputs,
+            math_mode=math_mode,
+            allow_inplace=allow_inplace,
+            dropout=dropout,
+        )
+        output_structure = plan.get("output_structure")
+        for step in plan.get("steps", []):
+            if step.get("kernel") == "dropout_rng":
+                has_dropout = True
+        grad_params = set(plan.get("backward", {}).get("grad_parameters", {}))
+        for param in plan.get("parameters", []):
+            if param.get("requires_grad") and param["name"] not in grad_params:
+                adam_risks.append(param["target"])
+                if optimizer_name in ("adam", "adamw"):
+                    warnings.append(
+                        f"trainable parameter {param['target']!r} receives no gradient (Adam weight decay / zero-grad risk)"
+                    )
+        for entry in plan.get("autograd_functions", []):
+            name = entry["name"] if isinstance(entry, dict) else str(entry)
+            if name not in seen_autograd:
+                seen_autograd.add(name)
+                detected_autograd.append(name)
+        if detected_autograd and autograd_functions == "error":
+            warnings.append(
+                f"custom torch.autograd.Function ({', '.join(detected_autograd)}) requires model.autograd_functions = 'differentiate' for training"
+            )
+    except ModelGraphError as exc:
+        msg = str(exc)
+        errors.append(msg)
+        if "dropout" in msg.lower():
+            has_dropout = True
+        if "in-place" in msg.lower():
+            has_inplace = True
+    finally:
+        torch.autograd.Function.apply = raw_apply
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "detected": {
+            "has_dropout": has_dropout,
+            "has_inplace": has_inplace,
+            "autograd_functions": detected_autograd,
+            "adam_zero_grad_bias_risks": adam_risks,
+            "output_structure": output_structure,
+        },
+    }

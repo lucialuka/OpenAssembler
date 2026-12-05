@@ -67,9 +67,53 @@ def _model(root: Path, config: dict):
         factory = getattr(module, config['factory'], None)
         if not callable(factory):
             raise ValueError(f'model factory {config["factory"]!r} is missing or not callable')
-        model = factory(*config.get('factory_args', []), **config.get('factory_kwargs', {}))
+        fargs = list(config.get('factory_args', []))
+        fkwargs = dict(config.get('factory_kwargs', {}))
+        fc = config.get('factory_config')
+        if fc:
+            ep_path = Path(config['entrypoint'])
+            same_mod = {None, config['entrypoint'], ep_path.stem,
+                        ep_path.with_suffix('').as_posix().replace('/', '.')}
+            mod_name = fc.get('module')
+            if mod_name in same_mod:
+                if fc['class'] == 'SimpleNamespace' and not hasattr(module, 'SimpleNamespace'):
+                    from types import SimpleNamespace
+                    cfg_cls = SimpleNamespace
+                else:
+                    cfg_cls = getattr(module, fc['class'])
+            elif mod_name == 'types' or fc['class'] == 'SimpleNamespace':
+                from types import SimpleNamespace
+                cfg_cls = SimpleNamespace
+            else:
+                rel_py = root / (mod_name.replace('.', '/') + '.py')
+                rel_pkg = root / mod_name.replace('.', '/') / '__init__.py'
+                local_file = rel_py if rel_py.is_file() else (rel_pkg if rel_pkg.is_file() else None)
+                if local_file is not None and local_file.resolve().is_relative_to(root.resolve()):
+                    cfg_mod_name = '_oa_cfg_' + hashlib.sha256(str(local_file).encode()).hexdigest()[:12]
+                    cfg_spec = importlib.util.spec_from_file_location(cfg_mod_name, local_file)
+                    cfg_mod = importlib.util.module_from_spec(cfg_spec)
+                    sys.modules[cfg_mod_name] = cfg_mod
+                    cfg_spec.loader.exec_module(cfg_mod)
+                else:
+                    cfg_mod = importlib.import_module(mod_name)
+                cfg_cls = getattr(cfg_mod, fc['class'])
+            cfg_obj = cfg_cls(**fc.get('kwargs', {}))
+            if 'as_kwarg' in fc:
+                fkwargs[fc['as_kwarg']] = cfg_obj
+            else:
+                fargs.insert(0, cfg_obj)
+        model = factory(*fargs, **fkwargs)
     if not isinstance(model, torch.nn.Module):
         raise ValueError('model factory must return torch.nn.Module')
+    if config.get('prepare', 'strict') == 'auto_cpu_fp32':
+        with torch.no_grad():
+            for p in model.parameters():
+                p.data = p.data.detach().to(device='cpu', dtype=torch.float32).contiguous()
+            for _, buf in model.named_buffers():
+                if buf.is_floating_point():
+                    buf.data = buf.data.detach().to(device='cpu', dtype=torch.float32).contiguous()
+                else:
+                    buf.data = buf.data.detach().to(device='cpu').contiguous()
     if any(p.device.type != 'cpu' or p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError('model factory must create FP32 CPU parameters; GPU initialization is outside capture')
     return model.train(config['mode'] == 'training')
@@ -162,10 +206,18 @@ def _check(got, expected, label: str, config: dict) -> dict:
     if actual.shape != expected.shape:
         return {'name': label, 'passed': False, 'actual_shape': list(actual.shape),
                 'expected_shape': list(expected.shape)}
-    good = torch.isclose(actual, expected, rtol=config['rtol'], atol=config['atol'])
+    if actual.dtype != expected.dtype:
+        return {'name': label, 'passed': False, 'actual_dtype': str(actual.dtype),
+                'expected_dtype': str(expected.dtype)}
+    if actual.is_floating_point():
+        good = torch.isclose(actual, expected, rtol=config['rtol'], atol=config['atol'])
+        max_abs = float((actual - expected).abs().max()) if actual.numel() else 0.0
+    else:
+        good = actual == expected
+        max_abs = float((actual != expected).any().item())
     result = {'name': label, 'passed': bool(good.all()), 'elements': actual.numel(),
               'mismatches': int((~good).sum()),
-              'max_abs': float((actual - expected).abs().max()) if actual.numel() else 0.0}
+              'max_abs': max_abs}
     if not result['passed']:
         bad = (~good).reshape(-1).nonzero()
         index = int(bad[0])
@@ -199,15 +251,16 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         if isinstance(entries, list):
             entries = {x['name']: x for x in entries}
         state = {**dict(reference.named_buffers()), **dict(reference.named_parameters())}
+        dtype_map = {'f32': torch.float32, 'i64': torch.int64, 'bool': torch.bool}
         with torch.no_grad():
             for parameter in plan['parameters']:
                 if parameter['target'] not in state:          # a constant created in forward
                     continue
                 item = entries[parameter['name']]
                 data = (output / item['path']).read_bytes()
-                tensor = torch.frombuffer(bytearray(data), dtype=torch.float32).reshape(parameter['shape'])
+                tensor = torch.frombuffer(bytearray(data), dtype=dtype_map[parameter.get('dtype', 'f32')]).reshape(parameter['shape'])
                 state[parameter['target']].copy_(tensor)
-        if config['math'] == 'f16_rne_f32_accum':
+        if config['math'] == 'f16_rne_f32_accum' or any(s.get('kernel') == 'dropout_rng' for s in plan.get('steps', [])):
             from openassembler.modelfront.reference import CPUReference
             from openassembler.modelfront.graph import extract_weights
             numeric_reference = CPUReference(plan, extract_weights(reference, plan))
@@ -260,12 +313,17 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 if reference_optimizer is not None:
                     for group in reference_optimizer.param_groups:
                         group['lr'] = rate
-                if len(plan['outputs']) != 1:
-                    raise ValueError('MSE training requires a single model output')
-                shape = plan['buffers'][plan['outputs'][0]]['shape']
+                loss_name = plan.get('loss_output') or (plan['outputs'][0] if len(plan['outputs']) == 1 else None)
+                if loss_name is None:
+                    raise ValueError('training requires a single model output or output_key/output_index selection')
+                shape = plan['buffers'][loss_name]['shape']
                 generator=torch.Generator().manual_seed(config['seed']+997+iteration)
-                target = (torch.randint(0,shape[1],(shape[0],),generator=generator,dtype=torch.int64)
-                          if plan.get('loss')=='cross_entropy' else torch.randn(shape,generator=generator,dtype=torch.float32)*0.25)
+                if plan.get('loss') == 'cross_entropy':
+                    target = torch.randint(0, shape[-1], tuple(shape[:-1]), generator=generator, dtype=torch.int64)
+                    if plan.get('ignore_index') is not None and target.numel() >= 2:
+                        target.reshape(-1)[-1] = int(plan['ignore_index'])
+                else:
+                    target = torch.randn(shape, generator=generator, dtype=torch.float32) * 0.25
                 gpu_target = target.to('cuda')
                 if config.get('execution', 'direct') == 'cuda_graph':
                     if stable_target is None:
@@ -316,7 +374,18 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                         launches.extend({**entry, 'iteration': iteration} for entry in runtime.launch_ledger)
                         guards.append(runtime.check_canaries())
                         continue
-                    loss = (torch.nn.functional.cross_entropy(expected_values[0],target) if plan.get('loss')=='cross_entropy' else torch.nn.functional.mse_loss(expected_values[0], target))
+                    pred = expected_outputs[loss_name]
+                    if plan.get('loss') == 'cross_entropy':
+                        ign = plan.get('ignore_index')
+                        ls = float(plan.get('label_smoothing', 0.0))
+                        loss = torch.nn.functional.cross_entropy(
+                            pred.reshape(-1, shape[-1]),
+                            target.reshape(-1),
+                            ignore_index=(-100 if ign is None else int(ign)),
+                            label_smoothing=ls,
+                        )
+                    else:
+                        loss = torch.nn.functional.mse_loss(pred, target)
                     loss.backward()
                     outputs = result['outputs']
                     for name, value in zip(plan['outputs'], expected_values):
@@ -435,11 +504,23 @@ def process(request: dict) -> dict:
                 examples_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
                 with _cpu_capture():
-                    plan = capture_model(model, examples, math_mode=config['math'], source_root=source)
+                    plan = capture_model(
+                        model,
+                        examples,
+                        math_mode=config['math'],
+                        source_root=source,
+                        allow_inplace=config.get('allow_inplace', False),
+                        dropout=config.get('dropout', 'error'),
+                        seed=config.get('seed', 7),
+                        output_key=config.get('output_key'),
+                        output_index=config.get('output_index'),
+                    )
                 capture_ms = (time.perf_counter()-started)*1000
                 _check_training_contract(plan, config)
                 if config.get('optimizer_fusion',False):plan['optimizer_fusion']=True
                 if config.get('loss','mse')!='mse':plan['loss']=config['loss']
+                if config.get('ignore_index') is not None:plan['ignore_index']=config['ignore_index']
+                if config.get('label_smoothing',0.0)>0.0:plan['label_smoothing']=float(config['label_smoothing'])
                 if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
                 from .optimization import optimize_plan
                 started = time.perf_counter()

@@ -112,3 +112,135 @@ def generate(manifest_dir: Path, kernel: str | None, sizes: dict[str, float]) ->
     if missing:
         spec["_todo"] = f"set {', '.join(missing)} (placeholder 1 used) and check counts, grid and block"
     return spec
+
+
+def generate_reference(spec: dict) -> str:
+    """Emit an editable `reference.py` template compatible with `openassembler run --spec`."""
+    buffers = spec.get("buffers", {})
+    compare = list(spec.get("compare", [])) or list(buffers)[-1:]
+    steps = spec.get("steps", [])
+    kernel_name = steps[0].get("kernel", "kernel") if steps else "kernel"
+    buf_lines = [
+        f"    - {name}: dtype={info.get('dtype', 'f32')}, count={info.get('count')}, init={info.get('init')}"
+        for name, info in buffers.items()
+    ]
+    input_names = [name for name in buffers if name not in compare]
+    lines = [
+        f'"""CPU reference check for `openassembler run --spec` ({kernel_name})."""',
+        "from __future__ import annotations",
+        "",
+        "import numpy as np",
+        "",
+        "",
+        "def check(buffers: dict[str, np.ndarray]) -> dict[str, np.ndarray]:",
+        f'    """Return expected values for {compare} given input buffers.',
+        "",
+        "    Buffers:",
+        *buf_lines,
+        '    """',
+    ]
+    for name in input_names:
+        lines.append(f"    {name} = np.asarray(buffers[{name!r}])")
+    lines.append(f"    # TODO: compute expected output(s) for `{kernel_name}`.")
+    for name in compare:
+        lines.append(f"    {name} = np.asarray(buffers[{name!r}]).copy()")
+    ret_items = ", ".join(f"{name!r}: {name}" for name in compare)
+    lines.append(f"    return {{{ret_items}}}")
+    return "\n".join(lines) + "\n"
+
+
+def _foreign_kernel_templates(root: Path, files: list[Path]) -> list[dict]:
+    """Extract @triton.jit / @cuda.jit kernel signatures statically (never imports user code)."""
+    templates = []
+    for path in files:
+        if path.suffix != ".py":
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(errors="replace"), filename=rel)
+        except (SyntaxError, ValueError, OSError):
+            continue
+
+        def dotted(expr: ast.AST) -> str:
+            if isinstance(expr, ast.Name):
+                return expr.id
+            if isinstance(expr, ast.Attribute):
+                p = dotted(expr.value)
+                return f"{p}.{expr.attr}" if p else ""
+            if isinstance(expr, ast.Call):
+                return dotted(expr.func)
+            return ""
+
+        kernels = []
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            decs = [dotted(d) for d in node.decorator_list]
+            foreign = next((d for d in decs if d in ("cuda.jit", "numba.cuda.jit", "triton.jit", "jit")
+                            or d.endswith((".cuda.jit", "triton.jit"))), None)
+            if not foreign:
+                continue
+            kind = "Triton" if "triton" in foreign or foreign == "jit" else "Numba"
+            params = []
+            consts = []
+            for arg in node.args.args:
+                ann = ast.unparse(arg.annotation) if arg.annotation is not None else ""
+                if "constexpr" in ann:
+                    consts.append(arg.arg)
+                    continue
+                lname = arg.arg.lower()
+                if lname in ("n", "n_elements", "numel", "size", "count", "rows", "cols", "m", "k", "stride", "dim"):
+                    ptype = "i32"
+                elif lname in ("alpha", "beta", "scale", "eps", "epsilon", "lr", "gamma") or "float" in ann:
+                    ptype = "f32"
+                else:
+                    ptype = "Array(f32)"
+                params.append((arg.arg, ptype))
+            kernels.append({
+                "name": node.name,
+                "kind": kind,
+                "line": node.lineno,
+                "params": params,
+                "constexprs": consts,
+            })
+        if kernels:
+            templates.append({"source": rel, "kernels": kernels})
+    return templates
+
+
+def render_kernel_scaffold(entry: dict) -> str:
+    """Render an editable `openassembler.pyfront` @kernel stub file for foreign kernels."""
+    lines = [
+        f'"""Auto-scaffolded OpenAssembler @kernel stubs from {entry["source"]}.',
+        "",
+        "Review parameter types, bounds checks, and kernel arithmetic before compiling.",
+        '"""',
+        "from __future__ import annotations",
+        "",
+        "from openassembler.pyfront import Array, f32, i32, kernel, ctaid_x, ntid_x, tid_x",
+        "",
+    ]
+    for k in entry["kernels"]:
+        sig_parts = [f"{name}: {ptype}" for name, ptype in k["params"]]
+        if not any(ptype == "i32" for _, ptype in k["params"]):
+            sig_parts.append("n: i32")
+            size_name = "n"
+        else:
+            size_name = next(name for name, ptype in k["params"] if ptype == "i32")
+        out_params = [name for name, ptype in k["params"] if ptype.startswith("Array(") and _OUTPUT.search(name)]
+        in_params = [name for name, ptype in k["params"] if ptype.startswith("Array(") and name not in out_params]
+        lines.append("")
+        lines.append("@kernel")
+        lines.append(f"def {k['name']}({', '.join(sig_parts)}):")
+        lines.append(f"    # TODO: translate {k['kind']} kernel from {entry['source']}:{k['line']}")
+        if k["constexprs"]:
+            lines.append(f"    # constexpr parameters removed from runtime ABI: {', '.join(k['constexprs'])}")
+        lines.append("    i = ctaid_x() * ntid_x() + tid_x()")
+        lines.append(f"    if i < {size_name}:")
+        if out_params and in_params:
+            lines.append(f"        {out_params[0]}[i] = {in_params[0]}[i]")
+        elif out_params:
+            lines.append(f"        {out_params[0]}[i] = 0.0")
+        else:
+            lines.append("        pass")
+    return "\n".join(lines) + "\n"

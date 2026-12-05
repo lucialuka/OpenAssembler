@@ -14,16 +14,59 @@ from .kernels_pointwise import POINTWISE_OPS, reference as pointwise_reference
 from .kernels_pool import POOL_OPS, reference as pool_reference
 
 
+def _decode_constants(plan, torch):
+    import base64
+    dtype_map = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
+    out = {}
+    for target, encoded in plan.get("constants", {}).items():
+        spec = plan["buffers"][target]
+        dtype = dtype_map[spec.get("dtype", "f32")]
+        raw = base64.b64decode(encoded)
+        out[target] = torch.frombuffer(bytearray(raw), dtype=dtype).reshape(spec["shape"]).clone()
+    return out
+
+
+def _philox_dropout_mask(count, p, seed, op_salt, rng_step, torch):
+    n_quads = (count + 3) // 4
+    q = torch.arange(n_quads, dtype=torch.int64)
+    c0 = q & 0xFFFFFFFF
+    c1 = torch.zeros_like(q)
+    c2 = torch.full_like(q, rng_step & 0xFFFFFFFF)
+    c3 = torch.full_like(q, (rng_step >> 32) & 0xFFFFFFFF)
+    k0 = seed & 0xFFFFFFFF
+    k1 = ((seed >> 32) ^ op_salt) & 0xFFFFFFFF
+    for rnd in range(10):
+        p0 = c0 * 0xD2511F53
+        lo0 = p0 & 0xFFFFFFFF
+        hi0 = (p0 >> 32) & 0xFFFFFFFF
+        p1 = c2 * 0xCD9E8D57
+        lo1 = p1 & 0xFFFFFFFF
+        hi1 = (p1 >> 32) & 0xFFFFFFFF
+        c0 = (hi1 ^ c1 ^ k0) & 0xFFFFFFFF
+        c1 = lo1
+        c2 = (hi0 ^ c3 ^ k1) & 0xFFFFFFFF
+        c3 = lo0
+        if rnd < 9:
+            k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
+            k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
+    u32 = torch.stack((c0, c1, c2, c3), dim=1).reshape(-1)[:count]
+    u = u32.to(torch.float32) * float.fromhex("0x1.0p-32")
+    return u >= float(p)
+
+
 class CPUReference:
     def __init__(self, plan, weights):
         self.torch = _torch()
         self.plan = plan
         self.weights = {spec["name"]: self._check(weights[spec["name"]], spec).detach().clone()
                         for spec in plan["parameters"]}
+        self.constants = _decode_constants(plan, self.torch)
         if plan.get("math", "fp32") not in ("fp32", "f16_rne_f32_accum"):
             raise ModelGraphError("unsupported CPU reference numerical contract")
         self.state = None
         self._optimizer = None
+        self._rng_step = 0
+        self._forward_rng_step = 0
 
     def _check(self, value, spec):
         if (not isinstance(value, self.torch.Tensor) or value.device.type != "cpu"
@@ -175,6 +218,40 @@ class CPUReference:
                 result = xs[0].narrow(attrs["axis"], attrs["start"], dims[attrs["axis"]]).contiguous()
             elif op == "fill":
                 result = torch.full(dims, float(attrs.get("value", 1.0)), dtype=torch.float32)
+            elif op == "pad":
+                pad_seq = [v for pair in reversed(attrs["padding"]) for v in pair]
+                result = torch.nn.functional.pad(xs[0], pad_seq, mode="constant", value=float(attrs["value"]))
+            elif op == "pad_backward":
+                slc = tuple(slice(l, xs[0].shape[i] - r) for i, (l, r) in enumerate(attrs["padding"]))
+                result = xs[0][slc].contiguous().clone()
+            elif op in ("tril", "triu"):
+                result = getattr(torch, op)(xs[0], diagonal=attrs["diagonal"]).contiguous()
+            elif op == "repeat":
+                result = xs[0].repeat(*attrs["repeats"]).contiguous()
+            elif op == "repeat_backward":
+                reps = attrs["repeats"]
+                interleaved = [v for pair in zip(reps, dims) for v in pair]
+                result = xs[0].reshape(interleaved).sum(dim=tuple(range(0, 2 * len(dims), 2))).contiguous()
+            elif op == "cast":
+                target_dtype = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}[
+                    self.plan["buffers"][out].get("dtype", "f32")]
+                if xs[0].dtype == torch.float32 and target_dtype == torch.int64:
+                    result = xs[0].to(torch.int32).to(torch.int64)
+                else:
+                    result = xs[0].to(target_dtype)
+            elif op in ("dropout_rng", "dropout_rng_backward"):
+                mask = _philox_dropout_mask(
+                    xs[0].numel(), attrs["p"], attrs["seed"], attrs["op_salt"],
+                    self._forward_rng_step, torch,
+                ).reshape(dims)
+                inv_keep = torch.tensor(1.0 / (1.0 - float(attrs["p"])), dtype=torch.float32).item()
+                result = torch.where(mask, xs[0] * inv_keep, torch.zeros_like(xs[0]))
+            elif op == "inv_valid":
+                ign = attrs["ignore_index"]
+                valid = int((xs[0] != ign).sum().item())
+                result = torch.full(dims, 1.0 / max(1, valid), dtype=torch.float32)
+            elif op == "ce_mean":
+                result = (xs[0].sum() * xs[1].reshape(())).reshape(dims)
             elif op == "mse":
                 result = ((xs[0] - xs[1]) ** 2).mean().reshape(dims)
             elif op == "mse_grad":
@@ -195,7 +272,10 @@ class CPUReference:
         if set(inputs) != {x["name"] for x in self.plan["inputs"]}:
             raise ModelGraphError("mathematical reference input names differ from capture")
         with self.torch.no_grad():
+            self._forward_rng_step = self._rng_step
+            self._rng_step += 1
             self.state = {**self.weights,
+                          **self.constants,
                           **{s["name"]: self._check(inputs[s["name"]], s) for s in self.plan["inputs"]}}
             self._steps(self.plan["steps"])
         return {name: self.state[name] for name in self.plan["outputs"]}
@@ -222,25 +302,51 @@ class CPUReference:
                 "parameters": {name: self.state[value] for name, value in backward["grad_parameters"].items()}}
 
     def train_step(self, inputs, target, lr=0.01):
-        if len(self.plan["outputs"]) != 1 or "training" in self.plan:
-            raise ModelGraphError("reference train_step requires a single-output base model plan")
+        loss_name = self.plan.get("loss_output") or (
+            self.plan["outputs"][0] if len(self.plan["outputs"]) == 1 else None
+        )
+        if loss_name is None or "training" in self.plan:
+            raise ModelGraphError("reference train_step requires a selected loss output and a base model plan")
         if type(lr) not in (int, float) or not math.isfinite(lr) or lr < 0:
             raise ModelGraphError("SGD learning rate must be finite and nonnegative")
         outputs = self.forward(inputs)
-        name, prediction = next(iter(outputs.items()))
+        name, prediction = loss_name, outputs[loss_name]
         ce=self.plan.get("loss")=="cross_entropy"
-        self._check(target, {"shape":[prediction.shape[0]],"dtype":"i64"} if ce else self.plan["buffers"][name])
+        self._check(target, {"shape": list(prediction.shape[:-1]), "dtype": "i64"} if ce else self.plan["buffers"][name])
         with self.torch.no_grad():
             if ce:
-                loss=self.torch.nn.functional.cross_entropy(prediction,target)
-                seed=self.torch.softmax(prediction,dim=-1)
-                seed[self.torch.arange(prediction.shape[0]),target]-=1
-                seed/=prediction.shape[0]
+                flat_logits = prediction.reshape(-1, prediction.shape[-1])
+                flat_target = target.reshape(-1)
+                ign = self.plan.get("ignore_index")
+                ls = float(self.plan.get("label_smoothing", 0.0))
+                loss = self.torch.nn.functional.cross_entropy(
+                    flat_logits,
+                    flat_target,
+                    ignore_index=(-100 if ign is None else int(ign)),
+                    label_smoothing=ls,
+                )
+                probs = self.torch.softmax(flat_logits, dim=-1)
+                width = flat_logits.shape[-1]
+                one_hot = self.torch.zeros_like(probs)
+                if ign is None:
+                    one_hot.scatter_(1, flat_target.unsqueeze(1), 1.0 - ls)
+                    if ls > 0.0:
+                        one_hot = one_hot + ls / width
+                    seed = ((probs - one_hot) / flat_logits.shape[0]).reshape(prediction.shape)
+                else:
+                    valid_mask = flat_target != int(ign)
+                    safe_target = self.torch.where(valid_mask, flat_target, self.torch.zeros_like(flat_target))
+                    one_hot.scatter_(1, safe_target.unsqueeze(1), 1.0 - ls)
+                    if ls > 0.0:
+                        one_hot = one_hot + ls / width
+                    denom = max(1, int(valid_mask.sum().item()))
+                    seed_flat = ((probs - one_hot) / denom) * valid_mask.unsqueeze(1).to(probs.dtype)
+                    seed = seed_flat.reshape(prediction.shape)
             else:
                 difference = prediction - target
                 loss = (difference * difference).mean()
                 seed = difference * (2 / difference.numel())
-            gradients = self.backward({name: seed})
+            gradients = self.backward({name: seed}, zero_missing=(len(outputs) > 1))
             from .optimizer import optimizer_options,torch_optimizer_kwargs
             options=optimizer_options(self.plan.get("optimizer",{}))
             if options=={"name":"sgd"}:

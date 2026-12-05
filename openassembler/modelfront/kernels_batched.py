@@ -15,10 +15,13 @@ BATCHED_OPS = frozenset({"bmm", "bmm_dx", "bmm_dw", "permute"})
 def emit_batched_kernel(op, inputs, output, attrs=None):
     from .kernels import KernelSpec, canonical, shape_of
 
-    shapes, out, attrs = tuple(shape_of(x) for x in inputs), shape_of(output), dict(attrs or {})
+    dtypes = ("f32", "i64", "bool") if op == "permute" else ("f32",)
+    shapes, out, attrs = tuple(shape_of(x, dtypes=dtypes) for x in inputs), shape_of(output, dtypes=dtypes), dict(attrs or {})
+    dtype = output.get("dtype", "f32")
     if op == "permute":
-        if len(shapes) != 1 or not 2 <= len(out) <= 4 or len(shapes[0]) != len(out):
-            raise ValueError("native permutation requires one rank-two to rank-four tensor")
+        if (len(shapes) != 1 or not 2 <= len(out) <= 5 or len(shapes[0]) != len(out)
+                or inputs[0].get("dtype", "f32") != dtype):
+            raise ValueError("native permutation requires one rank-two to rank-five tensor")
         axes = attrs.get("axes")
         if (set(attrs) != {"axes"} or not isinstance(axes, (list, tuple))
                 or any(type(x) is not int for x in axes) or sorted(axes) != list(range(len(out)))
@@ -48,12 +51,15 @@ def emit_batched_kernel(op, inputs, output, attrs=None):
         from .kernels_general import gemm
         return gemm(KernelSpec("", op, shapes, out, attrs, (1, 1, 1), 1, ""))
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
+    if dtype != "f32":
+        signature["dtype"] = dtype
     name = "oa_model_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     count = math.prod(out)
+    itemsize = {"f32": 4, "i64": 8, "bool": 1}[dtype]
     # Flat 1-D grid: decompose the output index by constant divisors and
     # gather from the permuted input strides (no grid-y/z bounds).
     lines = [f".visible .entry {name}(.param .u64 a0,.param .u64 output) {{",
-             ".reg .b32 %r<12>; .reg .b64 %d<6>; .reg .f32 %f<1>; .reg .pred %p<1>;",
+             ".reg .b32 %r<14>; .reg .b64 %d<8>; .reg .f32 %f<1>; .reg .pred %p<1>;",
              "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[output]; mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
              f"mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
              "mov.u32 %r3,%r2; mov.u32 %r6,0;"]
@@ -65,7 +71,15 @@ def emit_batched_kernel(op, inputs, output, attrs=None):
                          f" mad.lo.u32 %r6,%r4,{strides[input_axis]},%r6;")
         else:
             lines.append(f"mad.lo.u32 %r6,%r3,{strides[input_axis]},%r6;")
-    lines += ["mul.wide.u32 %d2,%r6,4; add.u64 %d3,%d0,%d2; ld.global.f32 %f0,[%d3];",
-              "mul.wide.u32 %d2,%r2,4; add.u64 %d3,%d1,%d2; st.global.f32 [%d3],%f0;",
-              "done:", "ret;", "}", ""]
+    off = lambda r: f"cvt.u64.u32 %d2,{r};" if itemsize == 1 else f"mul.wide.u32 %d2,{r},{itemsize};"
+    if dtype == "f32":
+        lines += [f"{off('%r6')} add.u64 %d3,%d0,%d2; ld.global.f32 %f0,[%d3];",
+                  f"{off('%r2')} add.u64 %d3,%d1,%d2; st.global.f32 [%d3],%f0;"]
+    elif dtype == "i64":
+        lines += [f"{off('%r6')} add.u64 %d3,%d0,%d2; ld.global.s64 %d4,[%d3];",
+                  f"{off('%r2')} add.u64 %d3,%d1,%d2; st.global.s64 [%d3],%d4;"]
+    else:
+        lines += [f"{off('%r6')} add.u64 %d3,%d0,%d2; ld.global.u8 %r7,[%d3];",
+                  f"{off('%r2')} add.u64 %d3,%d1,%d2; st.global.u8 [%d3],%r7;"]
+    lines += ["done:", "ret;", "}", ""]
     return KernelSpec(name, op, shapes, out, attrs, ((count+127)//128, 1, 1), 128, "\n".join(lines))

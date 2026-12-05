@@ -14,6 +14,8 @@ from .graph import ModelGraphError
 
 
 def _restore(structure, outputs):
+    if "const" in structure:
+        return structure["const"]
     if "tensor" in structure:
         return outputs[structure["tensor"]]
     if "tuple" in structure:
@@ -115,10 +117,12 @@ class CompiledModel(torch.nn.Module):
         if self._native_runtime is None:raise RuntimeError('run native inference/training before saving a checkpoint')
         runtime=self._native_runtime;ready=runtime._backward_ready;previous=runtime.weights
         current=self.native_parameters()
+        dtype_map = {'f32': torch.float32, 'i64': torch.int64, 'bool': torch.bool}
         for spec in self.plan['parameters']:
             value=current[spec['name']]
-            if value.dtype!=torch.float32 or list(value.shape)!=spec['shape'] or not value.is_contiguous():
-                raise ModelGraphError('native checkpoint state differs from the captured FP32 shape/layout')
+            expected_dt=dtype_map[spec.get('dtype','f32')]
+            if value.dtype!=expected_dt or list(value.shape)!=spec['shape'] or not value.is_contiguous():
+                raise ModelGraphError('native checkpoint state differs from the captured shape/dtype/layout')
         changed=any(current[name] is not previous.get(name) for name in current)
         runtime.weights=current
         if runtime._tape is None and runtime._gradients is None:runtime._backward_ready=False
@@ -265,7 +269,9 @@ class CompiledModel(torch.nn.Module):
 
 
 def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mode="fp32",
-                  storage_views=True, reuse_storage=False, sass_listings=True,tensor_packing='separate', loss='mse', optimizer=None, optimizer_fusion=False):
+                  storage_views=True, reuse_storage=False, sass_listings=True, tensor_packing='separate',
+                  loss='mse', optimizer=None, optimizer_fusion=False, allow_inplace=False, dropout="error",
+                  seed=7, output_key=None, output_index=None, ignore_index=None, label_smoothing=0.0):
     """Build an exact-shape CPU model and return its native CUDA Module.
 
     CUDA toolkit tools are required for the build. CPU capture never executes
@@ -277,8 +283,20 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
     from .optimization import optimize_plan
     from .runtime import build_bundle
 
-    plan = optimize_plan(capture_model(model, example_inputs, math_mode=math_mode),
-                         storage_views=storage_views, reuse_storage=reuse_storage)
+    plan = optimize_plan(
+        capture_model(
+            model,
+            example_inputs,
+            math_mode=math_mode,
+            allow_inplace=allow_inplace,
+            dropout=dropout,
+            seed=seed,
+            output_key=output_key,
+            output_index=output_index,
+        ),
+        storage_views=storage_views,
+        reuse_storage=reuse_storage,
+    )
     if tensor_packing not in ('separate','dual') or tensor_packing=='dual' and math_mode!='f16_rne_f32_accum':
         raise ValueError('dual tensor packing requires explicit f16_rne_f32_accum math')
     if tensor_packing != 'separate':plan['tensor_packing']=tensor_packing
@@ -286,6 +304,8 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
     policy=optimizer_options(optimizer)
     if loss not in ('mse','cross_entropy'):raise ValueError('loss must be mse or cross_entropy')
     if loss!='mse':plan['loss']=loss
+    if ignore_index is not None:plan['ignore_index']=int(ignore_index)
+    if label_smoothing > 0.0:plan['label_smoothing']=float(label_smoothing)
     if policy!={'name':'sgd'}:plan['optimizer']=policy
     if type(optimizer_fusion) is not bool:raise ValueError('optimizer_fusion must be boolean')
     if optimizer_fusion:plan['optimizer_fusion']=True

@@ -105,11 +105,23 @@ def _native_build(a: argparse.Namespace):
     return result.rc, result.out_dir, {(str(so.src.resolve()), k.name) for so in result.built for k in so.kept}
 
 
+def _parse_shapes_option(text: str):
+    import json
+    try:
+        shapes = json.loads(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected JSON shapes such as '[[17, 8]]'") from None
+    if shapes is None:
+        raise argparse.ArgumentTypeError("expected JSON shapes such as '[[17, 8]]', not null")
+    return shapes
+
+
 def cmd_inspect(a: argparse.Namespace) -> int:
     """Inspect compilation coverage without importing user code or contacting a GPU."""
     import json
-    from openassembler.diagnostics import inspect_source
-    report = inspect_source(Path(a.src))
+    from openassembler.diagnostics import inspect_source, preflight_source
+    use_preflight = bool(getattr(a, "preflight", False))
+    report = preflight_source(Path(a.src)) if use_preflight else inspect_source(Path(a.src))
     if a.json:
         print(json.dumps(report, indent=2))
     else:
@@ -126,8 +138,159 @@ def cmd_inspect(a: argparse.Namespace) -> int:
             if discovery.get('model'):
                 print(f"  inferred input shapes: {discovery['model']['input_shapes']}")
             print(discovery['scope'])
+        if preflight := report.get('preflight'):
+            print("preflight:")
+            scaf = preflight.get('scaffolding') or {}
+            if scaf.get('entrypoint') and scaf.get('factory'):
+                print(f"  scaffold candidate: {scaf['entrypoint']}:{scaf['factory']} mode={scaf.get('mode')} loss={scaf.get('loss')}")
+            if scaf.get('input_shapes'):
+                print(f"  scaffold inputs: shapes={scaf['input_shapes']} dtypes={scaf.get('input_dtypes')} ranges={scaf.get('input_ranges')}")
+            for item in preflight.get('info', []):
+                print(f"  info: {item}")
+            for af in preflight.get('autograd_functions', []):
+                print(f"  autograd.Function: {af['name']} ({af['file']}:{af['line']})")
+            if preflight.get('dropout_layers'):
+                print(f"  dropout sites: {len(preflight['dropout_layers'])}")
+            if preflight.get('inplace_ops'):
+                print(f"  inplace=True sites: {len(preflight['inplace_ops'])}")
+            for fk in preflight.get('foreign_kernels', []):
+                print(f"  {fk['kind']} kernel: {fk['name']} ({fk['file']}:{fk['line']})")
+            for blocker in preflight.get('blockers', []):
+                print(f"  blocker: {blocker}")
+            fx_res = preflight.get('fx_preflight') or {}
+            print(f"  fx_preflight: {fx_res.get('status', 'skipped')}" + (f" ({fx_res['reason']})" if fx_res.get('reason') else ""))
         print('next: ' + report['next_step'])
+    if use_preflight:
+        pf = report.get('preflight', {})
+        if pf.get('blockers'):
+            return 1
+        return 0 if (report['ready_for_capture_or_compilation'] or bool((pf.get('scaffolding') or {}).get('entrypoint'))) else 1
     return 0 if report['ready_for_capture_or_compilation'] else 1
+
+
+def cmd_init(a: argparse.Namespace) -> int:
+    """Scaffold an editable openassembler.toml (and optional @kernel stubs) from static discovery."""
+    import json
+    from openassembler import project
+    from openassembler.diagnostics import preflight_source
+    from openassembler.modelfront.discovery import config_text, discover_model
+
+    src = Path(a.src).resolve()
+    if not src.is_dir():
+        print(f"error: init requires a repository directory, got {src}", file=sys.stderr)
+        return 1
+    dest = Path(a.output).resolve() if a.output else (src / "openassembler.toml")
+    if dest.exists() and not a.force and not a.dry_run:
+        print(f"error: {dest} already exists; pass --force to overwrite", file=sys.stderr)
+        return 1
+
+    files, _ = project.walk(src, src / "output")
+    pf_report = preflight_source(src)
+    preflight = pf_report.get("preflight", {})
+    disc = pf_report.get("model_discovery") or discover_model(src, files, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
+    scaf = dict(preflight.get("scaffolding") or disc.get("scaffolding") or {})
+
+    base = dict(disc.get("model") or {})
+    if a.entrypoint:
+        ep, sep, fac = a.entrypoint.rpartition(":")
+        if not sep or not fac.isidentifier() or not (src / ep).is_file():
+            print("error: --entrypoint must be FILE:FACTORY inside the repository", file=sys.stderr)
+            return 1
+        if (ep, fac) != (scaf.get("entrypoint"), scaf.get("factory")):
+            scaf["factory_args"], scaf["factory_kwargs"], scaf["factory_config"] = [], {}, None
+        base["entrypoint"], base["factory"] = ep, fac
+    else:
+        base.setdefault("entrypoint", scaf.get("entrypoint"))
+        base.setdefault("factory", scaf.get("factory"))
+
+    if a.input_shapes is not None:
+        base["input_shapes"] = a.input_shapes
+        if len(a.input_shapes) == len(scaf.get("input_dtypes") or []):
+            base["input_dtypes"] = scaf["input_dtypes"]
+            if scaf.get("input_ranges"):
+                base["input_ranges"] = scaf["input_ranges"]
+    elif not base.get("input_shapes") and scaf.get("input_shapes"):
+        base["input_shapes"] = scaf["input_shapes"]
+        if scaf.get("input_dtypes"):
+            base["input_dtypes"] = scaf["input_dtypes"]
+        if scaf.get("input_ranges"):
+            base["input_ranges"] = scaf["input_ranges"]
+
+    if not base.get("entrypoint") or not base.get("factory") or not base.get("input_shapes"):
+        msg = disc.get("error") or "could not infer entrypoint, factory, and input_shapes; pass --entrypoint FILE:FACTORY and --input-shapes '[[...]]'"
+        print(f"error: {msg}", file=sys.stderr)
+        return 1
+
+    cfg: dict = {
+        "entrypoint": base["entrypoint"],
+        "factory": base["factory"],
+        "input_shapes": base["input_shapes"],
+        "math": base.get("math", "fp32"),
+        "mode": scaf.get("mode", base.get("mode", "inference")),
+        "loss": scaf.get("loss", "mse"),
+        "build_backend": "modal",
+    }
+    if base.get("input_dtypes"):
+        cfg["input_dtypes"] = base["input_dtypes"]
+    if base.get("input_ranges"):
+        cfg["input_ranges"] = base["input_ranges"]
+    for key in ("ignore_index", "label_smoothing", "output_key", "output_index",
+                "dropout", "prepare", "autograd_functions", "optimizer",
+                "learning_rate", "momentum", "weight_decay", "beta1", "beta2", "epsilon", "lr_schedule"):
+        if scaf.get(key) is not None:
+            cfg[key] = scaf[key]
+    if scaf.get("allow_inplace"):
+        cfg["allow_inplace"] = True
+    if base.get("factory_config") or scaf.get("factory_config"):
+        cfg["factory_config"] = base.get("factory_config") or scaf.get("factory_config")
+    elif base.get("factory_args") or scaf.get("factory_args"):
+        cfg["factory_args"] = base.get("factory_args") or scaf.get("factory_args")
+    if base.get("factory_kwargs") or scaf.get("factory_kwargs"):
+        cfg["factory_kwargs"] = base.get("factory_kwargs") or scaf.get("factory_kwargs")
+
+    toml_text = config_text(cfg)
+
+    scaffolded_kernels: list[str] = []
+    skipped_kernels: list[str] = []
+    if a.scaffold_kernels:
+        from openassembler.specgen import _foreign_kernel_templates, render_kernel_scaffold
+        for entry in _foreign_kernel_templates(src, files):
+            stub_path = src / "oa_kernels" / f"{Path(entry['source']).stem}.py"
+            if stub_path.exists():
+                skipped_kernels.append(stub_path.relative_to(src).as_posix())
+                continue
+            if not a.dry_run:
+                project.write_atomic(stub_path, render_kernel_scaffold(entry))
+            scaffolded_kernels.append(stub_path.relative_to(src).as_posix())
+
+    if not a.dry_run:
+        project.write_atomic(dest, toml_text)
+
+    if a.json:
+        print(json.dumps({
+            "config_path": str(dest),
+            "written": not a.dry_run,
+            "config": cfg,
+            "toml": toml_text,
+            "warnings": preflight.get("warnings", []),
+            "info": preflight.get("info", []),
+            "scaffolded_kernels": scaffolded_kernels,
+            "skipped_kernels": skipped_kernels,
+        }, indent=2))
+    else:
+        action = "dry run: would write" if a.dry_run else "wrote"
+        print(f"{action} {dest} ({cfg['entrypoint']}:{cfg['factory']}, mode={cfg['mode']}, shapes={cfg['input_shapes']})")
+        if a.dry_run:
+            print(toml_text, end="")
+        for item in preflight.get("info", []):
+            print(f"info: {item}")
+        for warning in preflight.get("warnings", []):
+            print(f"warning: {warning}")
+        for kpath in scaffolded_kernels:
+            print(f"{'would scaffold' if a.dry_run else 'scaffolded'} @kernel template: {kpath}")
+        for kpath in skipped_kernels:
+            print(f"note: kept existing {kpath} (no-overwrite)")
+    return 0
 
 
 def cmd_compile(a: argparse.Namespace) -> int:
@@ -234,7 +397,8 @@ def _run_opts(a: argparse.Namespace, out_dir: str, only=None):
 
 def cmd_spec(a: argparse.Namespace) -> int:
     import json
-    from openassembler.specgen import SpecError, generate
+    from openassembler import project
+    from openassembler.specgen import SpecError, generate, generate_reference
     source = Path(a.src).resolve()
     candidates = [source / 'output' / 'repository-native', source / 'output', source]
     directory = next((c for c in candidates if (c / 'manifest.json').is_file()), None)
@@ -257,6 +421,21 @@ def cmd_spec(a: argparse.Namespace) -> int:
     except SpecError as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 1
+    if getattr(a, 'with_reference', False):
+        if a.output:
+            ref_path = Path(a.output).resolve().parent / 'reference.py'
+            ref_rel = 'reference.py:check'
+        else:
+            base_dir = (source.parent if (source.is_dir() and source.name == 'output' and (source / 'manifest.json').is_file())
+                        else (source if source.is_dir() else source.parent))
+            ref_path = base_dir / 'launch' / 'reference.py'
+            ref_rel = 'launch/reference.py:check'
+        if ref_path.exists():
+            print(f'note: {ref_path} already exists; keeping existing reference', file=sys.stderr)
+        else:
+            project.write_atomic(ref_path, generate_reference(spec))
+            print(f'wrote {ref_path}', file=sys.stderr)
+        spec['reference'] = ref_rel
     text = json.dumps(spec, indent=2) + '\n'
     if a.output:
         Path(a.output).write_text(text)
@@ -331,6 +510,8 @@ def cmd_cnr(a: argparse.Namespace) -> int:
     from openassembler.transport import TransportError
     from openassembler.workflow import output_dir
 
+    if getattr(a, "skip_verify_replay", False) and not a.verify:
+        raise ValueError("--skip-verify-replay requires --verify")
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
     if frontend == "model":
@@ -344,6 +525,9 @@ def cmd_cnr(a: argparse.Namespace) -> int:
         if a.dry_run:
             print(f'run: would execute the saved OA native model on {a.backend}'
                   + (f' and then the kernels in {a.spec}' if a.spec else '') + '; nothing was run')
+            return 0
+        if getattr(a, "skip_verify_replay", False) and a.verify and not a.spec:
+            print('skip-verify-replay: model already verified during compile; skipping redundant run replay')
             return 0
         rc = run_model_repository(out, backend=a.backend, host=a.host, gpu=a.gpu,
                                   budget=a.budget, verify=a.verify, dry_run=False)
@@ -711,8 +895,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     pi = sub.add_parser("inspect", help="show source coverage without running code or using a GPU")
     pi.add_argument("src", metavar="SRC", nargs="?", default=".")
+    pi.add_argument("--preflight", action="store_true", help="run static AST (+ optional CPU FX) preflight checks")
     pi.add_argument("--json", action="store_true", help="print the complete machine-readable inventory")
     pi.set_defaults(func=cmd_inspect)
+
+    pinit = sub.add_parser("init", help="scaffold an editable openassembler.toml from static discovery and preflight")
+    pinit.add_argument("src", metavar="SRC", nargs="?", default=".", help="repository directory (default: current directory)")
+    pinit.add_argument("-o", "--out", "--output", dest="output", default=None, metavar="FILE", help="output TOML path (default: SRC/openassembler.toml)")
+    pinit.add_argument("--entrypoint", metavar="FILE:FACTORY", default=None, help="override model entrypoint and factory")
+    pinit.add_argument("--input-shapes", type=_parse_shapes_option, metavar="JSON", default=None,
+                       help="override input shapes JSON, e.g. '[[4, 16]]'")
+    pinit.add_argument("--force", action="store_true", help="overwrite an existing openassembler.toml")
+    pinit.add_argument("--scaffold-kernels", action="store_true",
+                       help="opt-in: generate @kernel stub templates for detected Triton/Numba kernels (never overwrites)")
+    pinit.add_argument("--json", action="store_true", help="print the scaffolded config and preflight warnings as JSON")
+    pinit.add_argument("--dry-run", action="store_true", help="print what would be written without creating files")
+    pinit.set_defaults(func=cmd_init)
 
     psp = sub.add_parser("spec", help="write a starting launch spec for a compiled kernel",
                          description="Read a compiled kernel's signature and print a launch spec "
@@ -722,6 +920,8 @@ def build_parser() -> argparse.ArgumentParser:
     psp.add_argument("--set", nargs="*", default=[], metavar="NAME=VALUE",
                      help="scalar argument values, e.g. n=4096 or rows=32 cols=128; their product sizes the buffers")
     psp.add_argument("-o", "--output", help="write the spec here instead of printing it")
+    psp.add_argument("--with-reference", action="store_true",
+                     help="opt-in: emit an editable reference.py template alongside the launch spec")
     psp.set_defaults(func=cmd_spec)
 
     pm = sub.add_parser("gemm", help="compile a specialized A100 FP16/BF16 tensor GEMM",
@@ -804,6 +1004,8 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("src", metavar="SRC", nargs="?", default=".", help="source file or repository (default: current directory)")
     _add_compile_args(pn)
     _add_run_args(pn, include_dry_run=False, include_backend=False)
+    pn.add_argument("--skip-verify-replay", action="store_true",
+                    help="when --verify is set for a native model, skip the redundant second-pass run replay")
     pn.set_defaults(func=cmd_cnr)
 
     pv = sub.add_parser("verify", help="check a compiled cubin's SASS against the PTX reference interpreter")

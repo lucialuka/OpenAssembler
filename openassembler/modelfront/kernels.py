@@ -75,10 +75,13 @@ class KernelSpec:
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
-    if op in ("ce_rows", "ce_grad") and inputs and len(inputs[0].get("shape",[]))==2 and inputs[0]["shape"][1]>1024:
+    if op in ("ce_rows", "ce_grad") and inputs and len(inputs[0].get("shape",[]))>=2 and inputs[0]["shape"][-1]>1024:
         return emit_wide_cross_entropy(op,inputs,output,attrs)
     if op in COVERAGE_OPS:
         return emit_coverage_kernel(op, inputs, output, attrs)
+    from .kernels_padding import PADDING_OPS, emit_padding_kernel
+    if op in PADDING_OPS:
+        return emit_padding_kernel(op, inputs, output, attrs)
     from .kernels_pointwise import POINTWISE_OPS, emit_pointwise_kernel
     if op in POINTWISE_OPS:
         return emit_pointwise_kernel(op, inputs, output, attrs)
@@ -105,8 +108,17 @@ def emit_kernel(op, inputs, output, attrs=None):
         return emit_conv_kernel(op, inputs, output, attrs)
     if op not in OPS:
         raise ValueError(f"unsupported native model operator: {op}")
-    shapes = tuple(shape_of(x) for x in inputs)
-    out = shape_of(output)
+    if op == "copy":
+        in_dtype = inputs[0].get("dtype", "f32") if inputs else "f32"
+        out_dtype = output.get("dtype", "f32")
+        if in_dtype not in ("f32", "i64", "bool") or out_dtype != in_dtype:
+            raise ValueError("copy requires matching f32, i64 or bool dtypes")
+        shapes = (shape_of(inputs[0], dtypes=("f32", "i64", "bool")),)
+        out = shape_of(output, dtypes=("f32", "i64", "bool"))
+    else:
+        in_dtype = out_dtype = "f32"
+        shapes = tuple(shape_of(x) for x in inputs)
+        out = shape_of(output)
     attrs = dict(attrs or {})
     # Shape keys are redundant graph annotations; dimensions are validated from
     # tensor metadata, never trusted as a replacement for those metadata.
@@ -167,6 +179,8 @@ def emit_kernel(op, inputs, output, attrs=None):
         if key in attrs and not (key == "value" and attrs[key] in _INFINITE_FILLS):
             _float(attrs[key])
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
+    if op == "copy" and in_dtype != "f32":
+        signature["dtype"] = in_dtype
     if op in ("linear", "linear_dx", "linear_dw", "bias_grad", "mse"):
         # Matrix products and reductions use the shape-general kernels; the
         # stub only carries the validated contract (names derive from it).
@@ -196,6 +210,14 @@ def emit_kernel(op, inputs, output, attrs=None):
         rows, cols = out
         lines += [f"div.u32 %r3,%r2,{cols}; rem.u32 %r4,%r2,{cols}; mad.lo.u32 %r7,%r4,{rows},%r3;"]
         load(0, "%r7", 0)
+    elif op == "copy" and in_dtype == "i64":
+        lines += ["mul.wide.u32 %d8,%r2,8; add.u64 %d9,%d0,%d8; ld.global.u64 %d10,[%d9];",
+                  "add.u64 %d9,%d3,%d8; st.global.u64 [%d9],%d10;", "done:", "ret;", "}"]
+        return KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
+    elif op == "copy" and in_dtype == "bool":
+        lines += ["cvt.u64.u32 %d8,%r2; add.u64 %d9,%d0,%d8; ld.global.u8 %r3,[%d9];",
+                  "add.u64 %d9,%d3,%d8; st.global.u8 [%d9],%r3;", "done:", "ret;", "}"]
+        return KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
     else:
         for i in range(min(len(shapes), 2)):
             load(i, "%r2", i)
@@ -274,9 +296,27 @@ def prepare(plan):
     for step in plan.get('steps',[]):
         if step.get('kernel') in ('embedding','embedding_bag'):
             index,weight=step['inputs'][0],step['inputs'][-1]
-            if index not in external_inputs:raise ValueError('embedding indices must be external validated inputs')
-            domain={'name':index,'lower':0,'upper':specs[weight]['shape'][0]}
-            if domain not in expected_domains:expected_domains.append(domain)
+            if step.get('kernel') == 'embedding_bag':
+                if index not in external_inputs:
+                    raise ValueError('embedding indices must be external validated inputs')
+                domain={'name':index,'lower':0,'upper':specs[weight]['shape'][0]}
+                if domain not in expected_domains:expected_domains.append(domain)
+            else:
+                if specs[index].get('dtype') != 'i64':
+                    raise ValueError('embedding indices must have i64 dtype')
+                upper = specs[weight]['shape'][0]
+                if index in external_inputs:
+                    domain={'name':index,'lower':0,'upper':upper}
+                    if domain not in expected_domains:expected_domains.append(domain)
+                elif index.startswith('constant:') and index in plan.get('constants', {}):
+                    import base64
+                    raw = base64.b64decode(plan['constants'][index])
+                    count = math.prod(specs[index]['shape'])
+                    if len(raw) != 8 * count:
+                        raise ValueError('constant embedding index byte count mismatch')
+                    vals = struct.unpack(f'<{count}q', raw)
+                    if any(v < 0 or v >= upper for v in vals):
+                        raise ValueError(f'{index}: embedding index outside [0, {upper})')
     if plan.get('index_domains',[])!=expected_domains:raise ValueError('embedding index domains differ from executable graph')
     from .kernels_ragged import ragged_domains
     if plan.get('ragged_domains', []) != ragged_domains(plan, specs):
@@ -338,6 +378,8 @@ def prepare(plan):
             if original not in specs or gradient not in available or shape_of(specs[original]) != shape_of(specs[gradient]):
                 raise ValueError("invalid backward gradient contract")
     for output in plan.get("outputs", []):
+        if specs[output].get("dtype", "f32") != "f32":
+            continue
         for op in ("mse", "mse_grad"):
             kernel = emit_kernel(op, [specs[output]]*2, {"shape": []} if op == "mse" else specs[output])
             kernels[kernel.name] = kernel
@@ -361,20 +403,47 @@ def prepare(plan):
                 arity=2 if op=="adam_max" else 4 if op in ("adam_update","adam_fused") else 3
                 kernel = emit_kernel(op, [specs[name]]*arity, specs[name], options)
                 kernels[kernel.name] = kernel
+    loss_out = plan.get("loss_output")
+    if loss_out is not None:
+        if loss_out not in plan.get("outputs", []):
+            raise ValueError("loss_output must name a captured model output")
+    elif len(plan.get("outputs", [])) == 1:
+        loss_out = plan["outputs"][0]
     if plan.get("loss", "mse") == "cross_entropy":
-        if len(plan["outputs"]) != 1:
+        if loss_out is None:
             raise ValueError("cross_entropy training requires one logits output")
-        output = specs[plan["outputs"][0]]
+        output = specs[loss_out]
         dims = shape_of(output)
-        if len(dims) != 2:
-            raise ValueError("cross_entropy expects rank-two [rows, classes] logits")
-        labels = {"shape": [dims[0]], "dtype": "i64"}
-        for op, args, result in (("ce_rows", [output, labels], {"shape": [dims[0]]}),
-                                 ("ce_grad", [output, labels], output)):
-            kernel = emit_kernel(op, args, result)
-            kernels[kernel.name] = kernel
-        kernel = emit_kernel("mean", [{"shape": [dims[0]]}], {"shape": []})
+        if len(dims) < 2:
+            raise ValueError("cross_entropy expects rank-two or higher [..., classes] logits")
+        ign = plan.get("ignore_index")
+        if ign is not None and type(ign) is not int:
+            raise ValueError("cross_entropy ignore_index must be an integer or None")
+        ls = float(plan.get("label_smoothing", 0.0))
+        if not 0.0 <= ls <= 1.0 or not math.isfinite(ls):
+            raise ValueError("cross_entropy label_smoothing must be in [0, 1]")
+        ce_attrs = {}
+        if ign is not None:
+            ce_attrs["ignore_index"] = ign
+        if ls != 0.0:
+            ce_attrs["label_smoothing"] = ls
+        labels = {"shape": list(dims[:-1]), "dtype": "i64"}
+        row_spec = {"shape": list(dims[:-1])}
+        kernel = emit_kernel("ce_rows", [output, labels], row_spec, ce_attrs)
         kernels[kernel.name] = kernel
+        if ign is not None:
+            inv_spec = {"shape": [], "dtype": "f32"}
+            for k_spec in (
+                emit_kernel("inv_valid", [labels], inv_spec, {"ignore_index": ign}),
+                emit_kernel("ce_mean", [row_spec, inv_spec], {"shape": []}),
+                emit_kernel("ce_grad", [output, labels, inv_spec], output, ce_attrs),
+            ):
+                kernels[k_spec.name] = k_spec
+        else:
+            kernel = emit_kernel("mean", [row_spec], {"shape": []})
+            kernels[kernel.name] = kernel
+            kernel = emit_kernel("ce_grad", [output, labels], output, ce_attrs)
+            kernels[kernel.name] = kernel
     elif plan.get("loss", "mse") != "mse":
         raise ValueError("unsupported native loss policy")
     from . import tensor_projection

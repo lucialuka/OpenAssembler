@@ -123,12 +123,13 @@ def storage_layout(plan: dict) -> dict:
         # deleting them. prepare() separately validates actual dataflow.
         lifetimes.setdefault(name, [0, end])
     slots, assignments, occupied = [], {}, []
+    itemsize = {'f32': 4, 'i64': 8, 'bool': 1}
     for name in sorted(private, key=lambda n: (lifetimes[n][0], n)):
         spec = specs[name]
         dtype = spec.get('dtype', 'f32')
         count = math.prod(spec['shape'])
-        if dtype != 'f32' or count <= 0:
-            raise ValueError('native storage slots require nonempty FP32 tensors')
+        if dtype not in itemsize or count <= 0:
+            raise ValueError('native storage slots require nonempty f32, i64 or bool tensors')
         begin, finish = lifetimes[name]
         eligible = [i for i, slot in enumerate(slots)
                     if slot['dtype'] == dtype and slot['elements'] == count and occupied[i] < begin]
@@ -144,8 +145,8 @@ def storage_layout(plan: dict) -> dict:
     return {'schema': 1, 'policy': 'exact-size-liveness-v1', 'slots': slots,
             'assignments': assignments, 'lifetimes': lifetimes,
             'logical_buffers': len(private), 'physical_slots': len(slots),
-            'logical_bytes': sum(math.prod(specs[n]['shape']) * 4 for n in private),
-            'physical_bytes': sum(slot['elements'] * 4 for slot in slots)}
+            'logical_bytes': sum(math.prod(specs[n]['shape']) * itemsize[specs[n].get('dtype', 'f32')] for n in private),
+            'physical_bytes': sum(slot['elements'] * itemsize[slot['dtype']] for slot in slots)}
 
 
 def validate_storage(plan: dict) -> dict | None:

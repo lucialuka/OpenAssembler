@@ -32,7 +32,7 @@ A100.
 
 ## Part 1: What OpenAssembler does with a repository
 
-OpenAssembler never runs your whole repository. It looks for **two kinds of things** in it and
+OpenAssembler looks for **two kinds of things** in it and
 compiles each kind separately.
 
 ```text
@@ -44,7 +44,9 @@ your repository
 │                                       4. checks everything against a CPU PyTorch reference (--verify)
 │
 ├── kernels/*.py  (@kernel)         ┐
-├── kernels/*.cu / *.cpp / *.ptx    ├─►  KERNEL route
+├── kernels/*.cu                    |
+|          /*.cpp                   ├─►  KERNEL route
+|          / *.ptx                  |
 │     hand-written GPU kernels      ┘    each kernel is compiled to A100 SASS; the model can call
 │                                        it (custom_op), and a launch spec can run it on its own
 │

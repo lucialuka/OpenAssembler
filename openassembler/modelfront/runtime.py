@@ -120,23 +120,34 @@ def _block3(threads):
 
 
 def save_weights(weights, plan, root):
-    """Store only raw little-endian FP32 bytes, never executable pickle payloads."""
+    """Store only raw little-endian bytes, never executable pickle payloads."""
     import array
     import sys
     root = Path(root)
     metadata = {}
+    dtype_checks = {"f32": "torch.float32", "i64": "torch.int64", "bool": "torch.bool"}
     for spec in plan.get("parameters", []):
         name = spec["name"]
+        dtype = spec.get("dtype", "f32")
         tensor = weights.get(name, weights.get(spec.get("target")))
-        if tensor is None or tuple(tensor.shape) != shape_of(spec) or str(tensor.dtype) != "torch.float32":
+        if tensor is None or tuple(tensor.shape) != shape_of(spec, dtypes=("f32", "i64", "bool")) or str(tensor.dtype) != dtype_checks[dtype]:
             raise ValueError(f"missing or incompatible native model weight: {name}")
-        values = array.array("f", tensor.detach().cpu().contiguous().reshape(-1).tolist())
-        if sys.byteorder != "little":
-            values.byteswap()
-        raw = values.tobytes()
+        flat = tensor.detach().cpu().contiguous().reshape(-1).tolist()
+        if dtype == "f32":
+            values = array.array("f", flat)
+            if sys.byteorder != "little":
+                values.byteswap()
+            raw = values.tobytes()
+        elif dtype == "i64":
+            values = array.array("q", flat)
+            if sys.byteorder != "little":
+                values.byteswap()
+            raw = values.tobytes()
+        else:
+            raw = bytes(1 if v else 0 for v in flat)
         relative = "weights/" + hashlib.sha256(name.encode()).hexdigest() + ".bin"
         path = root / relative; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(raw)
-        metadata[name] = {"path": relative, "shape": list(spec["shape"]), "dtype": "f32",
+        metadata[name] = {"path": relative, "shape": list(spec["shape"]), "dtype": dtype,
                           "sha256": hashlib.sha256(raw).hexdigest()}
     (root / "weights.json").write_bytes(canonical(metadata))
     return metadata
@@ -151,18 +162,21 @@ def load_weights(root, plan, torch, *, device="cuda"):
     if set(metadata) != set(expected):
         raise ValueError("weight inventory does not match model parameters")
     weights = {}
+    item_sizes = {"f32": 4, "i64": 8, "bool": 1}
     # Validate the complete inventory before allocating any GPU parameter.
     checked = {}
     for name, spec in expected.items():
         entry = metadata[name]
-        if shape_of(entry) != shape_of(spec):
+        dtype = spec.get("dtype", "f32")
+        if shape_of(entry, dtypes=("f32", "i64", "bool")) != shape_of(spec, dtypes=("f32", "i64", "bool")) or entry.get("dtype", "f32") != dtype:
             raise ValueError(f"weight metadata mismatch: {name}")
         raw = _file(root, entry.get("path")).read_bytes()
-        if len(raw) != 4*math.prod(shape_of(spec)) or hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
+        if len(raw) != item_sizes[dtype] * math.prod(shape_of(spec, dtypes=("f32", "i64", "bool"))) or hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
             raise ValueError(f"weight integrity check failed: {name}")
-        checked[name] = raw
-    for name, raw in checked.items():
-        cpu = torch.frombuffer(bytearray(raw), dtype=torch.float32).reshape(expected[name]["shape"])
+        checked[name] = (raw, dtype)
+    torch_dtypes = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
+    for name, (raw, dtype) in checked.items():
+        cpu = torch.frombuffer(bytearray(raw), dtype=torch_dtypes[dtype]).reshape(expected[name]["shape"])
         weights[name] = cpu.to(device=device)
     return weights
 
@@ -244,6 +258,9 @@ class Runtime:
         self._last_graph = None
         self._fast_forward = None
         self._status = None
+        self._rng_step = 0
+        self._forward_rng_step = 0
+        self._has_rng_steps = any(s.get("kernel") in ("dropout_rng", "dropout_rng_backward") for s in self.steps)
         if self.recipes:
             from .tensor_schedule import workspace_plan
             self._tensor_schedule = workspace_plan(self.plan,self.steps,self.recipes)
@@ -361,14 +378,20 @@ class Runtime:
                                 for name, spec in self.plan.get('buffers', {}).items()
                                 if name not in external and name not in self.plan.get('aliases', {})}
             else:
-                self._storage_slots = [self._allocate([slot['elements']]) for slot in layout['slots']]
-                self.buffers = {name: self._storage_slots[index].view(self.specs[name]['shape'])
-                                for name, index in layout['assignments'].items()}
+                self._storage_slots = [self._allocate([slot['elements']], dtype=slot.get('dtype', 'f32')) for slot in layout['slots']]
+                self.buffers = {
+                    name: self._storage_slots[index].narrow(0, 0, math.prod(self.specs[name]['shape'])).view(self.specs[name]['shape'])
+                    for name, index in layout['assignments'].items()
+                }
             for output in self.plan.get("outputs", []):
                 spec = self.specs[output]
+                if spec.get("dtype", "f32") != "f32":
+                    continue
                 self._training[output] = {"loss": self._allocate([]), "seed": self._allocate(spec["shape"])}
                 if self.plan.get("loss") == "cross_entropy":
-                    self._training[output]["rows"] = self._allocate([spec["shape"][0]])
+                    self._training[output]["rows"] = self._allocate([math.prod(spec["shape"][:-1])])
+                    if self.plan.get("ignore_index") is not None:
+                        self._training[output]["inv_valid"] = self._allocate([])
             if self._tensor_schedule is not None:
                 for name,spec in self._tensor_schedule['allocations'].items():
                     self._tensor_workspaces[name] = self._allocate(spec['shape'],dtype=spec['dtype'])
@@ -444,6 +467,8 @@ class Runtime:
             words.append(_f32_bits(kernel.attrs.get("lr", 0.01) if lr is None else lr))
         elif kernel.op in ("adam_update", "adam_fused"):
             words.extend(_f32_bits(x) for x in (lr, *correction))
+        elif kernel.op in ("dropout_rng", "dropout_rng_backward"):
+            words.append(self._forward_rng_step & 0xFFFFFFFFFFFFFFFF)
         key = (kernel.name, *words)
         block = self._parameter_blocks.get(key)
         if block is None:
@@ -661,9 +686,12 @@ class Runtime:
         # Fast path: when every input/parameter address matches the run that
         # recorded the current forward graph, every launch word is identical
         # (forward has no scalar words), so replay it without re-deriving them.
+        if self._has_rng_steps:
+            self._forward_rng_step = self._rng_step
+            self._rng_step += 1
         key = tuple(values[s["name"]].data_ptr() for s in self.plan.get("inputs", []) + self.plan.get("parameters", []))
         fast = self._fast_forward
-        if fast is not None and fast[0] == key and self._graphs.get("forward") is fast[1]:
+        if not self._has_rng_steps and fast is not None and fast[0] == key and self._graphs.get("forward") is fast[1]:
             with self._launching():
                 self._driver.launch_graph(fast[1]["exec"], self._stream_handle)
             values = {**fast[2], **values}
@@ -679,7 +707,7 @@ class Runtime:
             graph = self._last_graph
             externals = {s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
             self._fast_forward = (key, graph, {k: v for k, v in values.items() if k not in externals},
-                                  list(self.launches)) if graph is not None else None
+                                  list(self.launches)) if (graph is not None and not self._has_rng_steps) else None
         self._last = values
         self._forward_epoch += 1
         # Inputs, weights and returned outputs are the tensors user code can
@@ -929,33 +957,50 @@ class Runtime:
             prediction = outputs[training["model_output"]]
             rate = training.get("learning_rate", 0.01) if lr is None else lr
         else:
-            if len(self.plan.get("outputs", [])) != 1:
+            name = self.plan.get("loss_output") or (
+                self.plan["outputs"][0] if len(self.plan.get("outputs", [])) == 1 else None
+            )
+            if name is None:
                 raise ValueError("native MSE training requires a single model output")
-            name = self.plan["outputs"][0]
             logits_spec = self.specs[name]
             ce = self.plan.get("loss", "mse") == "cross_entropy"
-            target_spec = {"shape":[logits_spec["shape"][0]],"dtype":"i64"} if ce else logits_spec
+            target_spec = {"shape": list(logits_spec["shape"][:-1]), "dtype": "i64"} if ce else logits_spec
             self._check(target, target_spec, "target")
             input_values=inputs.values() if isinstance(inputs,dict) else inputs
             if any(value.device != target.device for value in input_values):
                 raise ValueError("target and model inputs must share the CUDA device")
             outputs = self.forward(inputs, require_tape=True)
-            name, prediction = next(iter(outputs.items()))
+            prediction = outputs[name]
             scratch = self._training[name]
             with self._launching():
                 if ce:
-                    row_spec={"shape":[logits_spec["shape"][0]]}
-                    self._launch(self._emit(("ce_rows",name),"ce_rows",[logits_spec,target_spec],row_spec),
-                                 [prediction,target],scratch["rows"])
-                    self._launch(self._emit(("mean",name),"mean",[row_spec],{"shape":[]}),[scratch["rows"]],scratch["loss"])
-                    self._launch(self._emit(("ce_grad",name),"ce_grad",[logits_spec,target_spec],logits_spec),
-                                 [prediction,target],scratch["seed"])
+                    ign = self.plan.get("ignore_index")
+                    ls = float(self.plan.get("label_smoothing", 0.0))
+                    ce_attrs = {k: v for k, v in (("ignore_index", ign), ("label_smoothing", ls if ls > 0.0 else None)) if v is not None}
+                    row_spec = {"shape": [math.prod(logits_spec["shape"][:-1])]}
+                    if ign is not None:
+                        inv_spec = {"shape": []}
+                        self._launch(self._emit(("inv_valid", name, ign), "inv_valid", [target_spec], inv_spec, {"ignore_index": ign}),
+                                     [target], scratch["inv_valid"])
+                        self._launch(self._emit(("ce_rows", name), "ce_rows", [logits_spec, target_spec], row_spec, ce_attrs),
+                                     [prediction, target], scratch["rows"])
+                        self._launch(self._emit(("ce_mean", name), "ce_mean", [row_spec, inv_spec], {"shape": []}),
+                                     [scratch["rows"], scratch["inv_valid"]], scratch["loss"])
+                        self._launch(self._emit(("ce_grad", name), "ce_grad", [logits_spec, target_spec, inv_spec], logits_spec, ce_attrs),
+                                     [prediction, target, scratch["inv_valid"]], scratch["seed"])
+                    else:
+                        self._launch(self._emit(("ce_rows", name), "ce_rows", [logits_spec, target_spec], row_spec, ce_attrs),
+                                     [prediction, target], scratch["rows"])
+                        self._launch(self._emit(("mean", name), "mean", [row_spec], {"shape": []}),
+                                     [scratch["rows"]], scratch["loss"])
+                        self._launch(self._emit(("ce_grad", name), "ce_grad", [logits_spec, target_spec], logits_spec, ce_attrs),
+                                     [prediction, target], scratch["seed"])
                 else:
                     self._launch(self._emit(("mse",name),"mse",[self.specs[name]]*2,{"shape":[]}),
                                  [prediction,target],scratch["loss"])
                     self._launch(self._emit(("mse_grad",name),"mse_grad",[self.specs[name]]*2,self.specs[name]),
                                  [prediction,target],scratch["seed"])
-            gradients = self.backward({name: scratch["seed"]})
+            gradients = self.backward({name: scratch["seed"]}, zero_missing=(len(self.plan.get("outputs", [])) > 1))
             loss, rate = scratch["loss"], 0.01 if lr is None else lr
         self.update(rate)
         return {"loss": loss, "outputs": outputs, "prediction": prediction, "gradients": gradients}

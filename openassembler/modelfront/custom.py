@@ -199,13 +199,27 @@ def _default_args(op, kernel, call, values, outputs_meta, inputs_meta):
             f"({', '.join(names)}) name {len([n for n in kernel['param_names'] if n in by_name])} "
             f"kernel parameters, leaving {len(free)} pointer parameter(s) ({', '.join(free)}) for "
             f"{len(outputs_meta)} output(s); pass args=lambda {', '.join(names + outputs_hint)}: (...)")
+    ref_shape = tuple(inputs_meta[0].shape) if inputs_meta else tuple(outputs_meta[0].shape)
+    out_shape = tuple(outputs_meta[0].shape)
+    param_set = {p.lower() for p in kernel["param_names"]}
     for (ptype, _), pname in zip(kernel["params"], kernel["param_names"]):
+        lname = pname.lower()
         if pname in by_name:
             bound.append(by_name[pname])
         elif ptype in ("u64", "b64") and pending:
             bound.append(pending.pop(0))
-        elif pname.lower() in _SIZE_NAMES and ptype != "f32":
+        elif ptype != "f32" and lname == "n" and {"m", "k"} <= param_set and len(out_shape) >= 2:
+            bound.append(out_shape[-1])
+        elif lname in _SIZE_NAMES and ptype != "f32":
             bound.append(math.prod(outputs_meta[0].shape))
+        elif ptype != "f32" and lname == "rows" and len(ref_shape) >= 2:
+            bound.append(math.prod(ref_shape[:-1]))
+        elif ptype != "f32" and lname in ("cols", "hidden", "k") and len(ref_shape) >= 2:
+            bound.append(ref_shape[-1])
+        elif ptype != "f32" and lname == "m" and len(ref_shape) >= 2:
+            bound.append(math.prod(ref_shape[:-1]))
+        elif ptype != "f32" and lname == "seq_len" and len(ref_shape) >= 2:
+            bound.append(ref_shape[1] if len(ref_shape) >= 3 else ref_shape[0])
         else:
             raise CustomOpError(
                 f"custom_op {op.name}: cannot infer kernel argument {pname!r} of {signature}; "

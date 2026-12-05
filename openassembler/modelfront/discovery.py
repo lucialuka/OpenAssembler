@@ -21,11 +21,27 @@ class _Tensor:
     shape: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class _ScaffoldTensor:
+    dtype: str
+    shape: tuple[int, ...]
+    value_range: tuple[int, int]
+
+
+@dataclass
+class _ConfigInstance:
+    module: str
+    cls: str
+    kwargs: dict
+    fields: dict
+
+
 @dataclass
 class _Instance:
     key: tuple[str, str]
     args: list
     kwargs: dict
+    factory_config: dict | None = None
 
 
 class _TupleLiteral(list):
@@ -331,7 +347,856 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                  'and --input-shapes \'[[BATCH, FEATURES]]\', or provide an openassembler.toml [model] contract')
     return {'schema': 1, 'ready': model is not None, 'model': model, 'candidates': defaults,
             'observations': list(unique.values()), 'error': error,
+            'scaffolding': _build_scaffolding(
+                root=root,
+                units=units,
+                modules=modules,
+                definitions=definitions,
+                classes=classes,
+                candidates=candidates,
+                composed=composed,
+                canonical=canonical,
+                local_key=local_key,
+                model=model,
+                defaults=defaults,
+                entrypoint=entrypoint,
+                input_shapes=input_shapes,
+            ),
             'scope': 'Forward inference with synthetic FP32 inputs at the discovered shapes; host training loops, losses, optimizers and extension launch logic are not compiled.'}
+
+
+def _eval_static(rel, node, env, canonical):
+    """Evaluate static Python expressions (constants, arithmetic, dicts/lists/tuples, config attributes)."""
+    if node is None:
+        return _UNKNOWN
+    if isinstance(node, ast.Name):
+        return env.get(node.id, _UNKNOWN)
+    if isinstance(node, ast.Constant):
+        return node.value if (node.value is None or type(node.value) in (bool, str, int)
+                              or (type(node.value) is float and math.isfinite(node.value))) else _UNKNOWN
+    if isinstance(node, (ast.List, ast.Tuple)):
+        items = [_eval_static(rel, child, env, canonical) for child in node.elts]
+        if any(item is _UNKNOWN for item in items):
+            return _UNKNOWN
+        return items
+    if isinstance(node, ast.Dict):
+        keys = [_eval_static(rel, k, env, canonical) for k in node.keys]
+        vals = [_eval_static(rel, v, env, canonical) for v in node.values]
+        if any(type(k) is not str or v is _UNKNOWN for k, v in zip(keys, vals)):
+            return _UNKNOWN
+        return dict(zip(keys, vals))
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        op = _eval_static(rel, node.operand, env, canonical)
+        if type(op) in (int, float):
+            return -op if isinstance(node.op, ast.USub) else op
+        return _UNKNOWN
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
+        left = _eval_static(rel, node.left, env, canonical)
+        right = _eval_static(rel, node.right, env, canonical)
+        if type(left) in (int, float) and type(right) in (int, float):
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.FloorDiv) and right != 0:
+                return left // right
+            if isinstance(node.op, ast.Mod) and right != 0:
+                return left % right
+        return _UNKNOWN
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        base = env.get(node.value.id, _UNKNOWN)
+        if isinstance(base, dict) and node.attr in base:
+            return base[node.attr]
+        return _UNKNOWN
+    return _UNKNOWN
+
+
+def _build_scaffolding(*, root, units, modules, definitions, classes, candidates,
+                       composed, canonical, local_key, model, defaults,
+                       entrypoint=None, input_shapes=None) -> dict:
+    """Collect training, dtype/range, dataclass/SimpleNamespace config, shape, and Adam-bias hints.
+
+    Consumed only by `openassembler init` and `inspect --preflight`; never mutates
+    `discover_model()['model']` or weakens strict discovery defaults.
+    """
+    # 1. Collect @dataclass and plain config classes and their literal default fields.
+    dataclasses: dict[tuple[str, str], dict] = {}
+    dataclass_order: dict[tuple[str, str], list[str]] = {}
+    dataclass_modules: dict[tuple[str, str], str] = {}
+    dataclass_by_name: dict[str, tuple[str, str]] = {}
+    for (rel, name), node in definitions.items():
+        if not isinstance(node, ast.ClassDef):
+            continue
+        if (rel, name) in classes:
+            continue
+        if any(canonical(rel, base) == "torch.autograd.Function" or _dotted(base).endswith("Function") for base in node.bases):
+            continue
+        is_dc = any(canonical(rel, d) in ("dataclasses.dataclass", "dataclass")
+                    or (isinstance(d, ast.Call) and canonical(rel, d.func) in ("dataclasses.dataclass", "dataclass"))
+                    for d in node.decorator_list)
+        fields = {}
+        order = []
+        dc_env: dict = {}
+        for stmt in node.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                order.append(stmt.target.id)
+                if stmt.value is not None:
+                    val = _eval_static(rel, stmt.value, dc_env, canonical)
+                    if val is not _UNKNOWN:
+                        fields[stmt.target.id] = val
+                        dc_env[stmt.target.id] = val
+            elif not is_dc and isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                val = _eval_static(rel, stmt.value, dc_env, canonical)
+                if val is not _UNKNOWN:
+                    order.append(stmt.targets[0].id)
+                    fields[stmt.targets[0].id] = val
+                    dc_env[stmt.targets[0].id] = val
+        init_fn = next((n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+        if not is_dc and init_fn is not None:
+            pos_args = [a.arg for a in [*init_fn.args.posonlyargs, *init_fn.args.args][1:]]
+            defaults_offset = len(pos_args) - len(init_fn.args.defaults)
+            for idx, arg_name in enumerate(pos_args):
+                if arg_name not in order:
+                    order.append(arg_name)
+                if idx >= defaults_offset:
+                    val = _eval_static(rel, init_fn.args.defaults[idx - defaults_offset], dc_env, canonical)
+                    if val is not _UNKNOWN:
+                        fields[arg_name] = val
+                        dc_env[arg_name] = val
+        if not is_dc and not fields and not order:
+            continue
+        dataclasses[(rel, name)] = fields
+        dataclass_order[(rel, name)] = order
+        dataclass_modules[(rel, name)] = units[rel]["module"] or Path(rel).stem
+        dataclass_by_name[name] = (rel, name)
+
+    # 2. Extract training/config/tensor/call-site hints across files.
+    hints: dict = {
+        "mode": "inference",
+        "loss": "mse",
+        "optimizer": None,
+        "learning_rate": None,
+        "weight_decay": None,
+        "momentum": None,
+        "beta1": None,
+        "beta2": None,
+        "epsilon": None,
+        "lr_schedule": None,
+        "ignore_index": None,
+        "label_smoothing": None,
+        "output_key": None,
+        "output_index": None,
+        "dropout": None,
+        "allow_inplace": False,
+        "autograd_functions": None,
+        "prepare": None,
+    }
+    observed_tensors: dict[str, list[tuple[str, list[int], list[int]]]] = {}
+    model_instances: list[dict] = []
+    call_observations: list[dict] = []
+    has_dropout_gt0 = False
+    has_mha_bias = False
+    mha_locations: list[str] = []
+    qkv_bias_locations: list[str] = []
+    norm_bias_locations: list[str] = []
+    batches: dict[int, str] = {}
+
+    def _config_from_call(rel, call: ast.Call, env: dict) -> dict | None:
+        key = local_key(rel, call.func)
+        cname = canonical(rel, call.func)
+        dc_key = key if key in dataclasses else (dataclass_by_name.get(cname.rsplit(".", 1)[-1]) if cname.rsplit(".", 1)[-1] in dataclass_by_name else None)
+        if dc_key and dc_key in dataclasses:
+            merged = dict(dataclasses[dc_key])
+            order = dataclass_order.get(dc_key, [])
+            for idx, arg in enumerate(call.args):
+                if idx < len(order):
+                    val = _eval_static(rel, arg, env, canonical)
+                    if val is not _UNKNOWN:
+                        merged[order[idx]] = val
+            for kw in call.keywords:
+                if kw.arg:
+                    val = _eval_static(rel, kw.value, env, canonical)
+                    if val is not _UNKNOWN:
+                        merged[kw.arg] = val
+            return {"__config_class__": dc_key[1], "__config_module__": dataclass_modules[dc_key], **merged}
+        if cname in ("types.SimpleNamespace", "SimpleNamespace"):
+            merged = {}
+            for kw in call.keywords:
+                if kw.arg:
+                    val = _eval_static(rel, kw.value, env, canonical)
+                    if val is not _UNKNOWN:
+                        merged[kw.arg] = val
+            return {"__config_class__": "SimpleNamespace", "__config_module__": "types", **merged}
+        return None
+
+    def _tensor_from_call(rel, call: ast.Call, env: dict):
+        # Handle chained .bool(), .long(), .float(), .cpu(), .to(...)
+        forced_dtype = None
+        inner = call
+        while isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute):
+            attr = inner.func.attr
+            if attr == "bool":
+                forced_dtype = "bool"
+                inner = inner.func.value
+                continue
+            if attr == "long":
+                forced_dtype = "i64"
+                inner = inner.func.value
+                continue
+            if attr in ("float", "cpu", "contiguous"):
+                if attr == "float":
+                    forced_dtype = "f32"
+                inner = inner.func.value
+                continue
+            if attr == "to":
+                for arg in [*inner.args, *(kw.value for kw in inner.keywords if kw.arg == "dtype")]:
+                    cname = canonical(rel, arg)
+                    if cname in ("torch.bool", "bool"):
+                        forced_dtype = "bool"
+                    elif cname in ("torch.long", "torch.int64"):
+                        forced_dtype = "i64"
+                    elif cname in ("torch.float32", "torch.float"):
+                        forced_dtype = "f32"
+                    elif cname in ("torch.float64", "torch.double"):
+                        forced_dtype = "f64"
+                inner = inner.func.value
+                continue
+            break
+        if not isinstance(inner, ast.Call):
+            return None
+        cname = canonical(rel, inner.func)
+        if cname not in ("torch.randn", "torch.rand", "torch.zeros", "torch.ones", "torch.empty", "torch.randint"):
+            return None
+        dtype = forced_dtype
+        if dtype is None:
+            kw_dtype = next((canonical(rel, kw.value) for kw in inner.keywords if kw.arg == "dtype"), None)
+            if kw_dtype in ("torch.float64", "torch.double"):
+                return None
+            if kw_dtype == "torch.bool":
+                dtype = "bool"
+            elif kw_dtype in ("torch.long", "torch.int64"):
+                dtype = "i64"
+            elif cname == "torch.randint":
+                dtype = "i64"
+            elif kw_dtype in (None, "torch.float32", "torch.float"):
+                dtype = "f32"
+            else:
+                return None
+        if dtype == "f64":
+            return None
+        if cname == "torch.randint":
+            if len(inner.args) >= 3:
+                lo = _eval_static(rel, inner.args[0], env, canonical)
+                hi = _eval_static(rel, inner.args[1], env, canonical)
+                shp = _eval_static(rel, inner.args[2], env, canonical)
+            elif len(inner.args) == 2:
+                lo = 0
+                hi = _eval_static(rel, inner.args[0], env, canonical)
+                shp = _eval_static(rel, inner.args[1], env, canonical)
+            else:
+                lo = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "low"), 0)
+                hi = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "high"), _UNKNOWN)
+                shp = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "size"), _UNKNOWN)
+            if type(lo) is int and type(hi) is int and _shape(shp) and 0 <= lo < hi <= 2**31:
+                return ("i64", list(shp), [lo, hi])
+            return None
+        dims = [_eval_static(rel, arg, env, canonical) for arg in inner.args]
+        if not dims:
+            dims = _eval_static(rel, next((kw.value for kw in inner.keywords if kw.arg == "size"), None), env, canonical)
+        elif len(dims) == 1 and isinstance(dims[0], list):
+            dims = dims[0]
+        if _shape(dims):
+            rng = [0, 2] if dtype == "bool" else [0, 1]
+            return (dtype, list(dims), rng)
+        return None
+
+    def _forward_optional_targets(key: tuple[str, str]) -> set[str]:
+        cls_node = definitions.get(key)
+        if not isinstance(cls_node, ast.ClassDef):
+            return set()
+        fwd = next((n for n in cls_node.body if isinstance(n, ast.FunctionDef) and n.name == "forward"), None)
+        if fwd is None:
+            return set()
+        pos = [*fwd.args.posonlyargs, *fwd.args.args][1:]
+        defaults_offset = len(pos) - len(fwd.args.defaults)
+        out = set()
+        for idx, arg in enumerate(pos):
+            has_default = idx >= defaults_offset
+            if has_default and arg.arg in ("targets", "target", "labels", "label"):
+                out.add(arg.arg)
+        for arg, d in zip(fwd.args.kwonlyargs, fwd.args.kw_defaults):
+            if d is not None and arg.arg in ("targets", "target", "labels", "label"):
+                out.add(arg.arg)
+        return out
+
+    # Pre-seed a global config env across files (e.g. dataclass defaults).
+    global_cfg_env: dict = {}
+    for (rel, name), fields in dataclasses.items():
+        global_cfg_env[name] = {"__config_class__": name, "__config_module__": dataclass_modules[(rel, name)], **fields}
+
+    # First inspect class definitions for Dropout, inplace=True, autograd.Function, MHA/QKV/Norm biases, prepare hints.
+    for rel, unit in units.items():
+        for node in ast.walk(unit["tree"]):
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    if canonical(rel, base) == "torch.autograd.Function" or _dotted(base).endswith("Function"):
+                        hints["autograd_functions"] = "differentiate"
+                # Inspect __init__ & forward for bias traps and Dropout/inplace
+                cls_env = dict(global_cfg_env)
+                init_fn = next((n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+                linear_bias_attrs: dict[str, tuple[bool, int]] = {}
+                norm_input_attrs: set[str] = set()
+                if init_fn:
+                    for arg, d in zip(init_fn.args.args[-len(init_fn.args.defaults):], init_fn.args.defaults):
+                        v = _eval_static(rel, d, cls_env, canonical)
+                        if v is not _UNKNOWN:
+                            cls_env[arg.arg] = v
+                    # Check `if cfg is None: cfg = SimpleNamespace(...)` inside __init__
+                    for sub in ast.walk(init_fn):
+                        if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
+                            if isinstance(sub.value, ast.Call):
+                                cfg = _config_from_call(rel, sub.value, cls_env)
+                                if cfg is not None:
+                                    cls_env[sub.targets[0].id] = cfg
+                    # If __init__(self, config: GPTConfig) takes a dataclass parameter, seed cls_env[param]
+                    for arg in init_fn.args.args[1:]:
+                        if arg.arg not in cls_env and arg.annotation is not None:
+                            ann_name = _dotted(arg.annotation).rsplit(".", 1)[-1]
+                            if ann_name in dataclass_by_name:
+                                dc_key = dataclass_by_name[ann_name]
+                                cls_env[arg.arg] = {"__config_class__": dc_key[1], "__config_module__": dataclass_modules[dc_key], **dataclasses[dc_key]}
+                        elif arg.arg not in cls_env and len(dataclasses) == 1 and arg.arg in ("cfg", "config"):
+                            dc_key = next(iter(dataclasses))
+                            cls_env[arg.arg] = {"__config_class__": dc_key[1], "__config_module__": dataclass_modules[dc_key], **dataclasses[dc_key]}
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Attribute):
+                        tgt = sub.targets[0]
+                        if isinstance(tgt.value, ast.Name) and tgt.value.id == "self" and isinstance(sub.value, ast.Call):
+                            cname = canonical(rel, sub.value.func)
+                            if cname == "torch.nn.Linear":
+                                bias_kw = next((kw.value for kw in sub.value.keywords if kw.arg == "bias"), None)
+                                bias_val = True if bias_kw is None else _eval_static(rel, bias_kw, cls_env, canonical)
+                                if bias_val is True:
+                                    linear_bias_attrs[tgt.attr] = (True, sub.lineno)
+                                    if any(tok in tgt.attr.lower() for tok in ("qkv", "c_attn", "k_proj")):
+                                        qkv_bias_locations.append(f"{rel}:{sub.lineno} ({node.name}.{tgt.attr})")
+                    if isinstance(sub, ast.Call):
+                        cname = canonical(rel, sub.func)
+                        if cname == "torch.nn.MultiheadAttention":
+                            bias_kw = next((kw.value for kw in sub.keywords if kw.arg == "bias"), None)
+                            bias_val = True if bias_kw is None else _eval_static(rel, bias_kw, cls_env, canonical)
+                            if bias_val is not False:
+                                has_mha_bias = True
+                                mha_locations.append(f"{rel}:{sub.lineno} ({node.name})")
+                        # Detect self.norm(self.proj(x)) where self.proj is Linear(bias=True)
+                        if (isinstance(sub.func, ast.Attribute) and isinstance(sub.func.value, ast.Name)
+                                and sub.func.value.id == "self" and sub.args):
+                            arg0 = sub.args[0]
+                            if (isinstance(arg0, ast.Call) and isinstance(arg0.func, ast.Attribute)
+                                    and isinstance(arg0.func.value, ast.Name) and arg0.func.value.id == "self"):
+                                norm_name = sub.func.attr.lower()
+                                if "norm" in norm_name or "ln" in norm_name:
+                                    norm_input_attrs.add(arg0.func.attr)
+                for attr, (_, ln) in linear_bias_attrs.items():
+                    if attr in norm_input_attrs:
+                        norm_bias_locations.append(f"{rel}:{ln} ({node.name}.{attr} -> Norm)")
+
+            if isinstance(node, ast.Call):
+                cname = canonical(rel, node.func)
+                cattr = node.func.attr if isinstance(node.func, ast.Attribute) else (node.func.id if isinstance(node.func, ast.Name) else "")
+                if cattr in ("cross_entropy", "CrossEntropyLoss") or cname in ("torch.nn.functional.cross_entropy", "torch.nn.CrossEntropyLoss"):
+                    hints["loss"] = "cross_entropy"
+                    for kw in node.keywords:
+                        v = _eval_static(rel, kw.value, global_cfg_env, canonical)
+                        if kw.arg == "ignore_index" and type(v) is int:
+                            hints["ignore_index"] = v
+                        elif kw.arg == "label_smoothing" and type(v) in (int, float):
+                            hints["label_smoothing"] = float(v)
+                if cname in ("torch.nn.Dropout", "torch.nn.functional.dropout"):
+                    p_node = node.args[0] if (cname == "torch.nn.Dropout" and node.args) else (
+                        node.args[1] if len(node.args) > 1 else next((kw.value for kw in node.keywords if kw.arg == "p"), None))
+                    p_val = _eval_static(rel, p_node, global_cfg_env, canonical)
+                    if p_val is _UNKNOWN or (type(p_val) in (int, float) and p_val > 0):
+                        has_dropout_gt0 = True
+                if cname in ("torch.nn.ReLU", "torch.nn.SiLU", "torch.nn.LeakyReLU", "torch.nn.Hardtanh",
+                             "torch.nn.functional.relu", "torch.nn.functional.silu",
+                             "torch.nn.functional.leaky_relu", "torch.nn.functional.hardtanh"):
+                    for kw in node.keywords:
+                        if kw.arg == "inplace" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                            hints["allow_inplace"] = True
+                if isinstance(node.func, ast.Attribute) and node.func.attr in ("cuda", "half", "bfloat16", "double"):
+                    hints["prepare"] = "auto_cpu_fp32"
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "to" and node.args:
+                    arg0 = _eval_static(rel, node.args[0], global_cfg_env, canonical)
+                    if (isinstance(arg0, str) and "cuda" in arg0) or canonical(rel, node.args[0]) in ("torch.float16", "torch.bfloat16", "torch.float64", "torch.half", "torch.double"):
+                        hints["prepare"] = "auto_cpu_fp32"
+                for kw in node.keywords:
+                    if kw.arg == "device":
+                        dv = _eval_static(rel, kw.value, global_cfg_env, canonical)
+                        if isinstance(dv, str) and "cuda" in dv:
+                            hints["prepare"] = "auto_cpu_fp32"
+                    elif kw.arg == "dtype" and canonical(rel, kw.value) in ("torch.float16", "torch.bfloat16", "torch.float64", "torch.half", "torch.double"):
+                        if cname not in ("torch.randn", "torch.rand", "torch.zeros", "torch.ones", "torch.empty", "torch.randint"):
+                            hints["prepare"] = "auto_cpu_fp32"
+
+    # Scan module-level & function-level statements in order per file for train/eval scaffolding.
+    def _scan_stmts(rel, stmts, env):
+        env = dict(env)
+        for node in stmts:
+            if isinstance(node, ast.FunctionDef):
+                local = dict(env)
+                for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+                    local.pop(arg.arg, None)
+                positional = [*node.args.posonlyargs, *node.args.args]
+                for arg, d in zip(positional[-len(node.args.defaults):], node.args.defaults):
+                    v = _eval_static(rel, d, env, canonical)
+                    if v is not _UNKNOWN:
+                        local[arg.arg] = v
+                _scan_stmts(rel, node.body, local)
+                continue
+            if isinstance(node, ast.ClassDef):
+                continue
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                val_node = node.value
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                # Tuple unpacking `logits, loss = model(...)`
+                if (len(targets) == 1 and isinstance(targets[0], ast.Tuple)
+                        and isinstance(val_node, ast.Call)):
+                    elts = targets[0].elts
+                    if len(elts) >= 2 and isinstance(elts[0], ast.Name) and elts[0].id in ("logits", "out", "pred"):
+                        if _dotted(val_node.func) in env and isinstance(env[_dotted(val_node.func)], dict) and "__model_key__" in env[_dotted(val_node.func)]:
+                            hints["output_index"] = 0
+                    _inspect_expr(rel, val_node, env)
+                    continue
+                if val_node is not None and len(targets) == 1 and isinstance(targets[0], ast.Name):
+                    tname = targets[0].id
+                    if isinstance(val_node, ast.Call):
+                        cfg = _config_from_call(rel, val_node, env)
+                        if cfg is not None:
+                            env[tname] = cfg
+                            continue
+                        tinfo = _tensor_from_call(rel, val_node, env)
+                        if tinfo is not None:
+                            env[tname] = {"__tensor__": tinfo}
+                            observed_tensors.setdefault(tname, []).append(tinfo)
+                            continue
+                        # Model instantiation `model = GPT(cfg)` or `model = GPT(GPTConfig(...))` or `model = Net(width=12)`
+                        mkey = local_key(rel, val_node.func)
+                        if mkey in candidates:
+                            f_args = []
+                            f_kwargs = {}
+                            f_config = None
+                            valid_simple = True
+                            for arg in val_node.args:
+                                ev = _config_from_call(rel, arg, env) if isinstance(arg, ast.Call) else _eval_static(rel, arg, env, canonical)
+                                if isinstance(ev, dict) and "__config_class__" in ev:
+                                    f_config = {
+                                        "module": ev["__config_module__"],
+                                        "class": ev["__config_class__"],
+                                        "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
+                                    }
+                                elif ev is not None and ev is not _UNKNOWN and _json_value(ev):
+                                    f_args.append(ev)
+                                elif ev is None:
+                                    f_args.append(None)
+                                else:
+                                    valid_simple = False
+                            for kw in val_node.keywords:
+                                if not kw.arg:
+                                    valid_simple = False
+                                    continue
+                                ev = _config_from_call(rel, kw.value, env) if isinstance(kw.value, ast.Call) else _eval_static(rel, kw.value, env, canonical)
+                                if isinstance(ev, dict) and "__config_class__" in ev:
+                                    f_config = {
+                                        "module": ev["__config_module__"],
+                                        "class": ev["__config_class__"],
+                                        "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
+                                    }
+                                elif ev is not _UNKNOWN and _json_value(ev):
+                                    f_kwargs[kw.arg] = ev
+                                else:
+                                    valid_simple = False
+                            if valid_simple or f_config is not None:
+                                inst_rec = {
+                                    "__model_key__": mkey,
+                                    "entrypoint": mkey[0],
+                                    "factory": mkey[1],
+                                    "factory_args": f_args,
+                                    "factory_kwargs": f_kwargs,
+                                    "factory_config": f_config,
+                                }
+                                env[tname] = inst_rec
+                                model_instances.append(inst_rec)
+                                continue
+                        # `out = model(...)`
+                        _inspect_expr(rel, val_node, env)
+                        if isinstance(val_node.func, ast.Name) and val_node.func.id in env:
+                            target_inst = env[val_node.func.id]
+                            if isinstance(target_inst, dict) and "__model_key__" in target_inst:
+                                env[tname] = {"__model_output__": val_node.func.id}
+                                continue
+                    lit = _eval_static(rel, val_node, env, canonical)
+                    if lit is not _UNKNOWN:
+                        env[tname] = lit
+                    elif val_node is not None:
+                        _inspect_expr(rel, val_node, env)
+            elif isinstance(node, (ast.Expr, ast.Return)) and node.value is not None:
+                _inspect_expr(rel, node.value, env)
+            elif isinstance(node, (ast.If, ast.With, ast.For, ast.While, ast.Try)):
+                _scan_stmts(rel, node.body, env)
+                _scan_stmts(rel, getattr(node, "orelse", []), env)
+                _scan_stmts(rel, getattr(node, "finalbody", []), env)
+
+    def _inspect_expr(rel, expr, env):
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name):
+                val = env.get(sub.value.id)
+                if (isinstance(val, dict) and "__model_output__" in val) or sub.value.id in ("out", "outputs", "output"):
+                    if isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, str) and sub.slice.value in ("logits", "output"):
+                        hints["output_key"] = sub.slice.value
+            if not isinstance(sub, ast.Call):
+                continue
+            fn = sub.func
+            cname = canonical(rel, fn)
+            attr = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+            if attr == "add_argument" and any(isinstance(a, ast.Constant) and a.value in ("--batch-size", "--batch_size") for a in sub.args):
+                b = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "default"), None), env, canonical)
+                if type(b) is int and b > 0:
+                    batches[b] = f"{rel}:{sub.lineno}"
+            if attr == "backward":
+                hints["mode"] = "training"
+            if attr in ("Adam", "AdamW", "SGD") or cname in ("torch.optim.Adam", "torch.optim.AdamW", "torch.optim.SGD"):
+                hints["optimizer"] = attr.lower()
+                hints["mode"] = "training"
+                if len(sub.args) >= 2:
+                    v_lr = _eval_static(rel, sub.args[1], env, canonical)
+                    if type(v_lr) in (int, float):
+                        hints["learning_rate"] = float(v_lr)
+                for kw in sub.keywords:
+                    v = _eval_static(rel, kw.value, env, canonical)
+                    if kw.arg == "lr" and type(v) in (int, float):
+                        hints["learning_rate"] = float(v)
+                    elif kw.arg == "weight_decay" and type(v) in (int, float):
+                        hints["weight_decay"] = float(v)
+                    elif kw.arg == "momentum" and type(v) in (int, float):
+                        hints["momentum"] = float(v)
+                    elif kw.arg == "eps" and type(v) in (int, float):
+                        hints["epsilon"] = float(v)
+                    elif kw.arg == "betas" and isinstance(v, list) and len(v) == 2 and all(type(x) in (int, float) for x in v):
+                        hints["beta1"], hints["beta2"] = float(v[0]), float(v[1])
+            if attr == "CosineAnnealingLR" or cname.endswith(".CosineAnnealingLR"):
+                eta_min = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "eta_min"), None), env, canonical)
+                hints["lr_schedule"] = {"name": "cosine", "min_lr": float(eta_min) if type(eta_min) in (int, float) else 0.0}
+            elif attr == "StepLR" or cname.endswith(".StepLR"):
+                step_size = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "step_size"), None), env, canonical)
+                gamma = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "gamma"), None), env, canonical)
+                sched: dict = {"name": "step"}
+                if type(step_size) is int and step_size > 0:
+                    sched["step_size"] = step_size
+                if type(gamma) in (int, float) and gamma >= 0:
+                    sched["gamma"] = float(gamma)
+                hints["lr_schedule"] = sched
+            elif attr == "LinearLR" or cname.endswith(".LinearLR"):
+                hints["lr_schedule"] = {"name": "linear"}
+            if attr in ("cross_entropy", "CrossEntropyLoss"):
+                hints["loss"] = "cross_entropy"
+                for kw in sub.keywords:
+                    v = _eval_static(rel, kw.value, env, canonical)
+                    if kw.arg == "ignore_index" and type(v) is int:
+                        hints["ignore_index"] = v
+                    elif kw.arg == "label_smoothing" and type(v) in (int, float):
+                        hints["label_smoothing"] = float(v)
+            if isinstance(fn, ast.Name) and fn.id in env:
+                inst = env[fn.id]
+                if isinstance(inst, dict) and "__model_key__" in inst:
+                    opt_targets = _forward_optional_targets(inst["__model_key__"])
+                    arg_tensors = []
+                    all_ok = True
+                    for a in sub.args:
+                        if isinstance(a, ast.Name):
+                            if a.id in opt_targets or a.id in ("targets", "target", "labels", "label"):
+                                continue
+                            v = env.get(a.id)
+                            if isinstance(v, dict) and "__tensor__" in v:
+                                arg_tensors.append(v["__tensor__"])
+                            else:
+                                all_ok = False
+                        elif isinstance(a, ast.Call):
+                            tinfo = _tensor_from_call(rel, a, env)
+                            if tinfo is not None:
+                                arg_tensors.append(tinfo)
+                            else:
+                                all_ok = False
+                        else:
+                            all_ok = False
+                    for kw in sub.keywords:
+                        if not kw.arg or kw.arg in opt_targets or kw.arg in ("targets", "target", "labels", "label"):
+                            continue
+                        if isinstance(kw.value, ast.Name):
+                            v = env.get(kw.value.id)
+                            if isinstance(v, dict) and "__tensor__" in v:
+                                arg_tensors.append(v["__tensor__"])
+                            else:
+                                all_ok = False
+                        elif isinstance(kw.value, ast.Call):
+                            tinfo = _tensor_from_call(rel, kw.value, env)
+                            if tinfo is not None:
+                                arg_tensors.append(tinfo)
+                            else:
+                                all_ok = False
+                    if arg_tensors and all_ok:
+                        call_observations.append({
+                            "entrypoint": inst["entrypoint"],
+                            "factory": inst["factory"],
+                            "factory_args": inst["factory_args"],
+                            "factory_kwargs": inst["factory_kwargs"],
+                            "factory_config": inst["factory_config"],
+                            "inputs": arg_tensors,
+                        })
+
+    for rel, unit in units.items():
+        _scan_stmts(rel, unit["tree"].body, global_cfg_env)
+
+    # Resolve Dropout mode recommendation once `mode` is known.
+    if has_dropout_gt0:
+        hints["dropout"] = "rng" if hints["mode"] == "training" else "eval"
+
+    # Choose best scaffolding model + inputs (preferring strict model, then call_observations, then instances + shapes).
+    chosen = None
+    if model is not None:
+        matched = next((c for c in call_observations if (c["entrypoint"], c["factory"]) == (model["entrypoint"], model["factory"])), None)
+        if matched:
+            chosen = dict(matched)
+        else:
+            chosen = {
+                "entrypoint": model["entrypoint"],
+                "factory": model["factory"],
+                "factory_args": model.get("factory_args", []),
+                "factory_kwargs": model.get("factory_kwargs", {}),
+                "factory_config": None,
+                "inputs": [("f32", s, [0, 1]) for s in model["input_shapes"]],
+            }
+    elif call_observations:
+        # Filter out composed submodules if non-composed observations exist.
+        non_composed = [c for c in call_observations if (c["entrypoint"], c["factory"]) not in composed]
+        pool = non_composed or call_observations
+        if entrypoint:
+            entry, _, factory = entrypoint.rpartition(":")
+            pool = [c for c in pool if (c["entrypoint"], c["factory"]) == (entry, factory)] or pool
+        chosen = dict(pool[0])
+    elif model_instances:
+        non_composed = [c for c in model_instances if (c["entrypoint"], c["factory"]) not in composed]
+        pool = non_composed or model_instances
+        if entrypoint:
+            entry, _, factory = entrypoint.rpartition(":")
+            pool = [c for c in pool if (c["entrypoint"], c["factory"]) == (entry, factory)] or pool
+        chosen = {**pool[0], "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else []}
+    else:
+        eligible = [d for d in defaults if (d["entrypoint"], d["factory"]) not in composed and not d["factory"].startswith("_")]
+        if entrypoint:
+            entry, _, factory = entrypoint.rpartition(":")
+            chosen = {
+                "entrypoint": entry,
+                "factory": factory,
+                "factory_args": [],
+                "factory_kwargs": {},
+                "factory_config": None,
+                "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
+            }
+        elif len(eligible) == 1:
+            chosen = {
+                "entrypoint": eligible[0]["entrypoint"],
+                "factory": eligible[0]["factory"],
+                "factory_args": [],
+                "factory_kwargs": {},
+                "factory_config": None,
+                "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
+            }
+
+    if chosen is not None and input_shapes is not None:
+        existing_inputs = chosen.get("inputs") or []
+        if len(existing_inputs) == len(input_shapes):
+            chosen["inputs"] = [(d, s, r) for (d, _, r), s in zip(existing_inputs, input_shapes)]
+        else:
+            chosen["inputs"] = [("f32", s, [0, 1]) for s in input_shapes]
+
+    # CNN / Transformer shape hints when --batch-size or config shapes are available.
+    shape_hints: list[dict] = []
+    img_sizes: dict[int, str] = {}
+    seq_lens: dict[int, str] = {}
+    for rel, unit in units.items():
+        for call in ast.walk(unit["tree"]):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "add_argument"):
+                arg_names = [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+                default_val = _eval_static(rel, next((kw.value for kw in call.keywords if kw.arg == "default"), None), global_cfg_env, canonical)
+                if type(default_val) is int and default_val > 0:
+                    if any(n in ("--img-size", "--image-size", "--img_size", "--image_size") for n in arg_names):
+                        img_sizes[default_val] = f"{rel}:{call.lineno}"
+                    elif any(n in ("--seq-len", "--block-size", "--seq_len", "--block_size", "--max-len") for n in arg_names):
+                        seq_lens[default_val] = f"{rel}:{call.lineno}"
+
+    for (rel, cname), cls_node in definitions.items():
+        if not isinstance(cls_node, ast.ClassDef) or (rel, cname) not in candidates or (rel, cname) in composed:
+            continue
+        cls_cfg_env = dict(global_cfg_env)
+        init_fn = next((n for n in cls_node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+        if init_fn:
+            for arg in init_fn.args.args[1:]:
+                if arg.annotation is not None:
+                    ann_name = _dotted(arg.annotation).rsplit(".", 1)[-1]
+                    if ann_name in dataclass_by_name:
+                        dc_key = dataclass_by_name[ann_name]
+                        cls_cfg_env[arg.arg] = {"__config_class__": dc_key[1], **dataclasses[dc_key]}
+                elif len(dataclasses) == 1 and arg.arg in ("cfg", "config"):
+                    dc_key = next(iter(dataclasses))
+                    cls_cfg_env[arg.arg] = {"__config_class__": dc_key[1], **dataclasses[dc_key]}
+        convs, embeds = [], []
+        for sub in ast.walk(cls_node):
+            if isinstance(sub, ast.Call):
+                fn_name = canonical(rel, sub.func)
+                if fn_name == "torch.nn.Conv2d":
+                    in_ch = _eval_static(rel, sub.args[0], cls_cfg_env, canonical) if sub.args else None
+                    if type(in_ch) is int and in_ch > 0:
+                        convs.append(in_ch)
+                elif fn_name == "torch.nn.Embedding":
+                    num_emb = _eval_static(rel, sub.args[0], cls_cfg_env, canonical) if sub.args else None
+                    if type(num_emb) is int and num_emb > 0:
+                        embeds.append(num_emb)
+        if convs:
+            hint = {"entrypoint": rel, "factory": cname, "kind": "cnn", "in_channels": convs[0]}
+            if len(batches) == 1:
+                hint["batch_size"] = next(iter(batches))
+            if len(img_sizes) == 1:
+                hint["img_size"] = next(iter(img_sizes))
+            elif chosen and chosen.get("factory_config"):
+                fc_kw = chosen["factory_config"].get("kwargs", {})
+                for k in ("image_size", "img_size"):
+                    if type(fc_kw.get(k)) is int and fc_kw[k] > 0:
+                        hint["img_size"] = fc_kw[k]
+                        break
+            if "batch_size" in hint and "img_size" in hint:
+                hint["inferred_shape"] = [hint["batch_size"], hint["in_channels"], hint["img_size"], hint["img_size"]]
+            shape_hints.append(hint)
+        if embeds:
+            hint = {"entrypoint": rel, "factory": cname, "kind": "transformer", "vocab_size": embeds[0]}
+            if len(batches) == 1:
+                hint["batch_size"] = next(iter(batches))
+            if len(seq_lens) == 1:
+                hint["seq_len"] = next(iter(seq_lens))
+            elif chosen and chosen.get("factory_config"):
+                fc_kw = chosen["factory_config"].get("kwargs", {})
+                for k in ("block_size", "seq_len", "max_position_embeddings", "context_length"):
+                    if type(fc_kw.get(k)) is int and fc_kw[k] > 0:
+                        hint["seq_len"] = fc_kw[k]
+                        break
+            if "batch_size" in hint and "seq_len" in hint:
+                hint["inferred_shape"] = [hint["batch_size"], hint["seq_len"]]
+            shape_hints.append(hint)
+
+    if chosen is not None and not chosen.get("inputs"):
+        matching_hint = next(
+            (h for h in shape_hints if (h["entrypoint"], h["factory"]) == (chosen["entrypoint"], chosen["factory"]) and "inferred_shape" in h),
+            None,
+        )
+        if matching_hint:
+            if matching_hint["kind"] == "cnn":
+                chosen["inputs"] = [("f32", matching_hint["inferred_shape"], [0, 1])]
+            elif matching_hint["kind"] == "transformer":
+                chosen["inputs"] = [("i64", matching_hint["inferred_shape"], [0, matching_hint["vocab_size"]])]
+
+    # Adam / AdamW zero-gradient bias trap warnings.
+    adam_warnings = []
+    if hints["optimizer"] in ("adam", "adamw"):
+        if has_mha_bias:
+            adam_warnings.append(
+                f"ADAM_ZERO_GRAD_BIAS_TRAP: optimizer is {hints['optimizer'].upper()} and model uses "
+                f"nn.MultiheadAttention(bias=True) at {', '.join(mha_locations)}; key bias receives ~0 true gradient "
+                "which Adam amplifies via 1/(sqrt(v)+eps). Consider bias=False or widening atol."
+            )
+        if qkv_bias_locations:
+            adam_warnings.append(
+                f"ADAM_ZERO_GRAD_BIAS_TRAP: optimizer is {hints['optimizer'].upper()} with QKV Linear bias=True "
+                f"at {', '.join(qkv_bias_locations)}; attention key bias has ~0 gradient and can amplify FP32 "
+                "rounding noise under Adam. Consider bias=False or widening atol."
+            )
+        if norm_bias_locations:
+            adam_warnings.append(
+                f"ADAM_ZERO_GRAD_BIAS_TRAP: optimizer is {hints['optimizer'].upper()} with Linear bias=True "
+                f"feeding LayerNorm/RMSNorm at {', '.join(norm_bias_locations)}; check atol/bias=False if "
+                "parameter update verification fails."
+            )
+
+    sc_shapes = [item[1] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
+    sc_dtypes = [item[0] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
+    sc_ranges = [item[2] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
+
+    model_config = None
+    if chosen and chosen.get("entrypoint") and chosen.get("factory") and sc_shapes:
+        model_config = {
+            "entrypoint": chosen["entrypoint"],
+            "factory": chosen["factory"],
+            "input_shapes": sc_shapes,
+            "math": "fp32",
+            "mode": hints["mode"],
+            "build_backend": "modal",
+        }
+        if chosen.get("factory_args"):
+            model_config["factory_args"] = chosen["factory_args"]
+        if chosen.get("factory_kwargs"):
+            model_config["factory_kwargs"] = chosen["factory_kwargs"]
+        if chosen.get("factory_config"):
+            model_config["factory_config"] = chosen["factory_config"]
+        if any(d != "f32" for d in sc_dtypes):
+            model_config["input_dtypes"] = sc_dtypes
+            model_config["input_ranges"] = sc_ranges
+        if hints["mode"] == "training" or hints["loss"] != "mse":
+            model_config["loss"] = hints["loss"]
+        for opt_k in ("ignore_index", "label_smoothing", "output_key", "output_index",
+                      "optimizer", "learning_rate", "weight_decay", "momentum",
+                      "beta1", "beta2", "epsilon", "lr_schedule", "dropout",
+                      "autograd_functions", "prepare"):
+            if hints.get(opt_k) is not None:
+                model_config[opt_k] = hints[opt_k]
+        if hints.get("allow_inplace"):
+            model_config["allow_inplace"] = True
+
+    scaffolding = {
+        **hints,
+        "ready": model_config is not None,
+        "entrypoint": chosen["entrypoint"] if chosen else None,
+        "factory": chosen["factory"] if chosen else None,
+        "factory_args": chosen["factory_args"] if chosen else [],
+        "factory_kwargs": chosen["factory_kwargs"] if chosen else {},
+        "factory_config": chosen["factory_config"] if chosen else None,
+        "input_shapes": sc_shapes,
+        "input_dtypes": sc_dtypes,
+        "input_ranges": sc_ranges,
+        "shape_hints": shape_hints,
+        "adam_zero_grad_bias_warnings": adam_warnings,
+        "model_config": model_config,
+    }
+    return scaffolding
+
+
+def _toml_value(value) -> str:
+    if type(value) is bool:
+        return "true" if value else "false"
+    if type(value) in (int, float, str):
+        return json.dumps(value, ensure_ascii=True)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = []
+        for k, v in value.items():
+            if v is None:
+                continue
+            key_str = k if (isinstance(k, str) and k.isidentifier()) else json.dumps(str(k), ensure_ascii=True)
+            parts.append(f"{key_str} = {_toml_value(v)}")
+        return "{ " + ", ".join(parts) + " }"
+    raise TypeError(f"unsupported TOML value: {value!r}")
 
 
 def config_text(config: dict) -> str:
@@ -340,11 +1205,49 @@ def config_text(config: dict) -> str:
               'learning_rate', 'rtol', 'atol', 'storage_views', 'reuse_storage', 'tensor_packing',
               'execution', 'sass_listings', 'gpu', 'budget', 'build_backend']
     lines = ['# Inferred by OpenAssembler; source files were not modified.', '[model]']
-    lines += [f'{key} = {json.dumps(config[key], ensure_ascii=True)}' for key in fields if key in config]
+    lines += [f'{key} = {json.dumps(config[key], ensure_ascii=True)}' for key in fields if key in config and config[key] is not None]
+    dtypes = config.get('input_dtypes')
+    ranges = config.get('input_ranges')
+    if dtypes and any(d != 'f32' for d in dtypes):
+        lines.append(f'input_dtypes = {_toml_value(dtypes)}')
+        if ranges:
+            lines.append(f'input_ranges = {_toml_value(ranges)}')
+    elif ranges and any(r != [0, 1] for r in ranges):
+        lines.append(f'input_ranges = {_toml_value(ranges)}')
+    if config.get('loss') and (config['loss'] != 'mse' or config.get('mode') == 'training'):
+        lines.append(f'loss = {_toml_value(config["loss"])}')
+    for opt_field in ('ignore_index', 'label_smoothing', 'output_key', 'output_index',
+                      'dropout', 'allow_inplace', 'prepare', 'autograd_functions',
+                      'optimizer', 'beta1', 'beta2', 'epsilon', 'weight_decay',
+                      'momentum', 'dampening', 'nesterov', 'maximize', 'amsgrad',
+                      'optimizer_fusion'):
+        if opt_field in config and config[opt_field] is not None:
+            lines.append(f'{opt_field} = {_toml_value(config[opt_field])}')
+    if 'optimizer' not in config and isinstance(config.get('optimizer_policy'), dict):
+        pol = config['optimizer_policy']
+        if pol != {'name': 'sgd'}:
+            lines.append(f'optimizer = {_toml_value(pol["name"])}')
+            for k, v in pol.items():
+                if k != 'name' and v is not None:
+                    lines.append(f'{k} = {_toml_value(v)}')
+    if config.get('lr_schedule'):
+        lines.append(f'lr_schedule = {_toml_value(config["lr_schedule"])}')
+    if config.get('factory_config'):
+        lines.append(f'factory_config = {_toml_value(config["factory_config"])}')
+    if config.get('requirements'):
+        lines.append(f'requirements = {_toml_value(config["requirements"])}')
+    if config.get('profile_iterations') not in (None, 1):
+        lines.append(f'profile_iterations = {_toml_value(config["profile_iterations"])}')
     # TOML has no null literal; JSON strings preserve optional constructor args.
     for key in ('factory_args', 'factory_kwargs'):
         if config.get(key):
             lines.append(f'{key}_json = {json.dumps(json.dumps(config[key]))}')
     if config.get('build_host'):
         lines.append(f'host = {json.dumps(config["build_host"])}')
+    for op in config.get('custom_ops') or ():
+        lines.append('')
+        lines.append('[[model.custom_ops]]')
+        for k, v in op.items():
+            if v is not None:
+                lines.append(f'{k} = {_toml_value(v)}')
     return '\n'.join(lines) + '\n'

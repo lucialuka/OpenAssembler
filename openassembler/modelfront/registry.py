@@ -39,6 +39,9 @@ def validate(entries) -> list[dict]:
         for key in ("replace", "kernel"):
             if not isinstance(entry.get(key), str) or ":" not in entry[key]:
                 raise ValueError(f"{where}.{key} must be 'path/to/file:name'")
+            rel_part, _, attr_part = entry[key].rpartition(":")
+            if not rel_part or not attr_part or any(not p.isidentifier() for p in attr_part.split(".")):
+                raise ValueError(f"{where}.{key} must be 'path/to/file:name' (e.g. model.py:fn or model.py:Class.method)")
         if "reference" in entry and (not isinstance(entry["reference"], str) or ":" not in entry["reference"]):
             raise ValueError(f"{where}.reference must be 'path/to/file:name'")
         if "args" in entry and (not isinstance(entry["args"], list) or any(not isinstance(a, str) for a in entry["args"])):
@@ -78,14 +81,23 @@ def _module_for(root: Path, relative: str):
     return module
 
 
-def _resolve(root: Path, target: str):
+def _resolve_with_parent(root: Path, target: str):
     relative, _, attribute = target.rpartition(":")
     module = _module_for(root, relative)
-    value = module
-    for part in attribute.split("."):
-        if not hasattr(value, part):
+    parent = module
+    parts = attribute.split(".")
+    for part in parts[:-1]:
+        if not hasattr(parent, part):
             raise ValueError(f"custom op: {relative} has no {attribute!r}")
-        value = getattr(value, part)
+        parent = getattr(parent, part)
+    attr_name = parts[-1]
+    if not hasattr(parent, attr_name):
+        raise ValueError(f"custom op: {relative} has no {attribute!r}")
+    return module, parent, attr_name, getattr(parent, attr_name)
+
+
+def _resolve(root: Path, target: str):
+    module, _, _, value = _resolve_with_parent(root, target)
     return module, value
 
 
@@ -120,16 +132,34 @@ def apply(root: Path, entries: list[dict]) -> list:
     created = {}
     ordered = sorted(entries, key=lambda e: e.get("backward", "derive") not in ("derive", "none"))
     for entry in ordered:
-        module, target = _resolve(root, entry["replace"])
+        module, parent, attr_name, target = _resolve_with_parent(root, entry["replace"])
         reference = _resolve(root, entry["reference"])[1] if "reference" in entry else None
         is_function_class = isinstance(target, type) and issubclass(target, torch.autograd.Function)
-        signature_source = reference or (target.forward if is_function_class else target)
+        is_class_member = isinstance(parent, type)
+        static_member = inspect.getattr_static(parent, attr_name) if is_class_member else None
+        is_staticmethod = isinstance(static_member, staticmethod)
+        is_classmethod = isinstance(static_member, classmethod)
+        is_instance_method = is_class_member and not is_staticmethod and not is_classmethod and not is_function_class
+        if is_classmethod and reference is None:
+            raw_cls_fn = static_member.__func__
+            def bound_cls_ref(*args, _fn=raw_cls_fn, _cls=parent, **kwargs):
+                return _fn(_cls, *args, **kwargs)
+            bound_cls_ref.__name__ = attr_name
+            try:
+                sig = inspect.signature(raw_cls_fn)
+                bound_cls_ref.__signature__ = sig.replace(parameters=list(sig.parameters.values())[1:])
+            except (TypeError, ValueError):
+                pass
+            signature_source = bound_cls_ref
+        else:
+            bound_cls_ref = None
+            signature_source = reference or (target.forward if is_function_class else target)
         try:
             parameters = list(inspect.signature(signature_source).parameters)
         except (TypeError, ValueError):
             parameters = []
-        if is_function_class and reference is None:
-            parameters = parameters[1:]                     # forward(ctx, ...)
+        if reference is None and (is_function_class or is_instance_method):
+            parameters = parameters[1:]                     # forward(ctx, ...) or method(self, ...)
         name = entry.get("name", entry["replace"].rsplit(":", 1)[1])
         backward = entry.get("backward", "derive")
         backward = None if backward == "none" else backward if backward == "derive" else created[backward]
@@ -150,8 +180,15 @@ def apply(root: Path, entries: list[dict]) -> list:
         if isinstance(target, CustomOp):
             created[name] = target
             continue
-        op = CustomOp(reference or target, kernel, name=name, defined_in=str(root / "openassembler.toml"), **options)
+        ref_fn = reference or bound_cls_ref or target
+        op = CustomOp(
+            ref_fn, kernel, name=name, defined_in=str(root / "openassembler.toml"),
+            _bind_self=is_instance_method, _pass_self_to_reference=(reference is None), **options,
+        )
         replaced = 0
+        if is_class_member:
+            setattr(parent, attr_name, staticmethod(op) if (is_staticmethod or is_classmethod) else op)
+            replaced += 1
         for loaded in list(sys.modules.values()):
             file = getattr(loaded, "__file__", None)
             if not file or not Path(file).resolve().is_relative_to(root):

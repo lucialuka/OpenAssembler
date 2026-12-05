@@ -25,6 +25,9 @@ class TrainingReplay:
         # be frozen into the capture; the runtime's own graphs patch them.
         if optimizer_options(plan.get("optimizer")) != {"name":"sgd"}:
             raise ValueError("nondefault optimizers require direct execution")
+        if any(s.get("kernel") in ("dropout_rng", "dropout_rng_backward")
+               for s in (*plan.get("steps", []), *plan.get("backward", {}).get("steps", []))):
+            raise ValueError("dropout_rng requires direct execution")
         # Replay skips Runtime.forward's host validation of EmbeddingBag offsets.
         if plan.get("ragged_domains"):
             raise ValueError("EmbeddingBag offsets require direct execution")
@@ -44,9 +47,13 @@ class TrainingReplay:
                 # Initialize functions/workspaces on the caller's chosen stream;
                 # warm the forward path without changing parameters.
                 output = self.runtime.forward(self.inputs)
-                if len(output) != 1:
+                loss_name = self._plan.get('loss_output') or (next(iter(output)) if len(output) == 1 else None)
+                if loss_name is None:
                     raise ValueError('training replay requires one model output')
-                self.runtime._check(target, self.runtime.specs[next(iter(output))], 'target')
+                logits_spec = self.runtime.specs[loss_name]
+                ce = self._plan.get('loss', 'mse') == 'cross_entropy'
+                target_spec = {'shape': list(logits_spec['shape'][:-1]), 'dtype': 'i64'} if ce else logits_spec
+                self.runtime._check(target, target_spec, 'target')
                 self.runtime.discard_tape()
                 self.runtime.synchronize()
                 self._graph = torch.cuda.CUDAGraph()
