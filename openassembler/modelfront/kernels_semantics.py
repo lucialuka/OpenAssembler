@@ -5,6 +5,7 @@ import math
 SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'dropout_rng','dropout_rng_backward',
+                       'grad_norm_sq','clip_grad_coef','clip_grad_scale',
                        'adam_m','adam_v','adam_update','adam_fused',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
@@ -76,6 +77,18 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                and set(attrs)=={'ignore_index'} and type(attrs['ignore_index']) is int)
     elif op=='ce_mean':
         valid=(len(shapes)==2 and types==['f32','f32'] and math.prod(out)==1
+               and math.prod(shapes[1])==1 and not attrs)
+    elif op=='grad_norm_sq':
+        valid=len(shapes)==1 and types==['f32'] and math.prod(out)==1 and not attrs
+    elif op=='clip_grad_coef':
+        valid=(len(shapes)==1 and types==['f32'] and math.prod(out)==1
+               and set(attrs)=={'max_norm'}
+               and isinstance(attrs['max_norm'],(int,float)) and not isinstance(attrs['max_norm'],bool)
+               and math.isfinite(attrs['max_norm']) and float(attrs['max_norm'])>0.0)
+        if valid:
+            attrs={'max_norm':float(attrs['max_norm'])}
+    elif op=='clip_grad_scale':
+        valid=(len(shapes)==2 and types==['f32','f32'] and shapes[0]==out
                and math.prod(shapes[1])==1 and not attrs)
     elif op in ('dropout_rng','dropout_rng_backward'):
         valid=(len(shapes)==1 and types==['f32'] and shapes[0]==out
@@ -191,6 +204,33 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
             lines+=[f'shfl.sync.bfly.b32 %f1,%f0,{delta},31,0xffffffff; add.rn.f32 %f0,%f0,%f1;']
         lines+=['ld.global.f32 %f2,[%d1]; mul.rn.f32 %f0,%f0,%f2;',
                 'setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%d4],%f0;']
+    elif op in ('grad_norm_sq','clip_grad_coef'):
+        warps=4;grid=(1,1,1);threads=128;total=math.prod(shapes[0])
+        lbl='gns' if op=='grad_norm_sq' else 'cgc'
+        lines=[lines[0],'.shared .align 4 .b8 partials[16];']+lines[1:]
+        lines+=['mov.f32 %f0,0f00000000; mov.u32 %r3,%r0;',
+                f'{lbl}_loop:',f'setp.ge.u32 %p0,%r3,{total}; @%p0 bra {lbl}_done;',
+                'mul.wide.u32 %d10,%r3,4; add.u64 %d11,%d0,%d10; ld.global.f32 %f1,[%d11];']
+        if op=='grad_norm_sq':
+            lines+=['mul.rn.f32 %f1,%f1,%f1;']
+        lines+=[f'add.rn.f32 %f0,%f0,%f1; add.u32 %r3,%r3,{threads}; bra {lbl}_loop;',f'{lbl}_done:']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %f1,%f0,{delta},31,0xffffffff; add.rn.f32 %f0,%f0,%f1;']
+        lines+=['and.b32 %r5,%r0,31; shr.u32 %r6,%r0,5; mov.u32 %r7,partials; mad.lo.u32 %r8,%r6,4,%r7;',
+                'setp.eq.u32 %p1,%r5,0; @%p1 st.shared.f32 [%r8],%f0; bar.sync 0;',
+                'setp.ne.u32 %p2,%r6,0; @%p2 bra done;',
+                f'setp.lt.u32 %p1,%r5,{warps}; mad.lo.u32 %r8,%r5,4,%r7; mov.f32 %f0,0f00000000;',
+                '@%p1 ld.shared.f32 %f0,[%r8];']
+        for delta in (16,8,4,2,1):
+            lines+=[f'shfl.sync.bfly.b32 %f1,%f0,{delta},31,0xffffffff; add.rn.f32 %f0,%f0,%f1;']
+        if op=='grad_norm_sq':
+            lines+=['setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%d4],%f0;']
+        else:
+            lines+=['setp.eq.u32 %p1,%r0,0; @!%p1 bra done;',
+                    f'sqrt.rn.f32 %f1,%f0; add.rn.f32 %f1,%f1,{_float(1e-6)};',
+                    f'div.rn.f32 %f0,{_float(attrs["max_norm"])},%f1;',
+                    'setp.nan.f32 %p3,%f0,%f0; min.f32 %f0,%f0,0f3f800000;',
+                    'selp.f32 %f0,0f7fc00000,%f0,%p3; st.global.f32 [%d4],%f0;']
     elif op in ('masked_softmax','ce_rows','ce_grad'):
         rows=math.prod(shapes[0][:-1]);width=shapes[0][-1];chunks=(width+31)//32
         grid=((rows+3)//4,1,1)
@@ -305,6 +345,9 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         elif op=='mean':
             lines += ['mov.f32 %f0,0f00000000; mov.u32 %r3,0;','loop:'];load(0,'%r3','%f1')
             lines += ['add.rn.f32 %f0,%f0,%f1;',f'add.u32 %r3,%r3,1; setp.lt.u32 %p1,%r3,{math.prod(shapes[0])}; @%p1 bra loop;',f'mul.rn.f32 %f0,%f0,{_float(1/math.prod(shapes[0]))};']
+        elif op=='clip_grad_scale':
+            load(0,'%r2','%f0')
+            lines += ['ld.global.f32 %f1,[%d1]; mul.rn.f32 %f0,%f0,%f1;']
         elif op in ('adam_m','adam_v'):
             # Inputs: previous moment, raw gradient, weight. Coupled decay for Adam only.
             for i in range(3):load(i,'%r2',f'%f{i}')

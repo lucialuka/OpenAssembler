@@ -39,39 +39,82 @@ def _print_report(report, path):
 
 
 def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list | None = None,
-                out_dir: Path | None = None) -> dict:
+                out_dir: Path | None = None, overrides: dict | None = None) -> dict:
     path = Path(root) / 'openassembler.toml'
+    ov = {k: v for k, v in (overrides or {}).items() if v is not None}
+    eff_ep = entrypoint if entrypoint is not None else ov.get('entrypoint')
+    eff_shapes = input_shapes if input_shapes is not None else ov.get('input_shapes')
+    inferred_keys: set[str] = set()
     if path.exists():
         try:
             config = tomllib.loads(path.read_text())
         except (OSError, ValueError) as exc:
             raise ModelError(f'{path}: {exc}') from None
+        raw_model = config.get('model')
+        if not isinstance(raw_model, dict):
+            raise ModelError('native model compilation requires [model] with entrypoint, factory and '
+                             'input_shapes in openassembler.toml. The legacy Inductor application '
+                             'frontend is disabled; no vendor GPU fallback is permitted.')
+        explicit_model = dict(raw_model)
+        complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
+        if not complete_toml:
+            from .discovery import discover_model
+            files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
+            disc_ep = eff_ep
+            if disc_ep is None and isinstance(explicit_model.get('entrypoint'), str):
+                ep_s = explicit_model['entrypoint']
+                fac_s = explicit_model.get('factory')
+                disc_ep = f'{ep_s}:{fac_s}' if (isinstance(fac_s, str) and ':' not in ep_s) else ep_s
+            disc_shapes = eff_shapes if eff_shapes is not None else explicit_model.get('input_shapes')
+            try:
+                report = discover_model(root, files, entrypoint=disc_ep, input_shapes=disc_shapes)
+            except ValueError as exc:
+                raise ModelError(str(exc)) from None
+            if report['ready'] and isinstance(report.get('model'), dict):
+                discovered = dict(report['model'])
+                if 'optimizer' in explicit_model and explicit_model['optimizer'] != discovered.get('optimizer'):
+                    for ok in ('beta1', 'beta2', 'epsilon', 'momentum', 'dampening', 'nesterov', 'amsgrad'):
+                        discovered.pop(ok, None)
+                model = {**discovered, **explicit_model}
+                inferred_keys = set(model) - set(explicit_model)
+            else:
+                model = explicit_model
+        else:
+            model = explicit_model
     else:
         from .discovery import discover_model
         files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
-        report = discover_model(root, files, entrypoint=entrypoint, input_shapes=input_shapes)
+        try:
+            report = discover_model(root, files, entrypoint=eff_ep, input_shapes=eff_shapes)
+        except ValueError as exc:
+            raise ModelError(str(exc)) from None
         if not report['ready']:
             choices = ', '.join(f'{x["entrypoint"]}:{x["factory"]}' for x in report['candidates'][:12])
             raise ModelError((report['error'] or 'no Python model entrypoint found')
                              + (f'. Candidates: {choices}' if choices else ''))
-        config = {'model': report['model']}
-    model = config.get('model')
-    if not isinstance(model, dict):
-        raise ModelError('native model compilation requires [model] with entrypoint, factory and '
-                         'input_shapes in openassembler.toml. The legacy Inductor application '
-                         'frontend is disabled; no vendor GPU fallback is permitted.')
-    model = dict(model)
-    if entrypoint:
-        entry, sep, factory = entrypoint.rpartition(':')
+        model = dict(report['model'])
+        inferred_keys = set(model)
+    if 'optimizer' in ov and ov['optimizer'] != model.get('optimizer'):
+        for ok in ('beta1', 'beta2', 'epsilon', 'momentum', 'dampening', 'nesterov', 'amsgrad'):
+            if ok not in ov:
+                model.pop(ok, None)
+    if ov.get('mode') == 'inference' and 'clip_grad_norm' not in ov and 'clip_grad_norm' in inferred_keys:
+        model.pop('clip_grad_norm', None)
+    for k, v in ov.items():
+        if k not in ('entrypoint', 'input_shapes'):
+            model[k] = v
+    if eff_ep:
+        entry, sep, factory = eff_ep.rpartition(':')
         if not sep:
             raise ModelError('--entrypoint must be FILE:FACTORY')
         if (entry, factory) != (model.get('entrypoint'), model.get('factory', 'create_model')):
             model['factory_args'], model['factory_kwargs'] = [], {}
             model.pop('factory_args_json', None)
             model.pop('factory_kwargs_json', None)
+            model.pop('factory_config', None)
         model.update(entrypoint=entry, factory=factory)
-    if input_shapes is not None:
-        model['input_shapes'] = input_shapes
+    if eff_shapes is not None:
+        model['input_shapes'] = eff_shapes
     entry = model.get('entrypoint')
     if (not isinstance(entry, str) or not entry.endswith('.py') or Path(entry).is_absolute()
             or '..' in Path(entry).parts or not (Path(root) / entry).is_file()
@@ -142,6 +185,15 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
     values['optimizer_fusion']=model.get('optimizer_fusion',False)
     if values['optimizer_fusion'] and policy.get('amsgrad',False):raise ModelError('AMSGrad requires split optimizer updates')
     values['execution'] = execution
+    if 'clip_grad_norm' in model and model['clip_grad_norm'] is not None:
+        clip = model['clip_grad_norm']
+        if type(clip) not in (int, float) or not math.isfinite(clip) or float(clip) <= 0.0:
+            raise ModelError('model.clip_grad_norm must be a finite positive number')
+        if mode != 'training':
+            raise ModelError('model.clip_grad_norm requires training mode')
+        if execution != 'direct':
+            raise ModelError('model.clip_grad_norm requires execution = "direct"')
+        values['clip_grad_norm'] = float(clip)
     if 'lr_schedule' in model:
         schedule = model['lr_schedule']
         allowed = {'name', 'warmup_steps', 'total_steps', 'min_lr', 'gamma', 'step_size'}
@@ -343,9 +395,10 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                              host: str | None = None, gpu: str | None = None,
                              budget: float | None = None, verify: bool = False,
                              dry_run: bool = False, no_sass: bool = False,
-                             entrypoint: str | None = None, input_shapes: list | None = None, **unused) -> int:
+                             entrypoint: str | None = None, input_shapes: list | None = None,
+                             overrides: dict | None = None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
-    config = load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir)
+    config = load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir, overrides=overrides)
     inferred = not (root / 'openassembler.toml').is_file()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
@@ -366,7 +419,8 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
     print(f'native model: {root / config["entrypoint"]}:{config["factory"]}, '
           f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only')
     if inferred:
-        print(f'auto-discovered forward model; exact input shapes={config["input_shapes"]}. '
+        kind_label = 'training model' if config['mode'] == 'training' else 'forward model'
+        print(f'auto-discovered {kind_label}; exact input shapes={config["input_shapes"]}. '
               'Host training loops, objectives, optimizers and extension launches are not compiled.')
     if dry_run:
         print(f'dry run: would capture on CPU, emit OA cubins and publish {out_dir}; nothing was run')

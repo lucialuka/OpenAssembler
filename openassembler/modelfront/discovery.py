@@ -197,8 +197,21 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                                      'factory_args': target.args, 'factory_kwargs': target.kwargs,
                                      'input_shapes': [list(item.shape) for item in inputs],
                                      'evidence': f'{rel}:{node.lineno}'})
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ('eval', 'train', 'cpu', 'contiguous'):
-            return value(rel, node.func.value, env)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ('eval', 'train', 'cpu', 'contiguous', 'to', 'cuda'):
+            inner_val = value(rel, node.func.value, env)
+            if isinstance(inner_val, _Instance):
+                return inner_val
+            if isinstance(inner_val, _Tensor) and node.func.attr in ('eval', 'train', 'cpu', 'contiguous', 'cuda'):
+                return inner_val
+            if isinstance(inner_val, _Tensor) and node.func.attr == 'to':
+                bad_dtype = any(
+                    canonical(rel, a) in ('torch.float64', 'torch.double', 'torch.float16', 'torch.half',
+                                          'torch.bfloat16', 'torch.long', 'torch.int64', 'torch.bool', 'bool')
+                    for a in [*node.args, *(kw.value for kw in node.keywords if kw.arg == 'dtype')]
+                )
+                if not bad_dtype:
+                    return inner_val
+            return _UNKNOWN
         return _UNKNOWN
 
     def scan(rel, body, inherited):
@@ -255,11 +268,30 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                                                    and all(n is not None for n in node.args.kw_defaults))
         defaults.append({'entrypoint': key[0], 'factory': key[1], 'callable_without_args': callable_without_args})
     if entrypoint:
-        entry, sep, factory = entrypoint.rpartition(':')
-        if not sep or not factory.isidentifier() or entry not in units:
-            raise ValueError('--entrypoint must be a Python path inside SRC followed by :FACTORY, e.g. models/net.py:Net')
-        choices = [item for item in observations if (item['entrypoint'], item['factory']) == (entry, factory)]
-        selected = {'entrypoint': entry, 'factory': factory, 'factory_args': [], 'factory_kwargs': {}}
+        if ':' in entrypoint:
+            entry, sep, factory = entrypoint.rpartition(':')
+            if not sep or not factory.isidentifier() or entry not in units:
+                raise ValueError('--entrypoint must be a Python path inside SRC followed by :FACTORY, e.g. models/net.py:Net')
+            choices = [item for item in observations if (item['entrypoint'], item['factory']) == (entry, factory)]
+            selected = {'entrypoint': entry, 'factory': factory, 'factory_args': [], 'factory_kwargs': {}}
+        else:
+            entry = entrypoint
+            if entry not in units:
+                raise ValueError('--entrypoint must be a Python path inside SRC or SRC:FACTORY, e.g. models/net.py:Net')
+            file_obs = [item for item in observations if item['entrypoint'] == entry]
+            non_comp_obs = [item for item in file_obs if (item['entrypoint'], item['factory']) not in composed]
+            choices = non_comp_obs if non_comp_obs else file_obs
+            eligible = [item for item in defaults if item['entrypoint'] == entry
+                        and item['callable_without_args'] and not item['factory'].startswith('_')
+                        and (item['entrypoint'], item['factory']) not in composed]
+            factories = [item for item in eligible if (item['entrypoint'], item['factory']) not in classes]
+            implementations = set()
+            for item in factories:
+                node = definitions[item['entrypoint'], item['factory']]
+                returned = next(n.value for n in node.body if isinstance(n, ast.Return))
+                implementations.add(local_key(item['entrypoint'], returned.func))
+            eligible = [item for item in eligible if (item['entrypoint'], item['factory']) not in implementations]
+            selected = {k: v for k, v in eligible[0].items() if k != 'callable_without_args'} if len(eligible) == 1 else None
     else:
         choices = [item for item in observations if (item['entrypoint'], item['factory']) not in composed]
         eligible = [item for item in defaults if item['callable_without_args'] and not item['factory'].startswith('_')
@@ -345,24 +377,40 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
     elif candidates or entrypoint:
         error = ('cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY '
                  'and --input-shapes \'[[BATCH, FEATURES]]\', or provide an openassembler.toml [model] contract')
-    return {'schema': 1, 'ready': model is not None, 'model': model, 'candidates': defaults,
+    scaffolding = _build_scaffolding(
+        root=root,
+        units=units,
+        modules=modules,
+        definitions=definitions,
+        classes=classes,
+        candidates=candidates,
+        composed=composed,
+        canonical=canonical,
+        local_key=local_key,
+        model=model,
+        defaults=defaults,
+        entrypoint=entrypoint,
+        input_shapes=input_shapes,
+        strict_ambiguous=(len(unique) > 1),
+    )
+    effective_model = model
+    if scaffolding.get('ready') and scaffolding.get('model_config'):
+        effective_model = dict(scaffolding['model_config'])
+        if model is not None and not effective_model.get('factory_config'):
+            if model.get('factory_args') and not effective_model.get('factory_args'):
+                effective_model['factory_args'] = model['factory_args']
+            if model.get('factory_kwargs') and not effective_model.get('factory_kwargs'):
+                effective_model['factory_kwargs'] = model['factory_kwargs']
+        error = None
+    scope = (
+        'Inferred training model with synthetic inputs at the discovered shapes; host data loading and extension launch logic are not compiled.'
+        if (effective_model or {}).get('mode') == 'training'
+        else 'Forward inference with synthetic FP32 inputs at the discovered shapes; host training loops, losses, optimizers and extension launch logic are not compiled.'
+    )
+    return {'schema': 1, 'ready': effective_model is not None, 'model': effective_model, 'candidates': defaults,
             'observations': list(unique.values()), 'error': error,
-            'scaffolding': _build_scaffolding(
-                root=root,
-                units=units,
-                modules=modules,
-                definitions=definitions,
-                classes=classes,
-                candidates=candidates,
-                composed=composed,
-                canonical=canonical,
-                local_key=local_key,
-                model=model,
-                defaults=defaults,
-                entrypoint=entrypoint,
-                input_shapes=input_shapes,
-            ),
-            'scope': 'Forward inference with synthetic FP32 inputs at the discovered shapes; host training loops, losses, optimizers and extension launch logic are not compiled.'}
+            'scaffolding': scaffolding,
+            'scope': scope}
 
 
 def _eval_static(rel, node, env, canonical):
@@ -378,7 +426,7 @@ def _eval_static(rel, node, env, canonical):
         items = [_eval_static(rel, child, env, canonical) for child in node.elts]
         if any(item is _UNKNOWN for item in items):
             return _UNKNOWN
-        return items
+        return _TupleLiteral(items) if isinstance(node, ast.Tuple) else items
     if isinstance(node, ast.Dict):
         keys = [_eval_static(rel, k, env, canonical) for k in node.keys]
         vals = [_eval_static(rel, v, env, canonical) for v in node.values]
@@ -415,7 +463,7 @@ def _eval_static(rel, node, env, canonical):
 
 def _build_scaffolding(*, root, units, modules, definitions, classes, candidates,
                        composed, canonical, local_key, model, defaults,
-                       entrypoint=None, input_shapes=None) -> dict:
+                       entrypoint=None, input_shapes=None, strict_ambiguous=False) -> dict:
     """Collect training, dtype/range, dataclass/SimpleNamespace config, shape, and Adam-bias hints.
 
     Consumed only by `openassembler init` and `inspect --preflight`; never mutates
@@ -492,16 +540,29 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         "allow_inplace": False,
         "autograd_functions": None,
         "prepare": None,
+        "clip_grad_norm": None,
     }
     observed_tensors: dict[str, list[tuple[str, list[int], list[int]]]] = {}
     model_instances: list[dict] = []
     call_observations: list[dict] = []
+    unusable_model_calls: set[tuple[str, str]] = set()
+    scaffold_examples: dict[str, list[list[tuple[str, list[int], list[int]]]]] = {}
+    helper_defs: dict[tuple[str, str], ast.FunctionDef] = {}
+    called_helpers_with_model: set[tuple[str, str]] = set()
+    _active_helpers: set[tuple[str, str]] = set()
     has_dropout_gt0 = False
     has_mha_bias = False
     mha_locations: list[str] = []
     qkv_bias_locations: list[str] = []
     norm_bias_locations: list[str] = []
     batches: dict[int, str] = {}
+
+    dataset_classes: dict[tuple[str, str], ast.ClassDef] = {}
+    for (rel, name), node in definitions.items():
+        if isinstance(node, ast.ClassDef) and (rel, name) not in classes:
+            if any(canonical(rel, base) in ("torch.utils.data.Dataset", "Dataset")
+                   or _dotted(base).endswith("Dataset") for base in node.bases):
+                dataset_classes[(rel, name)] = node
 
     def _config_from_call(rel, call: ast.Call, env: dict) -> dict | None:
         key = local_key(rel, call.func)
@@ -531,10 +592,9 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             return {"__config_class__": "SimpleNamespace", "__config_module__": "types", **merged}
         return None
 
-    def _tensor_from_call(rel, call: ast.Call, env: dict):
-        # Handle chained .bool(), .long(), .float(), .cpu(), .to(...)
+    def _unwrap_chain(rel, expr: ast.AST):
         forced_dtype = None
-        inner = call
+        inner = expr
         while isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute):
             attr = inner.func.attr
             if attr == "bool":
@@ -545,7 +605,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 forced_dtype = "i64"
                 inner = inner.func.value
                 continue
-            if attr in ("float", "cpu", "contiguous"):
+            if attr in ("float", "cpu", "contiguous", "eval", "train", "cuda"):
                 if attr == "float":
                     forced_dtype = "f32"
                 inner = inner.func.value
@@ -564,9 +624,77 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 inner = inner.func.value
                 continue
             break
+        return inner, forced_dtype
+
+    def _apply_forced_dtype(tinfo, forced_dtype):
+        if tinfo is None or forced_dtype is None:
+            return tinfo
+        if forced_dtype == "f64":
+            return None
+        _, shp, rng = tinfo
+        if forced_dtype in ("bool", "f32"):
+            return (forced_dtype, list(shp), [0, 1])
+        return (forced_dtype, list(shp), list(rng))
+
+    def _tensor_from_call(rel, call: ast.Call, env: dict, *, allow_scalar: bool = False):
+        # Handle chained .bool(), .long(), .float(), .cpu(), .to(...), .cuda()
+        inner, forced_dtype = _unwrap_chain(rel, call)
         if not isinstance(inner, ast.Call):
             return None
         cname = canonical(rel, inner.func)
+        def _valid_shp(s):
+            if allow_scalar and isinstance(s, (list, tuple)) and len(s) == 0:
+                return True
+            return _shape(s)
+        if cname == "torch.tensor":
+            if not inner.args:
+                return None
+            val = _eval_static(rel, inner.args[0], env, canonical)
+            if val is _UNKNOWN:
+                return None
+            def _nested_shape_and_kind(v):
+                if type(v) is bool:
+                    return [], "bool"
+                if type(v) is int:
+                    return [], "i64"
+                if type(v) is float:
+                    return [], "f32"
+                if isinstance(v, (list, tuple)) and v:
+                    sub = [_nested_shape_and_kind(x) for x in v]
+                    if any(s is None for s in sub):
+                        return None
+                    s0 = sub[0][0]
+                    if any(s[0] != s0 for s in sub):
+                        return None
+                    kinds = {s[1] for s in sub}
+                    kind = "f32" if "f32" in kinds else ("i64" if "i64" in kinds else "bool")
+                    return [len(v), *s0], kind
+                return None
+            inferred = _nested_shape_and_kind(val)
+            if inferred is None:
+                return None
+            tshp, inferred_dt = inferred
+            if not _valid_shp(tshp):
+                return None
+            dt = forced_dtype
+            if dt is None:
+                kw_dtype = next((canonical(rel, kw.value) for kw in inner.keywords if kw.arg == "dtype"), None)
+                if kw_dtype in ("torch.float64", "torch.double", "torch.float16", "torch.half", "torch.bfloat16"):
+                    return None
+                if kw_dtype == "torch.bool":
+                    dt = "bool"
+                elif kw_dtype in ("torch.long", "torch.int64"):
+                    dt = "i64"
+                elif kw_dtype in ("torch.float32", "torch.float"):
+                    dt = "f32"
+                elif kw_dtype is None:
+                    dt = inferred_dt
+                else:
+                    return None
+            if dt == "f64":
+                return None
+            rng = [0, max(2, val + 1)] if (dt == "i64" and type(val) is int and val >= 0) else ([0, 2] if dt == "i64" else [0, 1])
+            return (dt, list(tshp), rng)
         if cname not in ("torch.randn", "torch.rand", "torch.zeros", "torch.ones", "torch.empty", "torch.randint"):
             return None
         dtype = forced_dtype
@@ -599,7 +727,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 lo = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "low"), 0)
                 hi = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "high"), _UNKNOWN)
                 shp = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "size"), _UNKNOWN)
-            if type(lo) is int and type(hi) is int and _shape(shp) and 0 <= lo < hi <= 2**31:
+            if type(lo) is int and type(hi) is int and _valid_shp(shp) and 0 <= lo < hi <= 2**31:
                 return ("i64", list(shp), [lo, hi])
             return None
         dims = [_eval_static(rel, arg, env, canonical) for arg in inner.args]
@@ -607,10 +735,218 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             dims = _eval_static(rel, next((kw.value for kw in inner.keywords if kw.arg == "size"), None), env, canonical)
         elif len(dims) == 1 and isinstance(dims[0], list):
             dims = dims[0]
-        if _shape(dims):
-            rng = [0, 2] if dtype == "bool" else [0, 1]
-            return (dtype, list(dims), rng)
+        if _valid_shp(dims):
+            return (dtype, list(dims), [0, 1])
         return None
+
+    def _resolve_tensor_expr(rel, expr: ast.AST, env: dict, *, allow_scalar: bool = False):
+        inner, forced_dtype = _unwrap_chain(rel, expr)
+        tinfo = None
+        if isinstance(inner, ast.Call):
+            if (isinstance(inner.func, ast.Attribute) and inner.func.attr == "get"
+                    and isinstance(inner.func.value, ast.Name) and inner.func.value.id in env):
+                container = env[inner.func.value.id]
+                if isinstance(container, dict) and "__tensor_dict__" in container and inner.args:
+                    k = _eval_static(rel, inner.args[0], env, canonical)
+                    if type(k) is str:
+                        tinfo = container["__tensor_dict__"].get(k)
+            if tinfo is None:
+                tinfo = _tensor_from_call(rel, expr if forced_dtype is None else inner, env, allow_scalar=allow_scalar)
+                if tinfo is not None and forced_dtype is not None:
+                    tinfo = _apply_forced_dtype(tinfo, forced_dtype)
+                return tinfo
+        elif isinstance(inner, ast.Name):
+            v = env.get(inner.id)
+            if isinstance(v, dict) and "__tensor__" in v:
+                tinfo = v["__tensor__"]
+        elif isinstance(inner, ast.Subscript):
+            if isinstance(inner.value, ast.Name) and inner.value.id in env:
+                container = env[inner.value.id]
+                if isinstance(container, dict) and "__tensor_dict__" in container:
+                    k = _eval_static(rel, inner.slice, env, canonical)
+                    if type(k) is str:
+                        tinfo = container["__tensor_dict__"].get(k)
+                elif isinstance(container, dict) and "__tensor_tuple__" in container:
+                    idx = _eval_static(rel, inner.slice, env, canonical)
+                    if type(idx) is int and 0 <= idx < len(container["__tensor_tuple__"]):
+                        tinfo = container["__tensor_tuple__"][idx]
+            elif (isinstance(inner.value, ast.Attribute) and isinstance(inner.value.value, ast.Name)
+                  and inner.value.value.id == "self" and f"self.{inner.value.attr}" in env):
+                v = env[f"self.{inner.value.attr}"]
+                if isinstance(v, dict) and "__tensor__" in v:
+                    dt, shp, rng = v["__tensor__"]
+                    if len(shp) >= 1:
+                        tinfo = (dt, list(shp[1:]), list(rng))
+        return _apply_forced_dtype(tinfo, forced_dtype)
+
+    def _dataset_from_call(rel, call: ast.Call, env: dict):
+        cname = canonical(rel, call.func)
+        if cname in ("torch.utils.data.TensorDataset", "TensorDataset"):
+            items = [_resolve_tensor_expr(rel, a, env) for a in call.args]
+            if items and all(item is not None for item in items):
+                return ("tensor_dataset", items)
+            return None
+        ds_key = local_key(rel, call.func)
+        if ds_key not in dataset_classes:
+            return None
+        ds_rel, _ = ds_key
+        cls_node = dataset_classes[ds_key]
+        ds_env = dict(global_cfg_env)
+        init_fn = next((n for n in cls_node.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+        if init_fn is not None:
+            pos_args = [a.arg for a in [*init_fn.args.posonlyargs, *init_fn.args.args][1:]]
+            d_off = len(pos_args) - len(init_fn.args.defaults)
+            for idx, arg_name in enumerate(pos_args):
+                if idx >= d_off:
+                    v = _eval_static(ds_rel, init_fn.args.defaults[idx - d_off], ds_env, canonical)
+                    if v is not _UNKNOWN:
+                        ds_env[arg_name] = v
+            for arg, d in zip(init_fn.args.kwonlyargs, init_fn.args.kw_defaults):
+                if d is not None:
+                    v = _eval_static(ds_rel, d, ds_env, canonical)
+                    if v is not _UNKNOWN:
+                        ds_env[arg.arg] = v
+            for idx, arg in enumerate(call.args):
+                if idx < len(pos_args):
+                    v = _eval_static(rel, arg, env, canonical)
+                    if v is not _UNKNOWN:
+                        ds_env[pos_args[idx]] = v
+            for kw in call.keywords:
+                if kw.arg:
+                    v = _eval_static(rel, kw.value, env, canonical)
+                    if v is not _UNKNOWN:
+                        ds_env[kw.arg] = v
+            for stmt in init_fn.body:
+                if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                    tgts = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                    if len(tgts) == 1:
+                        if isinstance(tgts[0], ast.Name):
+                            tinfo = _resolve_tensor_expr(ds_rel, stmt.value, ds_env)
+                            if tinfo is not None:
+                                ds_env[tgts[0].id] = {"__tensor__": tinfo}
+                            else:
+                                v = _eval_static(ds_rel, stmt.value, ds_env, canonical)
+                                if v is not _UNKNOWN:
+                                    ds_env[tgts[0].id] = v
+                        elif isinstance(tgts[0], ast.Attribute) and isinstance(tgts[0].value, ast.Name) and tgts[0].value.id == "self":
+                            tinfo = _resolve_tensor_expr(ds_rel, stmt.value, ds_env)
+                            if tinfo is not None:
+                                ds_env[f"self.{tgts[0].attr}"] = {"__tensor__": tinfo}
+                            else:
+                                v = _eval_static(ds_rel, stmt.value, ds_env, canonical)
+                                if v is not _UNKNOWN:
+                                    ds_env[f"self.{tgts[0].attr}"] = v
+        getitem = next((n for n in cls_node.body if isinstance(n, ast.FunctionDef) and n.name == "__getitem__"), None)
+        if getitem is None:
+            return None
+        gi_env = dict(ds_env)
+        for stmt in getitem.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                tgts = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if len(tgts) == 1 and isinstance(tgts[0], ast.Name):
+                    tinfo = _resolve_tensor_expr(ds_rel, stmt.value, gi_env, allow_scalar=True)
+                    if tinfo is not None:
+                        gi_env[tgts[0].id] = {"__tensor__": tinfo}
+                    else:
+                        v = _eval_static(ds_rel, stmt.value, gi_env, canonical)
+                        if v is not _UNKNOWN:
+                            gi_env[tgts[0].id] = v
+            elif isinstance(stmt, ast.Return) and stmt.value is not None:
+                rv = stmt.value
+                if isinstance(rv, (ast.Tuple, ast.List)):
+                    items = [_resolve_tensor_expr(ds_rel, elt, gi_env, allow_scalar=True) for elt in rv.elts]
+                    if items and all(item is not None for item in items):
+                        return ("tuple", items)
+                elif isinstance(rv, ast.Dict):
+                    keys = [_eval_static(ds_rel, k, gi_env, canonical) if k else _UNKNOWN for k in rv.keys]
+                    if all(type(k) is str for k in keys):
+                        vals = [_resolve_tensor_expr(ds_rel, v, gi_env, allow_scalar=True) for v in rv.values]
+                        if vals and all(v is not None for v in vals):
+                            return ("dict", dict(zip(keys, vals)))
+                else:
+                    tinfo = _resolve_tensor_expr(ds_rel, rv, gi_env, allow_scalar=True)
+                    if tinfo is not None:
+                        return ("single", tinfo)
+        return None
+
+    def _dataloader_from_call(rel, call: ast.Call, env: dict):
+        cname = canonical(rel, call.func)
+        if cname not in ("torch.utils.data.DataLoader", "DataLoader"):
+            return None
+        ds_node = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "dataset"), None)
+        if ds_node is None:
+            return None
+        ds = None
+        if isinstance(ds_node, ast.Name) and ds_node.id in env and isinstance(env[ds_node.id], dict):
+            ds = env[ds_node.id].get("__dataset__")
+        elif isinstance(ds_node, ast.Call):
+            ds = _dataset_from_call(rel, ds_node, env)
+        if ds is None:
+            return None
+        bs_node = call.args[1] if len(call.args) >= 2 else next((kw.value for kw in call.keywords if kw.arg == "batch_size"), None)
+        if bs_node is None:
+            batch_size = 1
+        else:
+            batch_size = _eval_static(rel, bs_node, env, canonical)
+        if type(batch_size) is not int or batch_size <= 0:
+            return None
+        kind, payload = ds
+        if kind == "tensor_dataset":
+            batched = []
+            for dt, shp, rng in payload:
+                bshp = [batch_size, *shp[1:]]
+                if not _shape(bshp):
+                    return None
+                batched.append((dt, bshp, list(rng)))
+            return ("tuple", batched)
+        if kind == "tuple":
+            batched = []
+            for dt, shp, rng in payload:
+                bshp = [batch_size, *shp]
+                if not _shape(bshp):
+                    return None
+                batched.append((dt, bshp, list(rng)))
+            return ("tuple", batched)
+        if kind == "dict":
+            batched = {}
+            for k, (dt, shp, rng) in payload.items():
+                bshp = [batch_size, *shp]
+                if not _shape(bshp):
+                    return None
+                batched[k] = (dt, bshp, list(rng))
+            return ("dict", batched)
+        if kind == "single":
+            dt, shp, rng = payload
+            bshp = [batch_size, *shp]
+            if not _shape(bshp):
+                return None
+            return ("single", (dt, bshp, list(rng)))
+        return None
+
+    def _criterion_from_call(rel, call: ast.Call, env: dict):
+        cname = canonical(rel, call.func)
+        attr = call.func.attr if isinstance(call.func, ast.Attribute) else (call.func.id if isinstance(call.func, ast.Name) else "")
+        if attr == "CrossEntropyLoss" or cname == "torch.nn.CrossEntropyLoss":
+            info: dict = {"loss": "cross_entropy"}
+            for kw in call.keywords:
+                v = _eval_static(rel, kw.value, env, canonical)
+                if kw.arg == "ignore_index" and type(v) is int:
+                    info["ignore_index"] = v
+                elif kw.arg == "label_smoothing" and type(v) in (int, float):
+                    info["label_smoothing"] = float(v)
+            return info
+        if attr == "MSELoss" or cname == "torch.nn.MSELoss":
+            return {"loss": "mse"}
+        return None
+
+    def _forward_params(key: tuple[str, str]) -> list[str]:
+        cls_node = definitions.get(key)
+        if not isinstance(cls_node, ast.ClassDef):
+            return []
+        fwd = next((n for n in cls_node.body if isinstance(n, ast.FunctionDef) and n.name == "forward"), None)
+        if fwd is None:
+            return []
+        return [a.arg for a in [*fwd.args.posonlyargs, *fwd.args.args][1:]] + [a.arg for a in fwd.args.kwonlyargs]
 
     def _forward_optional_targets(key: tuple[str, str]) -> set[str]:
         cls_node = definitions.get(key)
@@ -741,6 +1077,17 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                         if cname not in ("torch.randn", "torch.rand", "torch.zeros", "torch.ones", "torch.empty", "torch.randint"):
                             hints["prepare"] = "auto_cpu_fp32"
 
+    for (h_rel, h_name), h_node in definitions.items():
+        if isinstance(h_node, ast.FunctionDef) and (h_rel, h_name) not in candidates:
+            helper_defs[(h_rel, h_name)] = h_node
+
+    def _unwrap_model_call(expr):
+        cur = expr
+        while (isinstance(cur, ast.Call) and isinstance(cur.func, ast.Attribute)
+               and cur.func.attr in ("to", "cuda", "cpu", "eval", "train", "contiguous")):
+            cur = cur.func.value
+        return cur
+
     # Scan module-level & function-level statements in order per file for train/eval scaffolding.
     def _scan_stmts(rel, stmts, env):
         env = dict(env)
@@ -761,35 +1108,62 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
                 val_node = node.value
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                # Tuple unpacking `logits, loss = model(...)`
-                if (len(targets) == 1 and isinstance(targets[0], ast.Tuple)
-                        and isinstance(val_node, ast.Call)):
+                # Tuple unpacking `logits, loss = model(...)` or `x, y = batch`
+                if len(targets) == 1 and isinstance(targets[0], (ast.Tuple, ast.List)):
                     elts = targets[0].elts
-                    if len(elts) >= 2 and isinstance(elts[0], ast.Name) and elts[0].id in ("logits", "out", "pred"):
-                        if _dotted(val_node.func) in env and isinstance(env[_dotted(val_node.func)], dict) and "__model_key__" in env[_dotted(val_node.func)]:
-                            hints["output_index"] = 0
-                    _inspect_expr(rel, val_node, env)
-                    continue
+                    if isinstance(val_node, ast.Call):
+                        if len(elts) >= 2 and isinstance(elts[0], ast.Name) and elts[0].id in ("logits", "out", "pred"):
+                            if _dotted(val_node.func) in env and isinstance(env[_dotted(val_node.func)], dict) and "__model_key__" in env[_dotted(val_node.func)]:
+                                hints["output_index"] = 0
+                        _inspect_expr(rel, val_node, env)
+                        continue
+                    if isinstance(val_node, ast.Name) and val_node.id in env and isinstance(env[val_node.id], dict) and "__tensor_tuple__" in env[val_node.id]:
+                        titems = env[val_node.id]["__tensor_tuple__"]
+                        if len(elts) == len(titems):
+                            for elt, tinfo in zip(elts, titems):
+                                if isinstance(elt, ast.Name):
+                                    env[elt.id] = {"__tensor__": tinfo}
+                        continue
                 if val_node is not None and len(targets) == 1 and isinstance(targets[0], ast.Name):
                     tname = targets[0].id
                     if isinstance(val_node, ast.Call):
+                        ds = _dataset_from_call(rel, val_node, env)
+                        if ds is not None:
+                            env[tname] = {"__dataset__": ds}
+                            continue
+                        dl = _dataloader_from_call(rel, val_node, env)
+                        if dl is not None:
+                            env[tname] = {"__dataloader__": dl}
+                            continue
+                        crit = _criterion_from_call(rel, val_node, env)
+                        if crit is not None:
+                            hints["loss"] = crit["loss"]
+                            if "ignore_index" in crit:
+                                hints["ignore_index"] = crit["ignore_index"]
+                            if "label_smoothing" in crit:
+                                hints["label_smoothing"] = crit["label_smoothing"]
+                            env[tname] = {"__criterion__": crit}
+                            continue
                         cfg = _config_from_call(rel, val_node, env)
                         if cfg is not None:
                             env[tname] = cfg
                             continue
-                        tinfo = _tensor_from_call(rel, val_node, env)
+                        tinfo = _resolve_tensor_expr(rel, val_node, env)
                         if tinfo is not None:
                             env[tname] = {"__tensor__": tinfo}
                             observed_tensors.setdefault(tname, []).append(tinfo)
+                            if tname == "example_input":
+                                scaffold_examples.setdefault(rel, []).append([tinfo])
                             continue
-                        # Model instantiation `model = GPT(cfg)` or `model = GPT(GPTConfig(...))` or `model = Net(width=12)`
-                        mkey = local_key(rel, val_node.func)
+                        # Model instantiation `model = GPT(cfg)` or `DictModel(cfg).to("cpu")` or `Net(width=12)`
+                        ctor_node = _unwrap_model_call(val_node)
+                        mkey = local_key(rel, ctor_node.func) if isinstance(ctor_node, ast.Call) else ("", "")
                         if mkey in candidates:
                             f_args = []
                             f_kwargs = {}
                             f_config = None
                             valid_simple = True
-                            for arg in val_node.args:
+                            for arg in ctor_node.args:
                                 ev = _config_from_call(rel, arg, env) if isinstance(arg, ast.Call) else _eval_static(rel, arg, env, canonical)
                                 if isinstance(ev, dict) and "__config_class__" in ev:
                                     f_config = {
@@ -803,7 +1177,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                                     f_args.append(None)
                                 else:
                                     valid_simple = False
-                            for kw in val_node.keywords:
+                            for kw in ctor_node.keywords:
                                 if not kw.arg:
                                     valid_simple = False
                                     continue
@@ -812,6 +1186,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                                     f_config = {
                                         "module": ev["__config_module__"],
                                         "class": ev["__config_class__"],
+                                        "as_kwarg": kw.arg,
                                         "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
                                     }
                                 elif ev is not _UNKNOWN and _json_value(ev):
@@ -830,6 +1205,8 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                                 env[tname] = inst_rec
                                 model_instances.append(inst_rec)
                                 continue
+                            unusable_model_calls.add(mkey)
+                            continue
                         # `out = model(...)`
                         _inspect_expr(rel, val_node, env)
                         if isinstance(val_node.func, ast.Name) and val_node.func.id in env:
@@ -837,6 +1214,17 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                             if isinstance(target_inst, dict) and "__model_key__" in target_inst:
                                 env[tname] = {"__model_output__": val_node.func.id}
                                 continue
+                    if tname == "example_inputs" and isinstance(val_node, (ast.Tuple, ast.List)):
+                        items = [_resolve_tensor_expr(rel, elt, env) for elt in val_node.elts]
+                        if items and all(item is not None for item in items):
+                            scaffold_examples.setdefault(rel, []).append(items)
+                            continue
+                    if isinstance(val_node, ast.Subscript):
+                        tinfo = _resolve_tensor_expr(rel, val_node, env)
+                        if tinfo is not None:
+                            env[tname] = {"__tensor__": tinfo}
+                        _inspect_expr(rel, val_node, env)
+                        continue
                     lit = _eval_static(rel, val_node, env, canonical)
                     if lit is not _UNKNOWN:
                         env[tname] = lit
@@ -844,7 +1232,35 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                         _inspect_expr(rel, val_node, env)
             elif isinstance(node, (ast.Expr, ast.Return)) and node.value is not None:
                 _inspect_expr(rel, node.value, env)
-            elif isinstance(node, (ast.If, ast.With, ast.For, ast.While, ast.Try)):
+            elif isinstance(node, ast.For):
+                loop_env = dict(env)
+                dl = None
+                bind_target = node.target
+                iter_node = node.iter
+                if isinstance(iter_node, ast.Call) and canonical(rel, iter_node.func) == "enumerate" and iter_node.args:
+                    if isinstance(node.target, (ast.Tuple, ast.List)) and len(node.target.elts) == 2:
+                        bind_target = node.target.elts[1]
+                        iter_node = iter_node.args[0]
+                if isinstance(iter_node, ast.Name) and iter_node.id in env and isinstance(env[iter_node.id], dict):
+                    dl = env[iter_node.id].get("__dataloader__")
+                elif isinstance(iter_node, ast.Call):
+                    dl = _dataloader_from_call(rel, iter_node, env)
+                if dl is not None:
+                    dl_kind, dl_payload = dl
+                    if dl_kind == "tuple":
+                        if isinstance(bind_target, (ast.Tuple, ast.List)) and len(bind_target.elts) == len(dl_payload):
+                            for elt, tinfo in zip(bind_target.elts, dl_payload):
+                                if isinstance(elt, ast.Name):
+                                    loop_env[elt.id] = {"__tensor__": tinfo}
+                        elif isinstance(bind_target, ast.Name):
+                            loop_env[bind_target.id] = {"__tensor_tuple__": dl_payload}
+                    elif dl_kind == "dict" and isinstance(bind_target, ast.Name):
+                        loop_env[bind_target.id] = {"__tensor_dict__": dl_payload}
+                    elif dl_kind == "single" and isinstance(bind_target, ast.Name):
+                        loop_env[bind_target.id] = {"__tensor__": dl_payload}
+                _scan_stmts(rel, node.body, loop_env)
+                _scan_stmts(rel, getattr(node, "orelse", []), env)
+            elif isinstance(node, (ast.If, ast.With, ast.While, ast.Try)):
                 _scan_stmts(rel, node.body, env)
                 _scan_stmts(rel, getattr(node, "orelse", []), env)
                 _scan_stmts(rel, getattr(node, "finalbody", []), env)
@@ -867,6 +1283,13 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                     batches[b] = f"{rel}:{sub.lineno}"
             if attr == "backward":
                 hints["mode"] = "training"
+            if attr == "clip_grad_norm_" or cname in ("torch.nn.utils.clip_grad_norm_", "torch.nn.utils.clip_grad.clip_grad_norm_"):
+                mn_node = next((kw.value for kw in sub.keywords if kw.arg == "max_norm"), None)
+                if mn_node is None and len(sub.args) >= 2:
+                    mn_node = sub.args[1]
+                mn_val = _eval_static(rel, mn_node, env, canonical)
+                if type(mn_val) in (int, float) and math.isfinite(mn_val) and float(mn_val) > 0.0:
+                    hints["clip_grad_norm"] = float(mn_val)
             if attr in ("Adam", "AdamW", "SGD") or cname in ("torch.optim.Adam", "torch.optim.AdamW", "torch.optim.SGD"):
                 hints["optimizer"] = attr.lower()
                 hints["mode"] = "training"
@@ -887,19 +1310,29 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                     elif kw.arg == "betas" and isinstance(v, list) and len(v) == 2 and all(type(x) in (int, float) for x in v):
                         hints["beta1"], hints["beta2"] = float(v[0]), float(v[1])
             if attr == "CosineAnnealingLR" or cname.endswith(".CosineAnnealingLR"):
+                t_max_node = sub.args[1] if len(sub.args) >= 2 else next((kw.value for kw in sub.keywords if kw.arg == "T_max"), None)
+                t_max = _eval_static(rel, t_max_node, env, canonical)
                 eta_min = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "eta_min"), None), env, canonical)
-                hints["lr_schedule"] = {"name": "cosine", "min_lr": float(eta_min) if type(eta_min) in (int, float) else 0.0}
+                sched: dict = {"name": "cosine", "min_lr": float(eta_min) if type(eta_min) in (int, float) else 0.0}
+                if type(t_max) is int and t_max > 0:
+                    sched["total_steps"] = t_max
+                hints["lr_schedule"] = sched
             elif attr == "StepLR" or cname.endswith(".StepLR"):
                 step_size = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "step_size"), None), env, canonical)
                 gamma = _eval_static(rel, next((kw.value for kw in sub.keywords if kw.arg == "gamma"), None), env, canonical)
-                sched: dict = {"name": "step"}
+                sched = {"name": "step"}
                 if type(step_size) is int and step_size > 0:
                     sched["step_size"] = step_size
                 if type(gamma) in (int, float) and gamma >= 0:
                     sched["gamma"] = float(gamma)
                 hints["lr_schedule"] = sched
             elif attr == "LinearLR" or cname.endswith(".LinearLR"):
-                hints["lr_schedule"] = {"name": "linear"}
+                total_node = sub.args[3] if len(sub.args) >= 4 else next((kw.value for kw in sub.keywords if kw.arg == "total_iters"), None)
+                total_iters = _eval_static(rel, total_node, env, canonical)
+                sched = {"name": "linear"}
+                if type(total_iters) is int and total_iters > 0:
+                    sched["total_steps"] = total_iters
+                hints["lr_schedule"] = sched
             if attr in ("cross_entropy", "CrossEntropyLoss"):
                 hints["loss"] = "cross_entropy"
                 for kw in sub.keywords:
@@ -908,44 +1341,84 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                         hints["ignore_index"] = v
                     elif kw.arg == "label_smoothing" and type(v) in (int, float):
                         hints["label_smoothing"] = float(v)
+            # Trace helper function calls (e.g. train_step(model, x, y, optimizer, criterion))
+            hkey = local_key(rel, fn)
+            if hkey in helper_defs and hkey not in _active_helpers:
+                hnode = helper_defs[hkey]
+                h_rel = hkey[0]
+                h_env = dict(global_cfg_env)
+                pos_args = [a.arg for a in [*hnode.args.posonlyargs, *hnode.args.args]]
+                d_off = len(pos_args) - len(hnode.args.defaults)
+                for idx_d, pname in enumerate(pos_args):
+                    if idx_d >= d_off:
+                        v = _eval_static(h_rel, hnode.args.defaults[idx_d - d_off], h_env, canonical)
+                        if v is not _UNKNOWN:
+                            h_env[pname] = v
+                for arg, d in zip(hnode.args.kwonlyargs, hnode.args.kw_defaults):
+                    if d is not None:
+                        v = _eval_static(h_rel, d, h_env, canonical)
+                        if v is not _UNKNOWN:
+                            h_env[arg.arg] = v
+                has_interesting = False
+                def _bind_arg(pname, expr_node):
+                    nonlocal has_interesting
+                    if isinstance(expr_node, ast.Name) and expr_node.id in env:
+                        bound = env[expr_node.id]
+                        h_env[pname] = bound
+                        if isinstance(bound, dict) and any(k in bound for k in ("__model_key__", "__tensor__", "__tensor_dict__", "__tensor_tuple__", "__dataloader__")):
+                            has_interesting = True
+                        return
+                    tinfo = _resolve_tensor_expr(rel, expr_node, env)
+                    if tinfo is not None:
+                        h_env[pname] = {"__tensor__": tinfo}
+                        has_interesting = True
+                        return
+                    v = _eval_static(rel, expr_node, env, canonical)
+                    if v is not _UNKNOWN:
+                        h_env[pname] = v
+                for idx_a, a in enumerate(sub.args):
+                    if idx_a < len(pos_args):
+                        _bind_arg(pos_args[idx_a], a)
+                for kw in sub.keywords:
+                    if kw.arg:
+                        _bind_arg(kw.arg, kw.value)
+                if has_interesting:
+                    _active_helpers.add(hkey)
+                    called_helpers_with_model.add(hkey)
+                    try:
+                        _scan_stmts(h_rel, hnode.body, h_env)
+                    finally:
+                        _active_helpers.discard(hkey)
             if isinstance(fn, ast.Name) and fn.id in env:
                 inst = env[fn.id]
                 if isinstance(inst, dict) and "__model_key__" in inst:
                     opt_targets = _forward_optional_targets(inst["__model_key__"])
+                    fwd_params = _forward_params(inst["__model_key__"])
                     arg_tensors = []
                     all_ok = True
-                    for a in sub.args:
-                        if isinstance(a, ast.Name):
-                            if a.id in opt_targets or a.id in ("targets", "target", "labels", "label"):
-                                continue
-                            v = env.get(a.id)
-                            if isinstance(v, dict) and "__tensor__" in v:
-                                arg_tensors.append(v["__tensor__"])
-                            else:
-                                all_ok = False
-                        elif isinstance(a, ast.Call):
-                            tinfo = _tensor_from_call(rel, a, env)
-                            if tinfo is not None:
-                                arg_tensors.append(tinfo)
-                            else:
-                                all_ok = False
+                    for idx_a, a in enumerate(sub.args):
+                        pname = fwd_params[idx_a] if idx_a < len(fwd_params) else None
+                        if pname in opt_targets:
+                            continue
+                        if isinstance(a, ast.Name) and (a.id in opt_targets or a.id in ("targets", "target", "labels", "label")):
+                            continue
+                        tinfo = _resolve_tensor_expr(rel, a, env)
+                        if tinfo is not None:
+                            arg_tensors.append(tinfo)
                         else:
                             all_ok = False
+                    kw_entries = []
                     for kw in sub.keywords:
                         if not kw.arg or kw.arg in opt_targets or kw.arg in ("targets", "target", "labels", "label"):
                             continue
-                        if isinstance(kw.value, ast.Name):
-                            v = env.get(kw.value.id)
-                            if isinstance(v, dict) and "__tensor__" in v:
-                                arg_tensors.append(v["__tensor__"])
-                            else:
-                                all_ok = False
-                        elif isinstance(kw.value, ast.Call):
-                            tinfo = _tensor_from_call(rel, kw.value, env)
-                            if tinfo is not None:
-                                arg_tensors.append(tinfo)
-                            else:
-                                all_ok = False
+                        tinfo = _resolve_tensor_expr(rel, kw.value, env)
+                        if tinfo is not None:
+                            pos_idx = fwd_params.index(kw.arg) if kw.arg in fwd_params else len(fwd_params) + len(kw_entries)
+                            kw_entries.append((pos_idx, tinfo))
+                        else:
+                            all_ok = False
+                    kw_entries.sort(key=lambda item: item[0])
+                    arg_tensors.extend(t for _, t in kw_entries)
                     if arg_tensors and all_ok:
                         call_observations.append({
                             "entrypoint": inst["entrypoint"],
@@ -955,6 +1428,8 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                             "factory_config": inst["factory_config"],
                             "inputs": arg_tensors,
                         })
+                    elif not all_ok:
+                        unusable_model_calls.add(inst["__model_key__"])
 
     for rel, unit in units.items():
         _scan_stmts(rel, unit["tree"].body, global_cfg_env)
@@ -963,12 +1438,46 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
     if has_dropout_gt0:
         hints["dropout"] = "rng" if hints["mode"] == "training" else "eval"
 
-    # Choose best scaffolding model + inputs (preferring strict model, then call_observations, then instances + shapes).
+    def _dedup_records(records, *, include_inputs=True):
+        seen = {}
+        for rec in records:
+            payload = {
+                "entrypoint": rec["entrypoint"],
+                "factory": rec["factory"],
+                "factory_args": rec.get("factory_args", []),
+                "factory_kwargs": rec.get("factory_kwargs", {}),
+                "factory_config": rec.get("factory_config"),
+            }
+            if include_inputs:
+                payload["inputs"] = rec.get("inputs", [])
+            key = json.dumps(payload, sort_keys=True)
+            seen.setdefault(key, rec)
+        return list(seen.values())
+
+    def _filter_entrypoint(records, ep):
+        if not ep:
+            return [c for c in records if (c["entrypoint"], c["factory"]) not in composed]
+        if ":" in ep:
+            entry, _, factory = ep.rpartition(":")
+            return [c for c in records if (c["entrypoint"], c["factory"]) == (entry, factory)]
+        in_file = [c for c in records if c["entrypoint"] == ep]
+        non_comp = [c for c in in_file if (c["entrypoint"], c["factory"]) not in composed]
+        return non_comp if non_comp else in_file
+
+    # Choose best scaffolding model + inputs (never guessing when strict discovery saw ambiguity
+    # or letting a composed submodule hijack whole-application discovery).
     chosen = None
-    if model is not None:
-        matched = next((c for c in call_observations if (c["entrypoint"], c["factory"]) == (model["entrypoint"], model["factory"])), None)
-        if matched:
-            chosen = dict(matched)
+    if strict_ambiguous:
+        chosen = None
+    elif model is not None:
+        matched = _dedup_records(
+            [c for c in call_observations if (c["entrypoint"], c["factory"]) == (model["entrypoint"], model["factory"])],
+            include_inputs=True,
+        )
+        if len(matched) == 1:
+            chosen = dict(matched[0])
+        elif len(matched) > 1:
+            chosen = None
         else:
             chosen = {
                 "entrypoint": model["entrypoint"],
@@ -978,42 +1487,66 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 "factory_config": None,
                 "inputs": [("f32", s, [0, 1]) for s in model["input_shapes"]],
             }
-    elif call_observations:
-        # Filter out composed submodules if non-composed observations exist.
-        non_composed = [c for c in call_observations if (c["entrypoint"], c["factory"]) not in composed]
-        pool = non_composed or call_observations
-        if entrypoint:
-            entry, _, factory = entrypoint.rpartition(":")
-            pool = [c for c in pool if (c["entrypoint"], c["factory"]) == (entry, factory)] or pool
-        chosen = dict(pool[0])
-    elif model_instances:
-        non_composed = [c for c in model_instances if (c["entrypoint"], c["factory"]) not in composed]
-        pool = non_composed or model_instances
-        if entrypoint:
-            entry, _, factory = entrypoint.rpartition(":")
-            pool = [c for c in pool if (c["entrypoint"], c["factory"]) == (entry, factory)] or pool
-        chosen = {**pool[0], "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else []}
     else:
-        eligible = [d for d in defaults if (d["entrypoint"], d["factory"]) not in composed and not d["factory"].startswith("_")]
-        if entrypoint:
-            entry, _, factory = entrypoint.rpartition(":")
-            chosen = {
-                "entrypoint": entry,
-                "factory": factory,
-                "factory_args": [],
-                "factory_kwargs": {},
-                "factory_config": None,
-                "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
-            }
-        elif len(eligible) == 1:
-            chosen = {
-                "entrypoint": eligible[0]["entrypoint"],
-                "factory": eligible[0]["factory"],
-                "factory_args": [],
-                "factory_kwargs": {},
-                "factory_config": None,
-                "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
-            }
+        call_pool = _dedup_records(_filter_entrypoint(call_observations, entrypoint), include_inputs=True)
+        inst_pool = _dedup_records(_filter_entrypoint(model_instances, entrypoint), include_inputs=False)
+        if len(call_pool) == 1:
+            chosen = dict(call_pool[0])
+        elif len(call_pool) > 1:
+            chosen = None
+        elif len(inst_pool) == 1:
+            chosen = {**inst_pool[0], "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else []}
+        elif len(inst_pool) > 1:
+            chosen = None
+        else:
+            if entrypoint:
+                if ":" in entrypoint:
+                    entry, _, factory = entrypoint.rpartition(":")
+                    chosen = {
+                        "entrypoint": entry,
+                        "factory": factory,
+                        "factory_args": [],
+                        "factory_kwargs": {},
+                        "factory_config": None,
+                        "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
+                    }
+                else:
+                    eligible = [d for d in defaults if d["entrypoint"] == entrypoint
+                                and d["callable_without_args"] and not d["factory"].startswith("_")
+                                and (d["entrypoint"], d["factory"]) not in composed]
+                    if len(eligible) == 1:
+                        chosen = {
+                            "entrypoint": eligible[0]["entrypoint"],
+                            "factory": eligible[0]["factory"],
+                            "factory_args": [],
+                            "factory_kwargs": {},
+                            "factory_config": None,
+                            "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else [],
+                        }
+            else:
+                eligible = [d for d in defaults if d["callable_without_args"]
+                            and (d["entrypoint"], d["factory"]) not in composed
+                            and not d["factory"].startswith("_")]
+                factories = [d for d in eligible if (d["entrypoint"], d["factory"]) not in classes]
+                implementations = set()
+                for item in factories:
+                    fnode = definitions[item["entrypoint"], item["factory"]]
+                    ret = next((n.value for n in fnode.body if isinstance(n, ast.Return) and isinstance(n.value, ast.Call)), None)
+                    if ret is not None:
+                        implementations.add(local_key(item["entrypoint"], ret.func))
+                eligible = [d for d in eligible if (d["entrypoint"], d["factory"]) not in implementations]
+                if len(eligible) == 1:
+                    ep_key = (eligible[0]["entrypoint"], eligible[0]["factory"])
+                    ex_list = scaffold_examples.get(eligible[0]["entrypoint"], [])
+                    ex_inputs = ex_list[0] if len(ex_list) == 1 and ep_key not in unusable_model_calls else []
+                    chosen = {
+                        "entrypoint": eligible[0]["entrypoint"],
+                        "factory": eligible[0]["factory"],
+                        "factory_args": [],
+                        "factory_kwargs": {},
+                        "factory_config": None,
+                        "inputs": [("f32", s, [0, 1]) for s in input_shapes] if input_shapes else ex_inputs,
+                    }
 
     if chosen is not None and input_shapes is not None:
         existing_inputs = chosen.get("inputs") or []
@@ -1096,7 +1629,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 hint["inferred_shape"] = [hint["batch_size"], hint["seq_len"]]
             shape_hints.append(hint)
 
-    if chosen is not None and not chosen.get("inputs"):
+    if chosen is not None and not chosen.get("inputs") and (chosen["entrypoint"], chosen["factory"]) not in unusable_model_calls:
         matching_hint = next(
             (h for h in shape_hints if (h["entrypoint"], h["factory"]) == (chosen["entrypoint"], chosen["factory"]) and "inferred_shape" in h),
             None,
@@ -1141,7 +1674,6 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             "input_shapes": sc_shapes,
             "math": "fp32",
             "mode": hints["mode"],
-            "build_backend": "modal",
         }
         if chosen.get("factory_args"):
             model_config["factory_args"] = chosen["factory_args"]
@@ -1157,7 +1689,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         for opt_k in ("ignore_index", "label_smoothing", "output_key", "output_index",
                       "optimizer", "learning_rate", "weight_decay", "momentum",
                       "beta1", "beta2", "epsilon", "lr_schedule", "dropout",
-                      "autograd_functions", "prepare"):
+                      "autograd_functions", "prepare", "clip_grad_norm"):
             if hints.get(opt_k) is not None:
                 model_config[opt_k] = hints[opt_k]
         if hints.get("allow_inplace"):
@@ -1199,13 +1731,26 @@ def _toml_value(value) -> str:
     raise TypeError(f"unsupported TOML value: {value!r}")
 
 
-def config_text(config: dict) -> str:
+def config_text(config: dict, *, minimal: bool = False) -> str:
     """A reproducible model configuration; JSON literals cover these TOML types."""
+    defaults = {
+        'math': 'fp32', 'mode': 'inference', 'seed': 7, 'steps': 3,
+        'learning_rate': 0.01, 'rtol': 1e-4, 'atol': 1e-5, 'storage_views': True,
+        'reuse_storage': False, 'tensor_packing': 'separate', 'execution': 'direct',
+        'sass_listings': True, 'gpu': 'A100-40GB', 'budget': 900, 'build_backend': 'auto',
+        'loss': 'mse', 'dropout': 'error', 'allow_inplace': False, 'prepare': 'strict',
+        'autograd_functions': 'error', 'label_smoothing': 0.0, 'optimizer_fusion': False,
+    }
     fields = ['entrypoint', 'factory', 'input_shapes', 'math', 'mode', 'seed', 'steps',
               'learning_rate', 'rtol', 'atol', 'storage_views', 'reuse_storage', 'tensor_packing',
               'execution', 'sass_listings', 'gpu', 'budget', 'build_backend']
     lines = ['# Inferred by OpenAssembler; source files were not modified.', '[model]']
-    lines += [f'{key} = {json.dumps(config[key], ensure_ascii=True)}' for key in fields if key in config and config[key] is not None]
+    for key in fields:
+        if key not in config or config[key] is None:
+            continue
+        if minimal and key in defaults and config[key] == defaults[key]:
+            continue
+        lines.append(f'{key} = {json.dumps(config[key], ensure_ascii=True)}')
     dtypes = config.get('input_dtypes')
     ranges = config.get('input_ranges')
     if dtypes and any(d != 'f32' for d in dtypes):
@@ -1214,15 +1759,22 @@ def config_text(config: dict) -> str:
             lines.append(f'input_ranges = {_toml_value(ranges)}')
     elif ranges and any(r != [0, 1] for r in ranges):
         lines.append(f'input_ranges = {_toml_value(ranges)}')
-    if config.get('loss') and (config['loss'] != 'mse' or config.get('mode') == 'training'):
+    if config.get('loss') and (config['loss'] != 'mse' or (not minimal and config.get('mode') == 'training')):
         lines.append(f'loss = {_toml_value(config["loss"])}')
     for opt_field in ('ignore_index', 'label_smoothing', 'output_key', 'output_index',
                       'dropout', 'allow_inplace', 'prepare', 'autograd_functions',
+                      'clip_grad_norm',
                       'optimizer', 'beta1', 'beta2', 'epsilon', 'weight_decay',
                       'momentum', 'dampening', 'nesterov', 'maximize', 'amsgrad',
                       'optimizer_fusion'):
-        if opt_field in config and config[opt_field] is not None:
-            lines.append(f'{opt_field} = {_toml_value(config[opt_field])}')
+        if opt_field not in config or config[opt_field] is None:
+            continue
+        if minimal and opt_field in defaults and config[opt_field] == defaults[opt_field]:
+            continue
+        if minimal and opt_field == 'optimizer' and config[opt_field] == 'sgd' and not any(
+                config.get(k) is not None for k in ('weight_decay', 'momentum', 'dampening', 'nesterov', 'maximize')):
+            continue
+        lines.append(f'{opt_field} = {_toml_value(config[opt_field])}')
     if 'optimizer' not in config and isinstance(config.get('optimizer_policy'), dict):
         pol = config['optimizer_policy']
         if pol != {'name': 'sgd'}:

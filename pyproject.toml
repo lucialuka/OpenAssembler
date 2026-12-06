@@ -29,7 +29,11 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".", "tests"]
-markers = ["oracle: needs the NVIDIA tools via env/cuda.sh (colima VM)"]
+addopts = ["--ignore=tests/whole_stack_tests/runs"]
+markers = [
+    "oracle: needs the NVIDIA tools via env/cuda.sh (colima VM)",
+    "modal: needs Modal remote A100 execution (set OPENASSEMBLER_RUN_MODAL=1)",
+]
 
 [tool.hatch.build.targets.wheel]
 [tool.hatch.build.targets.wheel.force-include]

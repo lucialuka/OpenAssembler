@@ -261,6 +261,7 @@ class Runtime:
         self._rng_step = 0
         self._forward_rng_step = 0
         self._has_rng_steps = any(s.get("kernel") in ("dropout_rng", "dropout_rng_backward") for s in self.steps)
+        self._clip_scratch = {}
         if self.recipes:
             from .tensor_schedule import workspace_plan
             self._tensor_schedule = workspace_plan(self.plan,self.steps,self.recipes)
@@ -389,9 +390,18 @@ class Runtime:
                     continue
                 self._training[output] = {"loss": self._allocate([]), "seed": self._allocate(spec["shape"])}
                 if self.plan.get("loss") == "cross_entropy":
-                    self._training[output]["rows"] = self._allocate([math.prod(spec["shape"][:-1])])
+                    self._training[output]["rows"] = self._allocate(list(spec["shape"][:-1]))
                     if self.plan.get("ignore_index") is not None:
                         self._training[output]["inv_valid"] = self._allocate([])
+            if self.plan.get("clip_grad_norm") is not None:
+                grad_params = list(self.plan.get("backward", {}).get("grad_parameters", {}))
+                if grad_params:
+                    partials = self._allocate([len(grad_params)])
+                    self._clip_scratch = {
+                        "partials": partials,
+                        "slots": [partials.narrow(0, i, 1).view([]) for i in range(len(grad_params))],
+                        "coef": self._allocate([]),
+                    }
             if self._tensor_schedule is not None:
                 for name,spec in self._tensor_schedule['allocations'].items():
                     self._tensor_workspaces[name] = self._allocate(spec['shape'],dtype=spec['dtype'])
@@ -431,6 +441,10 @@ class Runtime:
                 self._driver.memset_async(tensor.data_ptr(), 0xFF, tensor.numel()*tensor.element_size(), self._stream_id)
             for tensor in self._tensor_workspaces.values():
                 self._driver.memset_async(tensor.data_ptr(),0xFF,tensor.numel()*tensor.element_size(),self._stream_id)
+            for key in ("partials", "coef"):
+                tensor = getattr(self, "_clip_scratch", {}).get(key)
+                if tensor is not None:
+                    self._driver.memset_async(tensor.data_ptr(), 0xFF, tensor.numel() * tensor.element_size(), self._stream_id)
 
     def check_canaries(self):
         """Synchronize and verify both ends of every private workspace allocation."""
@@ -887,6 +901,21 @@ class Runtime:
                 raise RuntimeError("a native parameter was replaced or modified before optimizer update")
         step=self._optimizer_step+1
         with self._launching("update"):
+            clip_norm = self.plan.get("clip_grad_norm")
+            if clip_norm is not None and self._gradients["parameters"]:
+                grad_items = list(self._gradients["parameters"].items())
+                scalar = {"shape": []}
+                for idx, (name, gradient) in enumerate(grad_items):
+                    spec = self.specs[name]
+                    self._launch(self._emit(("grad_norm_sq", name), "grad_norm_sq", [spec], scalar),
+                                 [gradient], self._clip_scratch["slots"][idx])
+                self._launch(self._emit(("clip_grad_coef", len(grad_items)), "clip_grad_coef",
+                                        [{"shape": [len(grad_items)]}], scalar, {"max_norm": float(clip_norm)}),
+                             [self._clip_scratch["partials"]], self._clip_scratch["coef"])
+                for name, gradient in grad_items:
+                    spec = self.specs[name]
+                    self._launch(self._emit(("clip_grad_scale", name), "clip_grad_scale", [spec, scalar], spec),
+                                 [gradient, self._clip_scratch["coef"]], gradient)
             for name,gradient in self._gradients["parameters"].items():
                 weight=self.weights[name];spec=self.specs[name]
                 kernel=lambda op,arity:self._emit((op,name),op,[spec]*arity,spec,options)
@@ -977,7 +1006,7 @@ class Runtime:
                     ign = self.plan.get("ignore_index")
                     ls = float(self.plan.get("label_smoothing", 0.0))
                     ce_attrs = {k: v for k, v in (("ignore_index", ign), ("label_smoothing", ls if ls > 0.0 else None)) if v is not None}
-                    row_spec = {"shape": [math.prod(logits_spec["shape"][:-1])]}
+                    row_spec = {"shape": list(logits_spec["shape"][:-1])}
                     if ign is not None:
                         inv_spec = {"shape": []}
                         self._launch(self._emit(("inv_valid", name, ign), "inv_valid", [target_spec], inv_spec, {"ignore_index": ign}),

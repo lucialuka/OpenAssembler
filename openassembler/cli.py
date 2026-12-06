@@ -53,10 +53,38 @@ def _compile_opts(a: argparse.Namespace):
                    python_source_root=Path(a.python_source_root)if getattr(a,'python_source_root',None)else None)
 
 
-def _frontend_choice(src: Path, out_dir: Path | None, requested: str, *, entrypoint=None, input_shapes=None):
+def _model_overrides(a: argparse.Namespace) -> dict:
+    if getattr(a, 'train', False) and getattr(a, 'infer', False):
+        raise ValueError('--train and --infer cannot be combined')
+    ov = {}
+    if getattr(a, 'train', False):
+        ov['mode'] = 'training'
+    elif getattr(a, 'infer', False):
+        ov['mode'] = 'inference'
+    for attr, key in (
+        ('loss', 'loss'),
+        ('optimizer', 'optimizer'),
+        ('lr', 'learning_rate'),
+        ('steps', 'steps'),
+        ('clip_grad_norm', 'clip_grad_norm'),
+        ('dropout', 'dropout'),
+        ('prepare', 'prepare'),
+        ('autograd_functions', 'autograd_functions'),
+    ):
+        val = getattr(a, attr, None)
+        if val is not None:
+            ov[key] = val
+    if getattr(a, 'allow_inplace', False):
+        ov['allow_inplace'] = True
+    return ov
+
+
+def _frontend_choice(src: Path, out_dir: Path | None, requested: str, *,
+                     entrypoint=None, input_shapes=None, model_overrides: bool = False):
     from openassembler.repository import select_frontend
     return select_frontend(src, out_dir or (Path(src).resolve() / "output"), requested,
-                           entrypoint=entrypoint, input_shapes=input_shapes)
+                           entrypoint=entrypoint, input_shapes=input_shapes,
+                           model_overrides=model_overrides)
 
 
 def _model_compile_opts(a: argparse.Namespace) -> dict:
@@ -70,6 +98,7 @@ def _model_compile_opts(a: argparse.Namespace) -> dict:
         raise ModelError('native model workers use --budget as their hard stage watchdog; omit --job-timeout')
     return {'verify': a.verify, 'dry_run': a.dry_run, 'no_sass': a.no_sass,
             'entrypoint': a.entrypoint, 'input_shapes': a.input_shapes,
+            'overrides': _model_overrides(a),
             'backend': a.build_backend or a.backend, 'host': a.build_host or a.host,
             'gpu': a.build_gpu or a.gpu,
             'budget': a.build_budget if a.build_budget is not None else a.budget}
@@ -228,14 +257,15 @@ def cmd_init(a: argparse.Namespace) -> int:
         "math": base.get("math", "fp32"),
         "mode": scaf.get("mode", base.get("mode", "inference")),
         "loss": scaf.get("loss", "mse"),
-        "build_backend": "modal",
     }
+    if getattr(a, "backend", None):
+        cfg["build_backend"] = a.backend
     if base.get("input_dtypes"):
         cfg["input_dtypes"] = base["input_dtypes"]
     if base.get("input_ranges"):
         cfg["input_ranges"] = base["input_ranges"]
     for key in ("ignore_index", "label_smoothing", "output_key", "output_index",
-                "dropout", "prepare", "autograd_functions", "optimizer",
+                "dropout", "prepare", "autograd_functions", "clip_grad_norm", "optimizer",
                 "learning_rate", "momentum", "weight_decay", "beta1", "beta2", "epsilon", "lr_schedule"):
         if scaf.get(key) is not None:
             cfg[key] = scaf[key]
@@ -248,7 +278,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     if base.get("factory_kwargs") or scaf.get("factory_kwargs"):
         cfg["factory_kwargs"] = base.get("factory_kwargs") or scaf.get("factory_kwargs")
 
-    toml_text = config_text(cfg)
+    toml_text = config_text(cfg, minimal=True)
 
     scaffolded_kernels: list[str] = []
     skipped_kernels: list[str] = []
@@ -280,6 +310,7 @@ def cmd_init(a: argparse.Namespace) -> int:
     else:
         action = "dry run: would write" if a.dry_run else "wrote"
         print(f"{action} {dest} ({cfg['entrypoint']}:{cfg['factory']}, mode={cfg['mode']}, shapes={cfg['input_shapes']})")
+        print("note: openassembler.toml is optional when auto-discovery succeeds; edit only keys you want to override.")
         if a.dry_run:
             print(toml_text, end="")
         for item in preflight.get("info", []):
@@ -303,8 +334,10 @@ def cmd_compile(a: argparse.Namespace) -> int:
     from openassembler import project
     from openassembler.transport import TransportError
     from openassembler.workflow import output_dir
+    overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
-                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
+                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
+                                             model_overrides=bool(overrides))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository
         return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a))
@@ -460,9 +493,15 @@ def cmd_run(a: argparse.Namespace) -> int:
         a.run_kernel = a.kernel
         if a.backend in (None, 'auto'):
             import json as _json
+            import platform as _platform
             configured = _json.loads((model_output / 'model.json').read_text()).get('config', {})
-            if configured.get('build_backend') in ('modal', 'ssh'):
-                a.backend = configured['build_host'] if configured['build_backend'] == 'ssh' else 'modal'
+            cfg_backend = configured.get('build_backend', 'auto')
+            if cfg_backend == 'ssh':
+                a.backend = configured['build_host']
+            elif cfg_backend in ('modal', 'local'):
+                a.backend = cfg_backend
+            else:
+                a.backend = 'local' if _platform.system() == 'Linux' else 'modal'
 
         try:
             return run_command(_run_opts(a, str(model_output / 'repository-native')))
@@ -512,8 +551,10 @@ def cmd_cnr(a: argparse.Namespace) -> int:
 
     if getattr(a, "skip_verify_replay", False) and not a.verify:
         raise ValueError("--skip-verify-replay requires --verify")
+    overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
-                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
+                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
+                                             model_overrides=bool(overrides))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
         if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
@@ -538,9 +579,16 @@ def cmd_cnr(a: argparse.Namespace) -> int:
             return 1
         a.run_kernel = None
         if a.backend in (None, 'auto'):           # follow [model] build_backend, as the model run did
+            import platform as _platform
             from openassembler.modelfront.frontend import load_config
             configured = load_config(root)
-            a.backend = configured['build_host'] if configured['build_backend'] == 'ssh' else configured['build_backend']
+            cfg_backend = configured.get('build_backend', 'auto')
+            if cfg_backend == 'ssh':
+                a.backend = configured['build_host']
+            elif cfg_backend in ('modal', 'local'):
+                a.backend = cfg_backend
+            else:
+                a.backend = 'local' if _platform.system() == 'Linux' else 'modal'
         return run_command(_run_opts(a, str(out / 'repository-native')))
     if plan is not None and not plan.has_native and not a.compile_commands:
         from openassembler.repository import native_error
@@ -815,6 +863,28 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
+    pc.add_argument('--train', action='store_true',
+                    help='override model mode to training without editing openassembler.toml')
+    pc.add_argument('--infer', action='store_true',
+                    help='override model mode to inference without editing openassembler.toml')
+    pc.add_argument('--loss', choices=('mse', 'cross_entropy'), default=None,
+                    help='override model training loss (mse or cross_entropy)')
+    pc.add_argument('--optimizer', choices=('sgd', 'adam', 'adamw'), default=None,
+                    help='override model training optimizer (sgd, adam, or adamw)')
+    pc.add_argument('--lr', type=float, default=None, metavar='FLOAT',
+                    help='override learning rate for native model training')
+    pc.add_argument('--steps', type=int, default=None, metavar='INT',
+                    help='override number of native model iterations/steps')
+    pc.add_argument('--clip-grad-norm', type=float, default=None, metavar='FLOAT',
+                    help='override global L2 gradient norm clipping threshold for native model training')
+    pc.add_argument('--dropout', choices=('error', 'eval', 'rng'), default=None,
+                    help='override Dropout handling for native model capture (error, eval, or rng)')
+    pc.add_argument('--allow-inplace', action='store_true',
+                    help='override allow_inplace=true for native model capture')
+    pc.add_argument('--prepare', choices=('strict', 'auto_cpu_fp32'), default=None,
+                    help='override model preparation policy (strict or auto_cpu_fp32)')
+    pc.add_argument('--autograd-functions', choices=('error', 'differentiate'), default=None,
+                    help='override custom torch.autograd.Function policy (error or differentiate)')
     pc.add_argument("-o", "--out", default=None, metavar="NAME",
                     help="output name for a single file: output/cubin/NAME.cubin + output/sass/NAME.sass "
                          "(default: the source file's stem)")
@@ -905,6 +975,8 @@ def build_parser() -> argparse.ArgumentParser:
     pinit.add_argument("--entrypoint", metavar="FILE:FACTORY", default=None, help="override model entrypoint and factory")
     pinit.add_argument("--input-shapes", type=_parse_shapes_option, metavar="JSON", default=None,
                        help="override input shapes JSON, e.g. '[[4, 16]]'")
+    pinit.add_argument("--backend", default=None, metavar="auto|local|modal|user@host",
+                       help="optional default build_backend to record in openassembler.toml")
     pinit.add_argument("--force", action="store_true", help="overwrite an existing openassembler.toml")
     pinit.add_argument("--scaffold-kernels", action="store_true",
                        help="opt-in: generate @kernel stub templates for detected Triton/Numba kernels (never overwrites)")

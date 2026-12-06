@@ -75,8 +75,9 @@ def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
 **Not supported:** classes, arbitrary function or library calls, recursion,
 dynamic allocation, containers at runtime, f16/f64 scalar arithmetic, dynamic
 `range` steps, and automatic parallelization. A function that uses `tid_x()` and
-friends without `@kernel` is reported by `inspect` and `compile`, as are Numba and
-Triton kernels (which must be translated).
+friends without `@kernel` is reported by `inspect` and `compile`, as are Numba
+(`@cuda.jit`) and Triton (`@triton.jit`) kernels (`openassembler init REPO --scaffold-kernels`
+writes starter `@kernel` stubs under `oa_kernels/` to translate them).
 
 ## PTX
 
@@ -114,10 +115,15 @@ nvcc parses and optimizes the source (OA does not replace nvcc's C++ frontend);
 the resulting PTX must stay within the PTX subset above. The source's directory is
 on the include path; add `-I DIR` and `--nvcc-flag=...` as needed. Use
 `extern "C"` for predictable entry names or pass the mangled name with `--kernel`.
-Host code, CMake projects and launch sites are not compiled or rewritten.
-OpenAssembler defines `OPENASSEMBLER=1` for nvcc. `--verify` compares the SASS with
-the PTX interpreter bit for bit, except that kernels using approximate instructions
-(`.approx`, `div.full`) may differ by a few ulps.
+PyTorch C++ extension `.cu` files (`#include <torch/extension.h>`, `ATen/...`,
+`c10/...`, `pybind11/...`, `AT_DISPATCH_*`, `TORCH_CHECK`, `<<<...>>>`,
+`PYBIND11_MODULE`) are supported automatically: `cppfront` supplies stub headers
+and masks host-only blocks in `#if 0 ... #endif` with `#line` preserved so
+`__global__`/`__device__` kernels compile directly and report exact original line
+numbers on errors. Host code, CMake projects and launch sites are not compiled or
+rewritten. OpenAssembler defines `OPENASSEMBLER=1` for nvcc. `--verify` compares
+the SASS with the PTX interpreter bit for bit, except that kernels using
+approximate instructions (`.approx`, `div.full`) may differ by a few ulps.
 
 ## Launching a kernel
 

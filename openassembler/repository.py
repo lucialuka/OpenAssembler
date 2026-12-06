@@ -140,7 +140,8 @@ def native_candidates(path: Path, out_dir: Path | None = None) -> tuple[project.
 
 
 def select_frontend(path: Path, out_dir: Path, requested: str = "auto", *,
-                    entrypoint: str | None = None, input_shapes: list | None = None) -> tuple[str, Path | None, RepositoryPlan | None]:
+                    entrypoint: str | None = None, input_shapes: list | None = None,
+                    model_overrides: bool = False) -> tuple[str, Path | None, RepositoryPlan | None]:
     """Return ``(native|model, model_root, plan)``.
 
     ``auto`` selects a configured or discovered model, otherwise static native
@@ -155,9 +156,9 @@ def select_frontend(path: Path, out_dir: Path, requested: str = "auto", *,
     if requested not in {"auto", "native", *APPLICATION_FRONTENDS}:
         raise project.ProjectError(f"unknown frontend {requested!r}; use auto, native, model, or torch")
     path = Path(path).resolve()
-    overrides = entrypoint is not None or input_shapes is not None
+    overrides = entrypoint is not None or input_shapes is not None or bool(model_overrides)
     if overrides and requested == 'native':
-        raise project.ProjectError('--entrypoint/--input-shapes select a model; omit --frontend native')
+        raise project.ProjectError('model flags (--entrypoint/--input-shapes/--train/...) select a model; omit --frontend native')
     if not path.is_dir():
         if requested in APPLICATION_FRONTENDS or overrides:
             raise project.ProjectError("model frontend requires a repository directory")

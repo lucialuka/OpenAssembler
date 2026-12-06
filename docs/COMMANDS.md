@@ -18,10 +18,13 @@ SSH, or on Modal (`modal setup` once).
 
 A repository with `[model]` in `openassembler.toml` automatically uses the native
 model frontend; `--frontend model` or `--frontend torch` explicitly selects it.
-Without that file, static model discovery can infer a model and exact shapes for
-FP32 forward inference. It saves a reproducible contract inside the output bundle
-without editing the source repository. This does not compile arbitrary Python
-training programs. See [automatic model discovery](MODELS.md#selecting-the-model).
+Without that file, static model discovery infers the model, exact input shapes/dtypes,
+and (when a training script is present) training mode, loss, optimizer, learning-rate
+schedule, output selector, and ergonomics flags without executing user code. It saves
+a reproducible contract (`inferred-openassembler.toml` and `model-discovery.json`)
+inside the output bundle without editing the source repository. Host training scripts
+are never compiled or executed; OpenAssembler builds its own native GPU step from the
+contract. See [automatic model discovery](MODELS.md#selecting-the-model).
 See [MODELS.md](MODELS.md) for configuration,
 operator/numerical/shape scope and the Python API. All workload GPU kernels are OA
 artifacts on local, Modal and SSH workers. `--frontend triton`, `--frontend inductor`
@@ -51,6 +54,8 @@ run examples/native_model --backend user@a100 --verify-application
 | `openassembler --help` | List the top-level commands. |
 | `openassembler --version` | Print the installed OpenAssembler version. |
 | `[SRC]` / `compile [SRC]` / `compiler [SRC]` | Compile discovered OA kernels or a configured/inferred native Python model graph. |
+| `inspect [SRC] [--preflight] [--json]` | Inspect repository coverage, traps, blockers, and optional CPU FX preflight without using a GPU. |
+| `init [SRC] [options]` | Scaffold an editable `openassembler.toml` (and optional `@kernel` stubs for Triton/Numba) from static discovery. |
 | `gemm ...` | Generate and compile a checked native A100 FP16/BF16 GEMM. |
 | `rowwise ...` | Generate and compile cooperative native FP32 softmax or LayerNorm. |
 | `run [PATH]` | Execute existing kernel cubins or replay a bundled OA-native model. |
@@ -73,16 +78,51 @@ Every parser level accepts `-h` / `--help`, including
 requires `run`. Flags belong after their command, for example
 `compile kernel.ptx --verify`.
 
-## `inspect`: static repository coverage
+## `inspect`: static repository coverage and preflight
 
-`inspect [SRC] [--json]` defaults to the current directory and
-never imports user code, compiles, or contacts a GPU. It reports the selected
-frontend, native kernel candidates, other files with skip reasons, and build
-system hints. `--json` emits the complete inventory. Exit 0 means a configured
-model, an inferred model contract, or native candidate was found; exit 1 means
-none was ready or inspection failed. `model_discovery` in JSON includes model
-candidates, exact shape/constructor evidence, scope, and unresolved ambiguity.
-This is discovery, not proof that every source construct is compilable.
+`inspect [SRC] [--preflight] [--json]` defaults to the current directory and
+never compiles or contacts a GPU. Without `--preflight`, it never imports user
+code; it reports the selected frontend, native kernel candidates, other files
+with skip reasons, warnings, and build system hints.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--preflight` | Off | Run static AST preflight (scaffolding contract, `ADAM_ZERO_GRAD_BIAS_TRAP`, unregistered `autograd.Function`, `Dropout(p>0)`, `inplace=True`, PyTorch extension `.cu` auto-isolation info, foreign Triton/Numba kernels, hard blockers such as `while` loops or unsupported ops) plus live CPU FX preflight (`fx_preflight`) when `torch` is installed in the active environment. |
+| `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set). |
+
+Exit 0 means a configured model, an inferred/scaffolded model contract, or a
+native kernel candidate was found with no preflight blockers; exit 1 means none
+was ready, preflight found blockers, or inspection failed. `model_discovery` in
+JSON includes model candidates, exact shape/constructor evidence, scaffolding
+hints, scope, and unresolved ambiguity. This is discovery and preflight, not
+full proof that every source construct compiles on the GPU.
+
+## `init`: scaffold `openassembler.toml` and `@kernel` stubs
+
+```sh
+init my_repo --dry-run
+init my_repo
+init my_repo --scaffold-kernels --force
+```
+
+`init [SRC]` defaults to the current directory and scaffolds a minimal editable
+`openassembler.toml` (omitting default boilerplate) from static discovery and
+preflight without touching model source files. Because zero-TOML builds already
+save `output/inferred-openassembler.toml` and partial `openassembler.toml` files
+auto-complete missing fields from discovery, `init` is optional—use it when you
+want to pin, inspect, or edit settings, add `[[model.custom_ops]]`, or scaffold
+`@kernel` templates for Triton/Numba kernels.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `-o FILE`, `--out FILE`, `--output FILE` | `SRC/openassembler.toml` | Destination TOML path. |
+| `--entrypoint FILE:FACTORY` | Discovered | Override model entrypoint and factory. |
+| `--input-shapes JSON` | Discovered | Override exact input shapes, e.g. `'[[4, 16]]'`. |
+| `--backend MODE` | `modal` (or discovered) | Set `build_backend` in the scaffolded TOML (`auto`, `local`, `modal`, or `user@host`). |
+| `--force` | Off | Overwrite an existing `openassembler.toml`. |
+| `--scaffold-kernels` | Off | Emit editable `openassembler.pyfront` `@kernel` starter stubs under `oa_kernels/` for detected `@triton.jit` / `@cuda.jit` files (existing stub files are never overwritten). |
+| `--json` | Off | Print the scaffolded config, TOML text, warnings, info, and scaffolded kernel paths as JSON. |
+| `--dry-run` | Off | Print what would be written without creating or modifying files. |
 
 A literal existing source path is also accepted directly:
 `my_repo --backend modal --verify`. This is exactly `compile
@@ -147,16 +187,22 @@ welcome screen and return the last command's exit status.
 
 The [indexed language-model example](../examples/native_language_model/openassembler.toml)
 uses the ordinary `compile PATH --verify` and saved `run PATH --verify` route.
-Model config now accepts per-input `f32`/`i64`/`bool`, integer verification
-`input_ranges`, `loss="cross_entropy"`, `optimizer="adam"`/`"adamw"`,
-`beta1`, `beta2`, `epsilon`, `weight_decay` and optional `optimizer_fusion`.
+Model config accepts per-input `f32`/`i64`/`bool`, integer verification
+`input_ranges`, `factory_config`, `loss="mse"`/`"cross_entropy"` (rank-2+
+`[..., classes]` logits with optional `ignore_index` and `label_smoothing`),
+`output_key`/`output_index`, `dropout` (`"error"`/`"eval"`/`"rng"`),
+`allow_inplace`, `prepare` (`"strict"`/`"auto_cpu_fp32"`), `autograd_functions`,
+`clip_grad_norm` (positive finite global L2 norm clip),
+`optimizer="sgd"`/`"adam"`/`"adamw"`, `beta1`, `beta2`, `epsilon`,
+`weight_decay`, `lr_schedule`, and optional `optimizer_fusion`.
 SGD also accepts `momentum`, `dampening`, `nesterov` and `maximize`; Adam/AdamW
-accept `amsgrad` and `maximize`. Nondefault optimizer policies require direct
-execution, and AMSGrad requires split updates. See the
-[optimizer policy contract](MODELS.md).
-See [the exact contracts](MODELS.md). Embedding indices and
-cross-entropy labels are range-checked on the device: out-of-range rows become
-NaN and the runtime raises at its next call or `synchronize()`.
+accept `amsgrad` and `maximize`. Nondefault optimizer policies, `lr_schedule`,
+`dropout = "rng"`, and `clip_grad_norm` require direct execution, and AMSGrad
+requires split updates. See [MODELS.md](MODELS.md) for the complete model and
+optimizer contract.
+Embedding indices and cross-entropy labels are range-checked on the device:
+out-of-range rows become NaN and the runtime raises at its next call or
+`synchronize()`.
 
 
 ```sh
@@ -175,23 +221,36 @@ tracked/non-ignored files and recognizes kernel sources; output paths mirror
 the source tree. A directory build does not accept a single output name.
 
 A `[model]` configuration selects native Python graph capture automatically.
-Without one, unambiguous model classes/factories and source example shapes select
-FP32 forward inference. Successful builds include `inferred-openassembler.toml`
-and `model-discovery.json` under the selected output root. Missing or ambiguous
-models/shapes can be resolved without creating a configuration file:
+A partial `openassembler.toml` (for example containing only `[[model.custom_ops]]`
+or `[model]\nsteps = 9`) automatically fills in missing fields from static
+discovery without overwriting explicit TOML keys; a complete TOML naming both
+`entrypoint` and `input_shapes` never injects scaffolding. Without any TOML,
+static discovery infers the model, shapes/dtypes (including `DataLoader`,
+`TensorDataset`, custom `Dataset`, and dict batches), and (when a training
+script is present) training mode, loss, optimizer, learning-rate schedule,
+`clip_grad_norm`, output selector, and ergonomics flags without executing user
+code. Successful inferred builds save `inferred-openassembler.toml` and
+`model-discovery.json` under the selected output root without touching the
+source tree. Missing, ambiguous, or overridden settings can also be passed on
+the command line without creating a configuration file:
 
 ```sh
 compile my_repo --entrypoint models/net.py:Net --input-shapes '[[128,64]]' --backend modal --verify
+compile my_repo --train --loss cross_entropy --optimizer adamw --lr 0.005 --steps 5 --clip-grad-norm 1.0 --backend modal --verify
 cnr my_repo --entrypoint models/net.py:Net --input-shapes '[[128,64]]' --backend user@a100 --verify
 ```
 
 `--entrypoint FILE:FACTORY` names a repository-relative Python file and callable
-function/class. `--input-shapes JSON` supplies one positive integer shape per
-FP32 input. Both options also override an explicit model configuration without
-editing it, and reject `--frontend native`. `cnr` accepts the same model options
-as `compile`; `run` uses the saved contract and does not rediscover or compile.
-Discovery never guesses batch sizes, changes precision, or compiles host training
-loops/objectives/optimizers. See the [discovery contract](MODELS.md#selecting-the-model).
+function/class (or `FILE` when unambiguous). `--input-shapes JSON` supplies one
+positive integer shape per input. All model override flags (`--entrypoint`,
+`--input-shapes`, `--train`/`--infer`, `--loss`, `--optimizer`, `--lr`,
+`--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`, `--prepare`,
+`--autograd-functions`) override discovery and `openassembler.toml` without
+editing files, and reject single files or `--frontend native` (`--train` and
+`--infer` are mutually exclusive). `cnr` accepts the same model options as
+`compile`; `run` uses the saved contract and does not rediscover or compile.
+Host training scripts are never executed or lowered to GPU code; see the
+[discovery contract](MODELS.md#selecting-the-model).
 
 For explicit FP16-RNE linear training, `tensor_packing = "dual"` opts into
 per-iteration pack reuse and bounded matrix tails; see
@@ -231,7 +290,19 @@ These options are also accepted by `cnr`.
 | `--build-gpu GPU` | Model configuration | Requested Modal GPU for native model capture. Actual returned hardware is recorded separately. |
 | `--build-budget SECONDS` | Shared `--budget` / configuration | Override only compilation time budget. |
 | `--dry-run` | Off | Plan native compilation or model capture, without writing outputs, uploading sources or running workloads. `cnr` plans both stages. |
-| `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
+| `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
+| `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
+| `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
+| `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
+| `--loss MODE` | Discovered / TOML | Override loss function: `mse` or `cross_entropy`. |
+| `--optimizer NAME` | Discovered / TOML | Override optimizer: `sgd`, `adam`, or `adamw`. |
+| `--lr FLOAT` | Discovered / TOML | Override base `learning_rate`. |
+| `--steps INT` | Discovered / TOML | Override training verification/replay `steps` (1–1000). |
+| `--clip-grad-norm FLOAT` | Discovered / TOML | Enable/override pure-OA global L2 gradient norm clipping (finite positive float; requires training mode and `execution = "direct"`). |
+| `--dropout MODE` | Discovered / TOML | Override training dropout policy: `error`, `eval`, or `rng`. |
+| `--allow-inplace` | Off (or discovered / TOML) | Set `allow_inplace = true` to lower `inplace=True` activations and `+=`/`-=`/`*=`/`/=` in SSA form. |
+| `--prepare MODE` | `strict` (or TOML) | Override factory preparation: `strict` or `auto_cpu_fp32`. |
+| `--autograd-functions MODE` | `error` (or discovered / TOML) | Override custom `torch.autograd.Function` policy: `error` or `differentiate`. |
 
 For scalar kernels, `safe` uses conservative in-order scheduling; `mined`
 uses dependency-distance stall selection; `sched` adds list scheduling; `opt`
@@ -557,12 +628,13 @@ def check(b):                                # launch/ref.py
 
 When the repository has a `[model]`, `compile REPO` also builds its kernels, and
 `run REPO --spec SPEC` / `cnr REPO --spec SPEC` launch them from that build (on the
-backend the model was built for unless `--backend` says otherwise).
+backend the model was built for unless `--backend` says otherwise; `build_backend = "auto"`
+resolves to `local` on Linux and `modal` on macOS/other platforms).
 
 ## `spec`: write a starting launch spec
 
 ```bash
-openassembler spec REPO --kernel bias_gelu --set rows=32 cols=128 -o launch/bias_gelu.json
+openassembler spec REPO --kernel bias_gelu --set rows=32 cols=128 --with-reference -o launch/bias_gelu.json
 ```
 
 Reads a compiled kernel's signature (from `REPO/output/repository-native`,
@@ -572,7 +644,10 @@ parameters (element types from the Python annotations or CUDA C pointer types,
 launch of 256-thread blocks over that count, and `compare` set to the output-named
 arrays (`out`, `output`, `result`, `y`, ...). Parameters without a value get a
 placeholder and are listed in a `_todo` field. `--kernel` picks one of several
-compiled kernels; `-o`/`--output` writes a file instead of printing.
+compiled kernels; `-o`/`--output` writes a file instead of printing;
+`--with-reference` (opt-in) emits an editable `reference.py` template next to the
+spec and links `"reference": "reference.py:check"` without overwriting an
+existing `reference.py`.
 
 ## `cnr`: compile and run OA artifacts
 
@@ -581,10 +656,13 @@ cnr examples/vector_add.py --spec examples/run_spec.json --backend modal --out-d
 cnr examples/vector_add.cu --backend user@host --out-dir output_cnr
 cnr examples/div_by_const.ptx --verify --dry-run --out-dir output_cnr
 cnr examples/native_model --frontend model --verify --backend modal
+cnr examples/native_model --verify --skip-verify-replay --backend modal
 ```
 
-`SRC` defaults to the current directory. `cnr` accepts the compilation-option table and the shared
-execution-option table. Its `--kernel` restricts compilation; it runs only the
+`SRC` defaults to the current directory. `cnr` accepts the compilation-option table, the shared
+execution-option table, and `--skip-verify-replay` (requires `--verify`; for a native model,
+skips the redundant second-pass `run` replay when compile-time verification already passed).
+Its `--kernel` restricts compilation; it runs only the
 source/entry pairs successfully built by this invocation, not unrelated stale
 manifest entries. It does **not** expose `run`-only `--source`, `--from-results`,
 `--application`, `--app-arg`, or `--verify-application` flags.

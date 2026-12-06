@@ -28,6 +28,8 @@ class TrainingReplay:
         if any(s.get("kernel") in ("dropout_rng", "dropout_rng_backward")
                for s in (*plan.get("steps", []), *plan.get("backward", {}).get("steps", []))):
             raise ValueError("dropout_rng requires direct execution")
+        if plan.get("clip_grad_norm") is not None:
+            raise ValueError("clip_grad_norm requires direct execution")
         # Replay skips Runtime.forward's host validation of EmbeddingBag offsets.
         if plan.get("ragged_domains"):
             raise ValueError("EmbeddingBag offsets require direct execution")

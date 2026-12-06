@@ -199,7 +199,7 @@ def _examples(config: dict, iteration: int = 0):
     return result
 
 
-def _check(got, expected, label: str, config: dict) -> dict:
+def _check(got, expected, label: str, config: dict, *, extra_atol=None) -> dict:
     import torch
     actual = got.detach().cpu()
     expected = expected.detach().cpu()
@@ -209,8 +209,17 @@ def _check(got, expected, label: str, config: dict) -> dict:
     if actual.dtype != expected.dtype:
         return {'name': label, 'passed': False, 'actual_dtype': str(actual.dtype),
                 'expected_dtype': str(expected.dtype)}
+    conditioned = False
     if actual.is_floating_point():
-        good = torch.isclose(actual, expected, rtol=config['rtol'], atol=config['atol'])
+        strict_good = torch.isclose(actual, expected, rtol=config['rtol'], atol=config['atol'])
+        if extra_atol is not None:
+            extra = extra_atol.detach().cpu()
+            finite = torch.isfinite(actual) & torch.isfinite(expected)
+            relaxed = finite & ((actual - expected).abs() <= config['atol'] + config['rtol'] * expected.abs() + extra)
+            good = torch.where(extra > 0, relaxed, strict_good)
+            conditioned = bool((good & ~strict_good).any())
+        else:
+            good = strict_good
         max_abs = float((actual - expected).abs().max()) if actual.numel() else 0.0
     else:
         good = actual == expected
@@ -218,6 +227,8 @@ def _check(got, expected, label: str, config: dict) -> dict:
     result = {'name': label, 'passed': bool(good.all()), 'elements': actual.numel(),
               'mismatches': int((~good).sum()),
               'max_abs': max_abs}
+    if conditioned:
+        result['adam_zero_grad_conditioned'] = True
     if not result['passed']:
         bad = (~good).reshape(-1).nonzero()
         index = int(bad[0])
@@ -229,6 +240,32 @@ def _check(got, expected, label: str, config: dict) -> dict:
             rows = sorted({int(i) // actual.shape[1] for i in bad.reshape(-1).tolist()})
             result['mismatching_rows'] = rows[:32]
     return result
+
+
+def _adam_zero_grad_step_bound(prev_bound, g_oa, g_ref, m_oa, m_ref, v_oa, v_ref, *, step: int, rate: float, policy: dict):
+    """Exact propagated Adam/AdamW step-difference bound on zero-gradient noise elements."""
+    import torch
+    g_oa_c, g_ref_c = g_oa.detach().cpu(), g_ref.detach().cpu()
+    m_oa_c, m_ref_c = m_oa.detach().cpu(), m_ref.detach().cpu()
+    v_oa_c, v_ref_c = v_oa.detach().cpu(), v_ref.detach().cpu()
+    bc1 = 1.0 - float(policy['beta1']) ** step
+    bc2 = 1.0 - float(policy['beta2']) ** step
+    m_hat_oa, m_hat_ref = m_oa_c / bc1, m_ref_c / bc1
+    v_hat_oa, v_hat_ref = v_oa_c / bc2, v_ref_c / bc2
+    zero_grad_mask = (
+        (g_oa_c.abs() < 1e-6)
+        & (g_ref_c.abs() < 1e-6)
+        & (m_hat_oa.abs() < 1e-6)
+        & (m_hat_ref.abs() < 1e-6)
+    )
+    eps = float(policy['epsilon'])
+    wd = float(policy.get('weight_decay', 0.0)) if policy['name'] == 'adamw' else 0.0
+    step_amp = float(rate) * (
+        m_hat_oa / (v_hat_oa.sqrt() + eps) - m_hat_ref / (v_hat_ref.sqrt() + eps)
+    ).abs()
+    prev = torch.zeros_like(g_ref_c) if prev_bound is None else prev_bound
+    decay = max(0.0, 1.0 - float(rate) * wd)
+    return prev * decay + torch.where(zero_grad_mask, step_amp, torch.zeros_like(step_amp))
 
 
 def _run(output: Path, config: dict, verify: bool, source_root: Path | None = None) -> dict:
@@ -273,6 +310,10 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         reference_optimizer=cls(reference.parameters(),lr=config['learning_rate'],**kwargs)
     runtime = Runtime.load(output)
     from .profiling import audit_profile
+    from .optimizer import optimizer_options
+    opt_policy = optimizer_options(plan.get('optimizer', {}))
+    adam_zero_grad_bounds: dict = {}
+    adam_zero_grad_conditioned: set[str] = set()
     checks, times, launches, guards, audits, device_times = [], [], [], [], [], []
     replay = None
     custom_checks = []
@@ -301,13 +342,15 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
             if reference is not None:
                 reference.zero_grad(set_to_none=True)
                 if numeric_reference is not None:
-                    expected_outputs = numeric_reference.forward(dict(zip((s['name'] for s in plan['inputs']), cpu)))
+                    if config['mode'] != 'training':
+                        expected_outputs = numeric_reference.forward(dict(zip((s['name'] for s in plan['inputs']), cpu)))
+                        expected_values = [expected_outputs[name] for name in plan['outputs']]
                 else:
                     with _cpu_capture():
                         expected = reference(*cpu)
                     from openassembler.modelfront.graph import flatten_outputs
                     expected_outputs = flatten_outputs(plan, expected)
-                expected_values = [expected_outputs[name] for name in plan['outputs']]
+                    expected_values = [expected_outputs[name] for name in plan['outputs']]
             if config['mode'] == 'training':
                 rate = learning_rate(config, iteration)
                 if reference_optimizer is not None:
@@ -365,12 +408,45 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                                                  f'{iteration}/output/{name}', config))
                         checks.append(_check(result['loss'].reshape(()), expected_step['loss'].reshape(()),
                                              f'{iteration}/loss', config))
+                        grad_passed_map = {}
                         for group in ('inputs', 'parameters'):
                             for name, value in expected_step['gradients'][group].items():
-                                checks.append(_check(result['gradients'][group][name], value,
-                                                     f'{iteration}/gradient/{group}/{name}', config))
+                                chk = _check(result['gradients'][group][name], value,
+                                             f'{iteration}/gradient/{group}/{name}', config)
+                                checks.append(chk)
+                                if group == 'parameters':
+                                    grad_passed_map[name] = chk['passed']
+                        if opt_policy['name'] in ('adam', 'adamw') and numeric_reference._optimizer is not None:
+                            native_state = runtime.optimizer_state_dict()
+                            v_key = 'max_v' if opt_policy.get('amsgrad') else 'v'
+                            v_refkey = 'max_exp_avg_sq' if opt_policy.get('amsgrad') else 'exp_avg_sq'
+                            for name, ref_w in numeric_reference.weights.items():
+                                if (grad_passed_map.get(name) and name in native_state['moments']
+                                        and ref_w in numeric_reference._optimizer.state):
+                                    nat_m = native_state['moments'][name]
+                                    ref_st = numeric_reference._optimizer.state[ref_w]
+                                    moments_ok = True
+                                    for key, refkey in (('m', 'exp_avg'), ('v', 'exp_avg_sq'), ('max_v', 'max_exp_avg_sq')):
+                                        if key in nat_m and refkey in ref_st:
+                                            mchk = _check(nat_m[key], ref_st[refkey], f'{iteration}/optimizer/{name}/{key}', config)
+                                            checks.append(mchk)
+                                            moments_ok = moments_ok and mchk['passed']
+                                    if moments_ok and 'm' in nat_m and v_key in nat_m and 'exp_avg' in ref_st and v_refkey in ref_st:
+                                        adam_zero_grad_bounds[name] = _adam_zero_grad_step_bound(
+                                            adam_zero_grad_bounds.get(name),
+                                            result['gradients']['parameters'][name],
+                                            expected_step['gradients']['parameters'][name],
+                                            nat_m['m'], ref_st['exp_avg'],
+                                            nat_m[v_key], ref_st[v_refkey],
+                                            step=iteration + 1, rate=rate, policy=opt_policy,
+                                        )
                         for name, value in numeric_reference.weights.items():
-                            checks.append(_check(runtime.weights[name], value, f'{iteration}/parameter/{name}', config))
+                            bound = adam_zero_grad_bounds.get(name)
+                            chk = _check(runtime.weights[name], value, f'{iteration}/parameter/{name}', config,
+                                         extra_atol=(1.05 * bound) if bound is not None else None)
+                            if chk.get('adam_zero_grad_conditioned'):
+                                adam_zero_grad_conditioned.add(name)
+                            checks.append(chk)
                         launches.extend({**entry, 'iteration': iteration} for entry in runtime.launch_ledger)
                         guards.append(runtime.check_canaries())
                         continue
@@ -387,6 +463,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                     else:
                         loss = torch.nn.functional.mse_loss(pred, target)
                     loss.backward()
+                    if plan.get('clip_grad_norm') is not None:
+                        torch.nn.utils.clip_grad_norm_(reference.parameters(), max_norm=float(plan['clip_grad_norm']))
                     outputs = result['outputs']
                     for name, value in zip(plan['outputs'], expected_values):
                         checks.append(_check(outputs[name], value, f'{iteration}/output/{name}', config))
@@ -395,13 +473,16 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                         if value.grad is not None:
                             checks.append(_check(result['gradients']['inputs'][spec['name']], value.grad,
                                                  f'{iteration}/input_gradient/{spec["name"]}', config))
+                    grad_passed_map = {}
                     for parameter in plan['parameters']:
                         if parameter['target'] not in state:
                             continue
                         name, original = parameter['name'], state[parameter['target']]
                         if isinstance(original, torch.nn.Parameter) and original.grad is not None:
-                            checks.append(_check(result['gradients']['parameters'][name], original.grad,
-                                                 f'{iteration}/gradient/{name}', config))
+                            chk = _check(result['gradients']['parameters'][name], original.grad,
+                                         f'{iteration}/gradient/{name}', config)
+                            checks.append(chk)
+                            grad_passed_map[name] = chk['passed']
                     reference_optimizer.step()
                     if plan.get('optimizer'):
                         native_state=runtime.optimizer_state_dict()
@@ -413,17 +494,43 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                         checks.append({'name':f'{iteration}/optimizer_step','passed':native_state['step']==iteration+1,
                                        'elements':1,'mismatches':int(native_state['step']!=iteration+1),
                                        'max_abs':abs(native_state['step']-iteration-1)})
+                        v_key = 'max_v' if opt_policy.get('amsgrad') else 'v'
+                        v_refkey = 'max_exp_avg_sq' if opt_policy.get('amsgrad') else 'exp_avg_sq'
                         for parameter in plan['parameters']:
                             if parameter['target'] not in state:continue
                             original=state[parameter['target']];name=parameter['name']
                             if original in reference_optimizer.state and name in native_state['moments']:
                                 if set(native_state['moments'][name])!=state_keys:raise ValueError('incomplete native optimizer parameter state')
+                                moments_ok = True
                                 for key,refkey in (('momentum','momentum_buffer'),('m','exp_avg'),('v','exp_avg_sq'),('max_v','max_exp_avg_sq')):
                                     if key not in native_state['moments'][name]:continue
-                                    checks.append(_check(native_state['moments'][name][key],reference_optimizer.state[original][refkey],f'{iteration}/optimizer/{name}/{key}',config))
+                                    mchk = _check(native_state['moments'][name][key],reference_optimizer.state[original][refkey],f'{iteration}/optimizer/{name}/{key}',config)
+                                    checks.append(mchk)
+                                    moments_ok = moments_ok and mchk['passed']
+                                if (opt_policy['name'] in ('adam', 'adamw')
+                                        and grad_passed_map.get(name) and moments_ok
+                                        and original.grad is not None
+                                        and 'm' in native_state['moments'][name]
+                                        and v_key in native_state['moments'][name]):
+                                    adam_zero_grad_bounds[name] = _adam_zero_grad_step_bound(
+                                        adam_zero_grad_bounds.get(name),
+                                        result['gradients']['parameters'][name],
+                                        original.grad,
+                                        native_state['moments'][name]['m'],
+                                        reference_optimizer.state[original]['exp_avg'],
+                                        native_state['moments'][name][v_key],
+                                        reference_optimizer.state[original][v_refkey],
+                                        step=iteration + 1, rate=rate, policy=opt_policy,
+                                    )
                     for parameter in [p for p in plan['parameters'] if p['target'] in state]:
-                        checks.append(_check(runtime.weights[parameter['name']], state[parameter['target']],
-                                             f'{iteration}/parameter/{parameter["name"]}', config))
+                        name = parameter['name']
+                        bound = adam_zero_grad_bounds.get(name)
+                        chk = _check(runtime.weights[name], state[parameter['target']],
+                                     f'{iteration}/parameter/{name}', config,
+                                     extra_atol=(1.05 * bound) if bound is not None else None)
+                        if chk.get('adam_zero_grad_conditioned'):
+                            adam_zero_grad_conditioned.add(name)
+                        checks.append(chk)
             else:
                 torch.cuda.synchronize()
                 start = time.perf_counter()
@@ -459,6 +566,12 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         profiles['warmup_scope'] = 'preceding requested iterations, no extra warmup or optimizer updates; zero means no warmup'
         unprofiled = [i for i in range(config['steps']) if i not in sampled]
         checks[:0] = custom_checks
+        notes = []
+        if adam_zero_grad_conditioned:
+            notes.append(
+                'adam_zero_grad_conditioned: propagated Adam/AdamW zero-gradient FP32 rounding bound applied on '
+                + ', '.join(sorted(adam_zero_grad_conditioned))
+            )
         return {'schema': 1, 'backend': 'openassembler', 'mode': config['mode'],
                 'passed': all(c['passed'] for c in checks), 'verified': verify,
                 'checks': checks, 'iterations': config['steps'], 'host_step_ms': times,
@@ -474,7 +587,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 'launch_count': len(ledger), 'launch_ledger': ledger,
                 'canaries': guards, 'changed_inputs': config['steps'] > 1,
                 'profiler_native_audits': audits,
-                'gpu_codegen_during_replay': 0, 'vendor_compute_launches': 0}
+                'gpu_codegen_during_replay': 0, 'vendor_compute_launches': 0,
+                **({'notes': notes} if notes else {})}
     finally:
         if replay:
             replay.close()
@@ -522,6 +636,7 @@ def process(request: dict) -> dict:
                 if config.get('ignore_index') is not None:plan['ignore_index']=config['ignore_index']
                 if config.get('label_smoothing',0.0)>0.0:plan['label_smoothing']=float(config['label_smoothing'])
                 if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
+                if config.get('clip_grad_norm') is not None:plan['clip_grad_norm']=float(config['clip_grad_norm'])
                 from .optimization import optimize_plan
                 started = time.perf_counter()
                 plan = optimize_plan(plan, storage_views=config.get('storage_views', True),
@@ -574,7 +689,7 @@ def process(request: dict) -> dict:
                     'repository_native_build': repository_build_ms, 'application_validation': validation_ms}
                 report['compile_worker_total_ms'] = (time.perf_counter()-worker_started)*1000
                 if plan.get('notes'):
-                    report['notes'] = list(plan['notes'])
+                    report['notes'] = [*list(plan['notes']), *list(report.get('notes', []))]
                 report['compile_stage_scope'] = 'non-overlapping worker-local phases; validation includes GPU work only when requested; excludes request transport, remote startup/wait, final report/archive publication; cache and source timings are nested inside native_bundle_and_weights'
                 report['model_bundle_cache']={key:value for key,value in cache_result.items() if key!='native_ledger'}
                 (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))

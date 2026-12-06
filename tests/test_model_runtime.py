@@ -72,6 +72,9 @@ def test_omitting_optional_listings_preserves_native_cubin_bytes(compiled_bundle
 
 @pytest.mark.oracle
 def test_persistent_model_cache_revalidates_and_never_retains_ptxas_donors(tmp_path):
+    from openassembler import oracle
+    if not oracle.available("ptxas") or not oracle.available("nvdisasm"):
+        pytest.skip("native bundle integrity fixture needs CUDA toolkit")
     cache=tmp_path/'cache';first=tmp_path/'first';second=tmp_path/'second';repaired=tmp_path/'repaired'
     build_bundle(plan(),{},first,cache_dir=cache)
     miss=json.loads((first/'model-cache-result.json').read_text())

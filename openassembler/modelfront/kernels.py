@@ -386,6 +386,22 @@ def prepare(plan):
     for name in backward.get("grad_parameters", {}):
         kernel = emit_kernel("sgd", [specs[name]]*2, specs[name])
         kernels[kernel.name] = kernel
+    clip_norm = plan.get("clip_grad_norm")
+    if clip_norm is not None:
+        if (isinstance(clip_norm, bool) or type(clip_norm) not in (int, float)
+                or not math.isfinite(clip_norm) or float(clip_norm) <= 0.0):
+            raise ValueError("clip_grad_norm must be finite and positive")
+        grad_params = list(backward.get("grad_parameters", {}))
+        if grad_params:
+            scalar = {"shape": []}
+            for name in grad_params:
+                for k_spec in (
+                    emit_kernel("grad_norm_sq", [specs[name]], scalar),
+                    emit_kernel("clip_grad_scale", [specs[name], scalar], specs[name]),
+                ):
+                    kernels[k_spec.name] = k_spec
+            k_coef = emit_kernel("clip_grad_coef", [{"shape": [len(grad_params)]}], scalar, {"max_norm": float(clip_norm)})
+            kernels[k_coef.name] = k_coef
     from .optimizer import optimizer_options
     options = optimizer_options(plan.get("optimizer", {}))
     if options["name"] == "sgd" and options != {"name":"sgd"}:

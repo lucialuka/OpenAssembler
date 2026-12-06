@@ -77,9 +77,9 @@ and SSH setup, the first kernel and model, and troubleshooting.
 | Input | Compilation route |
 |---|---|
 | PTX | OpenAssembler parses admitted PTX and compiles it with the native backend. Best for customized MMA (Matrix Multiplication and Addition) operation |
-| Typed Python kernels | **Customized Kernel MUST use @kernel at the start.** The supported @kernel subset lowers to PTX, then uses the native backend. |
-| CUDA C/C++ device sources | nvcc emits PTX; OpenAssembler compiles the admitted PTX. Better for routine ML tasks.|
-| Python model repositories | Static discovery or an explicit model contract captures supported CPU PyTorch graphs and generates native kernels. |
+| Typed Python kernels | **Customized Python kernels use `@kernel` at the top level.** The supported `@kernel` subset lowers to PTX, then uses the native backend. |
+| CUDA C/C++ device sources | nvcc emits PTX; OpenAssembler compiles the admitted PTX. PyTorch C++ extension `.cu` host blocks (`torch/extension.h`, `PYBIND11_MODULE`, `<<<...>>>`) are isolated automatically. |
+| Python model repositories | Zero-config static discovery (including training contracts from `train.py`) or an optional `openassembler.toml` captures supported CPU PyTorch graphs and generates native kernels. |
 | Generated GEMM and rowwise kernels | Dedicated generators compile bounded shape and policy contracts. |
 
 These are bounded compiler contracts. Arbitrary Python programs, unsupported
@@ -92,18 +92,17 @@ does not use Triton, Inductor or vendor GPU fallback. See
 ## Build, inspect and run
 
 >[!NOTE]
->Make sure that all of the customized kernel (python) should start with: 
->``@kernel``
+>Most idiomatic PyTorch repositories (including training scripts, `nn.MultiheadAttention`, GQA, `Dropout`, `inplace=True`, `F.pad`, dataclass configs, 3-D cross-entropy with `ignore_index`/`label_smoothing`, and PyTorch extension `.cu` files) now build directly without writing `openassembler.toml` or editing source code: run `inspect /path/to/repo --preflight`, then `compile /path/to/repo --backend modal --verify` and `run /path/to/repo --backend modal --verify-application`.
 >
-> If you'd like to adjust (trust me, it is just a simple process and it will not take you long, just follow the instructions) your own arbitary (make sure it is bug free, tho OpenAssembler can also detect the bugs for you) ML repo so that it can be compiled and ran successfully by OpenAssembler, please visit [***Guide for Engineer***](docs/ML_REPO_GUIDE.md).
-> 
-> If you do not want to do the work, you can let your agent do the adjustment work for you, the prompt are in [***Prompt for Your Agent***](docs/ML_REPO_AGENT_PROMPT.md). 
+>For overrides (`openassembler init`, `openassembler.toml`), custom `@kernel` Python functions, and remaining limitations, see the [***Guide for Engineers***](docs/ML_REPO_GUIDE.md).
+>
+>To have a coding agent run preflight and make only minimal adjustments where needed, use the [***Prompt for Your Agent***](docs/ML_REPO_AGENT_PROMPT.md).
 
 After starting `openassembler`, use the same repository path across the workflow:
 
-    inspect /path/to/repo --json
+    inspect /path/to/repo --preflight
     compile /path/to/repo --backend modal --verify
-    run /path/to/repo --backend modal
+    run /path/to/repo --backend modal --verify-application
 
 Use cnr to compile and run in one command. The compile step writes a manifest,
 cubins, and readable SASS listings by default. Model bundles also save their

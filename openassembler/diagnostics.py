@@ -27,9 +27,30 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
         configured = plan.application_frontend == "openassembler"
         discovery = plan.model_discovery
         systems = list(plan.build_systems)
+        complete_toml = False
+        if configured and plan.application_config is not None:
+            try:
+                toml_model = tomllib.loads(plan.application_config.read_text()).get("model")
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                toml_model = None
+            complete_toml = (
+                isinstance(toml_model, dict)
+                and bool(toml_model.get("entrypoint"))
+                and bool(toml_model.get("input_shapes"))
+            )
+            if not complete_toml and not discovery:
+                from openassembler.modelfront.discovery import discover_model
+                ep = toml_model.get("entrypoint") if isinstance(toml_model, dict) else None
+                if isinstance(ep, str) and isinstance(toml_model.get("factory"), str) and ":" not in ep:
+                    ep = f"{ep}:{toml_model['factory']}"
+                shapes = toml_model.get("input_shapes") if isinstance(toml_model, dict) else None
+                try:
+                    discovery = discover_model(source, list(plan.files), entrypoint=ep, input_shapes=shapes)
+                except ValueError as exc:
+                    discovery = {"ready": False, "error": str(exc)}
     elif source.is_file():
         classes = [project.classify(source, source.name)]
-        configured, systems = False, []
+        configured, complete_toml, systems = False, False, []
         discovery = {}
     else:
         raise project.ProjectError(f"source does not exist: {source}")
@@ -41,6 +62,11 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
     skipped = [
         {"path": c.rel, "reason": c.skip_reason} for c in classes if not c.language
     ]
+    ready = (
+        complete_toml
+        or bool(discovery.get('ready'))
+        or (bool(candidates) and not configured and not discovery.get('candidates'))
+    )
     return {
         "schema": 1,
         "openassembler": __version__,
@@ -52,13 +78,13 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
         "other_files": skipped,
         "warnings": [f"{c.rel}: {w}" for c in classes for w in getattr(c, "warnings", [])],
         "counts": dict(Counter(c.language or "other" for c in classes)),
-        "ready_for_capture_or_compilation": configured or bool(discovery.get('ready')) or (bool(candidates) and not discovery.get('candidates')),
+        "ready_for_capture_or_compilation": ready,
         "contract": "Static discovery only; compilation and numerical verification determine support. "
         "Host programs and arbitrary build systems are not automatically lowered. "
         "GPU execution uses OA-generated cubins; vendor fallback is disabled.",
         "next_step": (
             "compile --verify"
-            if configured or discovery.get('ready') or (candidates and not discovery.get('candidates'))
+            if ready
             else discovery.get('error') or "Add a model with example inputs, Python @kernel, CUDA __global__, or PTX .entry."
         ),
     }

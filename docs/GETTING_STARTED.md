@@ -84,8 +84,8 @@ run examples/native_model --backend modal --verify-application
 
 This captures a small residual MLP, compiles OA kernels for forward, backward,
 MSE and SGD, trains three steps and compares outputs, gradients and parameters
-with a CPU reference. For your own repository, start with `inspect PATH --json`,
-then see [MODELS.md](MODELS.md).
+with a CPU reference. For your own repository, start with `inspect PATH --preflight`,
+then see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md) and [MODELS.md](MODELS.md).
 
 ## Troubleshooting
 

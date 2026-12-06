@@ -28,31 +28,41 @@ example_inputs = (torch.randn(17, 8),)
 Inside the `openassembler` shell:
 
 ```text
-inspect /path/to/repo --json
+inspect /path/to/repo --preflight
 cnr /path/to/repo --backend modal --verify
-run /path/to/repo --backend modal
+run /path/to/repo --backend modal --verify-application
 ```
 
-`--verify` compares outputs (and, for training, gradients and parameters) with a
-CPU reference. `run` replays the saved bundle; it never recompiles, so compile
-again after editing the model.
+`--verify` compares outputs (and, for training, gradients, weights, optimizer state, and custom
+ops) with a CPU reference. `run` replays the saved bundle; it never recompiles, so compile again
+after editing the model.
 
 ## Selecting the model
 
-- **Automatic discovery** reads source ASTs without importing your code. It finds
-  `nn.Module` classes (including aliases, local inheritance, package re-exports and
-  `src/` layouts) and simple factories, and takes exact FP32 shapes from
-  `example_input(s)` or direct calls with `torch.randn/rand/zeros/ones/empty`.
-  Literal constructor arguments are kept. It compiles **forward inference with
-  synthetic FP32 inputs**; it does not infer your training loop, data or optimizer.
-  A successful build saves `output/inferred-openassembler.toml` and
-  `output/model-discovery.json` so you can copy and edit the contract.
-- **Ambiguity** (several models or shapes, or no shape in the source) needs an
-  explicit choice for one command:
-  `compile REPO --entrypoint models/net.py:Net --input-shapes '[[128,64]]' --backend modal --verify`.
-- **Explicit configuration** in `openassembler.toml` is required for training,
-  integer/Boolean inputs, losses, optimizers and the FP16 matrix mode.
-  `--frontend model` (alias `torch`) forces the model route; `--frontend native`
+- **Automatic discovery** reads source ASTs without importing or executing your code. It finds
+  `nn.Module` classes (including aliases, local inheritance, package re-exports, `src/` layouts,
+  and `@dataclass` / `SimpleNamespace` config constructors) and factories, and inspects
+  `example_input(s)`, direct calls, `DataLoader`/`TensorDataset`/custom `Dataset`/dict batches,
+  and `train.py` loops to infer exact input shapes, `f32`/`i64`/`bool` dtypes and ranges,
+  training mode, loss (`mse` or `cross_entropy` with `ignore_index` / `label_smoothing`),
+  optimizer (`sgd`/`adam`/`adamw`), `lr_schedule`, `clip_grad_norm`, `output_key`/`output_index`,
+  `dropout`, `allow_inplace`, and `autograd_functions`. Host scripts are never compiled or
+  executed; OpenAssembler builds its own native GPU step from the inferred contract and saves
+  `output/inferred-openassembler.toml` and `output/model-discovery.json` without editing the
+  source repository.
+- **Preflight and scaffolding:** `inspect REPO --preflight` checks discovered contracts, traps
+  (`ADAM_ZERO_GRAD_BIAS_TRAP`), unregistered `autograd.Function`s, `Dropout(p>0)`, `inplace=True`,
+  PyTorch C++ extension `.cu` files, foreign Triton/Numba kernels, hard blockers, and (when
+  `torch` is installed locally) a CPU FX trace. `init REPO [--backend modal]` writes a minimal
+  editable `openassembler.toml` (add `--scaffold-kernels` to create starter `@kernel` stubs for
+  Triton/Numba kernels).
+- **Overrides without editing files:** pass `--entrypoint`, `--input-shapes`, `--train`/`--infer`,
+  `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`,
+  `--prepare`, or `--autograd-functions` on `compile` / `cnr`.
+- **Partial or explicit `openassembler.toml`:** optional. A partial TOML (for example only
+  `[[model.custom_ops]]` or `[model]\nsteps = 9`) completes missing fields from discovery without
+  overwriting explicit keys; a complete TOML naming `entrypoint` and `input_shapes` never injects
+  scaffolding. `--frontend model` (alias `torch`) forces the model route; `--frontend native`
   compiles standalone kernel files instead (see [KERNELS.md](KERNELS.md)).
 
 ## Configuration
@@ -74,14 +84,22 @@ build_backend = "modal"
 | `entrypoint` | required | Python file in the repository |
 | `factory` | `create_model` | Top-level class or function returning a CPU FP32 `nn.Module` |
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
+| `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required unless discovered | Exact positive shapes, at most 2^28 elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
 | `input_ranges` | `[0, 1]` each | Half-open integer range used to generate `i64` verification inputs |
 | `math` | `fp32` | Or `f16_rne_f32_accum` (FP16-rounded matrix operands, FP32 accumulation) |
 | `mode` | `inference` | Or `training` |
-| `loss` | `mse` | Or `cross_entropy` |
+| `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
+| `ignore_index` | none | Integer label index ignored by `cross_entropy` loss and gradient |
+| `label_smoothing` | `0.0` | Cross-entropy label smoothing factor in `[0.0, 1.0)` |
+| `output_key` / `output_index` | none | Select which tensor entry in a dict or tuple/list model output feeds the training loss (at most one) |
+| `dropout` | `error` | Training dropout mode: `rng` (stateless Philox-4x32-10 RNG; requires `execution = "direct"`), `eval` (identity), or `error` |
+| `allow_inplace` | `false` | `true` lowers `inplace=True` activations and `+=`/`-=`/`*=`/`/=` safely in SSA form |
+| `prepare` | `strict` | `auto_cpu_fp32` casts CPU non-FP32 parameters and floating-point buffers to contiguous CPU FP32 before capture |
 | `optimizer` | `sgd` | Or `adam`, `adamw`; options below |
 | `learning_rate` | 0.01 | Finite, nonnegative |
+| `clip_grad_norm` | none | Finite positive float for pure-OA global L2 gradient norm clipping (matches `torch.nn.utils.clip_grad_norm_`; requires training mode and `execution = "direct"`) |
 | `steps` | 3 | Training steps run by verification, 1–1000 |
 | `seed` | 7 | Seed for the model and verification inputs |
 | `rtol`, `atol` | 1e-4, 1e-5 | CPU-reference tolerances |
@@ -106,6 +124,9 @@ Optimizer options: SGD accepts `momentum`, `dampening`, `weight_decay`,
 The Modal worker has CUDA 12.8, Python 3.12, PyTorch 2.7.1, NumPy and einops. Other
 third-party packages imported by the model file or its local modules are installed
 automatically, pinned as in `requirements.txt`/`pyproject.toml` when they are.
+Optional imports inside `try: ... except ImportError:` blocks and GPU-only packages
+(`triton`, `numba`, `flash_attn`, `bitsandbytes`, `xformers`, `pybind11`, etc.) are
+skipped automatically.
 
 ## Supported operations
 
@@ -118,25 +139,32 @@ up to 2^28 elements per tensor.
 | Matrix products | `Linear`, `matmul`/`mm` (rank 2–4 with batch broadcasting), `bmm` (equal batches). One register-tiled FP32 GEMM serves every shape. |
 | Convolution | `Conv2d`: NCHW, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients. Grouped and depthwise `Conv2d` run as one dense convolution per group (correct, slow for many groups). `Conv1d` via a height-1 `Conv2d` (`padding="same"` when symmetric) |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode` or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward |
-| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip` |
-| Arithmetic | add, sub, mul, div with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos` |
-| Comparisons and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `|`, `logical_not/and/or`, `.float()`, `zeros_like`/`ones_like`/`full_like`; Boolean inputs work as masks |
+| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true` |
+| Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` with `allow_inplace = true`) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos` |
+| Comparisons, casts and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `|`, `logical_not/and/or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly |
 | Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; `RMSNorm`, `GroupNorm`, `InstanceNorm` (input statistics) and `BatchNorm1d/2d` (eval mode with running statistics; training mode with batch statistics, running statistics not updated), modules and functional forms |
-| Shape and layout | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose (rank 2–4), `cat`, static chunk/split, basic indexing; eval-mode or `p=0` Dropout |
-| Embeddings | `Embedding` with int64 indices (checked on the device); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host) |
-| Attention | `scaled_dot_product_attention`, FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, zero dropout |
-| Loss | MSE; mean cross-entropy over `[rows, classes]` logits and int64 labels (labels checked on the device) |
+| Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–4), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG) |
+| Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host) |
+| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`) |
+| Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies |
 
-Tensors created inside `forward` (`torch.arange(n, dtype=torch.float32)`, fixed
-masks) are captured as constants. A custom `torch.autograd.Function` is refused in
+Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
+dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),
+and omitted optional `forward` kwargs (`targets=None`, `attention_mask=None`) trace
+cleanly without hardcoding shape constants. Models may return a single tensor, a tuple/list
+(including `(logits, None)`), or a string-keyed dict (`{"logits": ...}`), with `output_index`
+or `output_key` selecting the training loss tensor. Tensors created inside `forward`
+(`torch.arange`, `torch.ones`, `torch.zeros`, `torch.full` in `f32`, `i64`, or `bool`, up to
+65,536 elements) are captured as constants. A custom `torch.autograd.Function` is refused in
 training unless it is registered as a custom op (its backward would otherwise be
 ignored) or `autograd_functions = "differentiate"` is set.
 
-Not yet supported: dropout with `p > 0` in training (no device RNG), gather/scatter
-and advanced indexing, data-dependent control flow, `nn.MultiheadAttention` (use
-`F.scaled_dot_product_attention`), grouped-query attention, embedding padding/
-max-norm/sparse options, ignored labels/class weights/label smoothing, parameter
-groups, and compute dtypes other than FP32 and the FP16 matrix mode.
+Not yet supported: gather/scatter and advanced indexing, data-dependent control flow
+(`while` loops or tensor-value `if`), dynamic shapes per build, `nn.MultiheadAttention`
+`bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes, running-statistic updates for
+training BatchNorm, embedding padding/max-norm/sparse options, cross-entropy class weights or
+other loss functions, parameter groups, and compute dtypes other than FP32 and the FP16 matrix
+mode.
 
 ## Custom kernels inside the model
 
@@ -157,24 +185,28 @@ def bias_gelu(x, bias):                      # the PyTorch reference
 - `block` (default 256), `grid` (default: cover the first output), `args` and `smem`
   are values or functions of the inputs (`args` also receives the outputs). Without
   `args`, kernel parameters named like the reference's parameters take those
-  inputs, the remaining pointers take the outputs, and an `n`/`size`/`count` integer
-  takes the output's element count.
+  inputs, the remaining pointers take the outputs, and integer dimension names
+  (`n`/`size`/`count`/`numel`/`length`/`len`, `rows`/`m`, `cols`/`hidden`/`k`,
+  `seq_len`) are inferred automatically from input/output shapes.
 - Gradients: `backward="derive"` (default) differentiates the reference with native
-  kernels (it is recomputed during backward); `backward=<another custom_op>` launches
-  your backward kernel, called as `backward(grad, *inputs)` and returning one
-  gradient (or `None`) per input; `zero_outputs=True` zeroes outputs first for
-  kernels that accumulate with atomics; `backward=None` means inference only.
+  kernels (recomputed during backward; works for both single- and multi-output ops);
+  `backward=<another custom_op>` launches your backward kernel, called as
+  `backward(grad_out0, [grad_out1, ...], *inputs)` and returning one gradient (or
+  `None`) per input; `zero_outputs=True` zeroes outputs first for kernels that
+  accumulate with atomics; `backward=None` means inference only.
 - `custom_op(...)` also decorates a `torch.autograd.Function` class (pass
   `reference=` when its forward cannot run on the CPU).
 - `--verify` compares each custom kernel with its own reference on the exact inputs
   it received, then the whole model as usual; a wrong kernel is named directly.
 
 Without touching the model source, the same can be declared in `openassembler.toml`
-(expressions use the reference's parameter names and `out`/`out0`, `out1`, ...):
+(`replace` accepts a top-level function, a `torch.autograd.Function`, or a class
+method such as `model.py:Class.method`; expressions use the reference's parameter
+names and `out`/`out0`, `out1`, ...):
 
 ```toml
 [[model.custom_ops]]
-replace = "model.py:swiglu"                  # a function or autograd.Function
+replace = "model.py:swiglu"                  # function, Class.method, or autograd.Function
 kernel = "kernels/swiglu.cu:swiglu"
 args = ["gate", "up", "out", "gate.numel()"]
 # grid, block, smem, zero_outputs, reference, name, backward = "derive"|"none"|<entry name>
@@ -207,10 +239,11 @@ offsets are validated on the host before every launch.
   patching changed scalars such as the learning rate or Adam bias correction.
   An unchanged forward call replays its graph without re-deriving any launch.
 - **`execution = "cuda_graph"`** captures whole training steps (forward, loss,
-  backward, update) for fixed input storage. It requires training mode and plain
-  SGD without options; cross-entropy and embedding inputs are allowed,
-  `EmbeddingBag` models are not. Replaced or externally modified parameters need a
-  new preparation.
+  backward, update) for fixed input storage. It requires training mode, plain
+  SGD without options, no `lr_schedule`, `dropout != "rng"`, and no
+  `clip_grad_norm`; cross-entropy and embedding inputs are allowed,
+  `EmbeddingBag` models are not. Replaced or externally modified parameters need
+  a new preparation.
 - **Storage**: `storage_views` removes copy launches for contiguous reshapes;
   `reuse_storage` assigns buffers by exact-size liveness across forward and
   backward (one CUDA stream).
@@ -230,17 +263,19 @@ restored = load_model("model-output").cuda()      # no compiler, no project impo
 export_model("model-output", "deployment.zip")      # plan, weights and OA cubins only
 ```
 
-`compile_model` also accepts `math_mode`, `loss`, `optimizer`,
-`optimizer_fusion`, `storage_views`, `reuse_storage`, `tensor_packing` and
-`sass_listings`. The returned module also works as a PyTorch autograd function,
-but then external PyTorch code may run loss/optimizer kernels; use
-`native_forward` / `native_train_step` for OA-only execution.
+`compile_model` also accepts `math_mode`, `loss`, `ignore_index`,
+`label_smoothing`, `optimizer`, `optimizer_fusion`, `storage_views`,
+`reuse_storage`, `tensor_packing`, `sass_listings`, `allow_inplace`, `dropout`,
+`seed`, `output_key`, and `output_index`. The returned module also works as a
+PyTorch autograd function, but then external PyTorch code may run loss/optimizer
+kernels; use `native_forward` / `native_train_step` for OA-only execution.
 
 **Checkpoints.** `Runtime.save_checkpoint(path, application={...})` and
 `load_checkpoint(path)` (or `CompiledModel.save_native_checkpoint` /
-`load_native_checkpoint`) save every captured parameter and buffer, the full
-optimizer state and step, CPU RNG state and your JSON application data at a
-completed update. Loading checks program identity and never unpickles.
+`load_native_checkpoint`) save every captured parameter and buffer (`f32`,
+`i64`, and `bool`), the full optimizer state and step, Philox dropout RNG step,
+CPU RNG state and your JSON application data at a completed update. Loading
+checks program identity and never unpickles.
 
 **KV-cache decoding.** `DecodeSession(prefill_runtime, buckets,
 cache_inputs=('past_k', 'past_v'))` runs OA prefill and exact past-length

@@ -5,7 +5,7 @@
 | Install and run something | [GETTING_STARTED.md](GETTING_STARTED.md) |
 | Compile my PyTorch model (inference or training) | [MODELS.md](MODELS.md) |
 | Compile PTX, CUDA C/C++ or typed Python kernels | [KERNELS.md](KERNELS.md) |
-| Prepare **my own ML repository** (model + custom kernels) so it compiles and runs | [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md) |
+| Compile and run **my own ML repository** (zero-config workflow, overrides, custom kernels) | [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md) |
 | Have an AI agent adapt my repository for me | [ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md) |
 | See complete example repositories | [testcases/](../testcases/) |
 | Look up a command or flag | [COMMANDS.md](COMMANDS.md) |

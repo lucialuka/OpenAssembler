@@ -347,6 +347,13 @@ class CPUReference:
                 loss = (difference * difference).mean()
                 seed = difference * (2 / difference.numel())
             gradients = self.backward({name: seed}, zero_missing=(len(outputs) > 1))
+            clip_norm = self.plan.get("clip_grad_norm")
+            if clip_norm is not None and gradients["parameters"]:
+                total_sq = sum((g * g).sum() for g in gradients["parameters"].values())
+                total_norm = self.torch.sqrt(total_sq)
+                coef = self.torch.clamp(float(clip_norm) / (total_norm + 1e-6), max=1.0)
+                for parameter in list(gradients["parameters"]):
+                    gradients["parameters"][parameter] = gradients["parameters"][parameter] * coef
             from .optimizer import optimizer_options,torch_optimizer_kwargs
             options=optimizer_options(self.plan.get("optimizer",{}))
             if options=={"name":"sgd"}:
