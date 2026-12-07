@@ -89,7 +89,10 @@ def main():
     stats = {"accepted": 0, "text_match": 0, "semantic_match": 0, "fewer": 0, "equal": 0, "more": 0}
     rows = []
     for name, (kname, code, ptx) in built.items():
-        err = (OUT / f"{kname}.err").read_text().strip()
+        err = "\n".join(
+            ln for ln in (OUT / f"{kname}.err").read_text().splitlines()
+            if ln.strip() and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+        )
         sass = (OUT / f"{kname}.sass").read_text()
         if err or not sass.strip():
             rows.append((name, "REJECTED", err[:80]))

@@ -46,7 +46,7 @@ def _file(root, relative):
 
 def validate_bundle(root, plan=None):
     """Validate bytes, every executable function, launch contracts and plan identity."""
-    from openassembler.container.elf import Elf, EM_CUDA
+    from openassembler.container.elf import Elf
     root = Path(root)
     if plan is None:
         plan = json.loads(_file(root, "plan.json").read_text())
@@ -73,7 +73,7 @@ def validate_bundle(root, plan=None):
         elf = Elf.parse(raw)
     except Exception as exc:
         raise ValueError("invalid native CUDA cubin") from exc
-    if elf.machine != EM_CUDA or elf.flags & 255 != 80:
+    if elf.cuda_sm != 80:
         raise ValueError("native model requires an SM80 CUDA cubin")
     sections = {s.name[6:]: s.data for s in elf.sections if s.name.startswith(".text.") and s.data}
     if set(sections) != set(kernels):
@@ -106,7 +106,7 @@ def validate_bundle(root, plan=None):
             raise ValueError("native tensor cubin integrity check failed")
         elf = Elf.parse(binary)
         texts = {s.name[6:]:s.data for s in elf.sections if s.name.startswith(".text.") and s.data}
-        if (elf.machine != EM_CUDA or elf.flags & 255 != 80 or set(texts) != {name}
+        if (elf.cuda_sm != 80 or set(texts) != {name}
                 or hashlib.sha256(texts[name]).hexdigest() != record.get("text_sha256")):
             raise ValueError("native tensor cubin has wrong architecture or unaccounted text")
     if plan.get("custom_kernels") or ledger.get("custom_kernels"):

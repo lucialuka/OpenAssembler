@@ -1057,7 +1057,9 @@ class Selector:
                   "rn.f32.s16": "I2F.S16 {d0}, {s0}", "rn.f32.u16": "I2F.U16 {d0}, {s0}"}
         if form in simple:
             d = self.new()
-            self.emit(simple[form], [d], [self.reg32(a[1])], var_lat=form.startswith(("rn.f32", "f32.f16")))
+            # HADD2.F32 (f32.f16) is a fixed-latency FMA-pipe instruction on SM80 (wbar=7, 5 cycles),
+            # whereas I2F (rn.f32.s16/u16) uses the variable-latency conversion pipe.
+            self.emit(simple[form], [d], [self.reg32(a[1])], var_lat=form.startswith("rn.f32"))
             self.bind(a[0].name, d)
             return True
         if len(m) != 2 or not all(x in ("s32", "u32", "s16", "u16", "s8", "u8") for x in m) or \

@@ -483,7 +483,7 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
         output_dir, weights = weights, None
     root = Path(output_dir).resolve()
     from openassembler import build
-    from openassembler.container.elf import Elf, EM_CUDA
+    from openassembler.container.elf import Elf
     specs, steps, kernels = prepare(plan)
     if not kernels:
         raise ValueError("native model plan contains no executable kernels")
@@ -507,7 +507,7 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
         raise RuntimeError("native model build contains unknown or non-OA kernels")
     cubin_path = root / "native" / entry["cubin"]
     raw = cubin_path.read_bytes(); elf = Elf.parse(raw)
-    if elf.machine != EM_CUDA or elf.flags & 255 != 80:
+    if elf.cuda_sm != 80:
         raise RuntimeError("native model requires SM80 CUDA cubin")
     sections = {s.name[6:]: s for s in elf.sections if s.name.startswith(".text.") and s.data}
     if set(sections) != set(kernels):

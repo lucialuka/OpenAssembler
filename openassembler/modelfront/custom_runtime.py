@@ -99,7 +99,7 @@ def _text_sha(binary, entry):
 
 
 def validate_custom_ledger(root, plan, ledger, resolve):
-    from openassembler.container.elf import EM_CUDA, Elf
+    from openassembler.container.elf import Elf
     expected = plan.get("custom_kernels", {})
     records = ledger.get("custom_kernels", {})
     if set(records) != set(expected):
@@ -116,7 +116,7 @@ def validate_custom_ledger(root, plan, ledger, resolve):
         if hashlib.sha256(binary).hexdigest() != record.get("cubin_sha256"):
             raise ValueError("custom kernel cubin integrity check failed")
         elf = Elf.parse(binary)
-        if elf.machine != EM_CUDA or elf.flags & 255 != 80 or _text_sha(binary, entry) != record.get("text_sha256"):
+        if elf.cuda_sm != 80 or _text_sha(binary, entry) != record.get("text_sha256"):
             raise ValueError("custom kernel cubin has the wrong architecture or changed text")
 
 

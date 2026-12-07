@@ -79,7 +79,10 @@ def main(arch: str = "sm_80") -> None:
         raw = (out / f"{k}.sass").read_text()
         b = [ln.split("*/", 1)[1].split(";")[0].strip() for ln in raw.splitlines()
              if ln.strip().startswith("/*") and "*/" in ln and ln.split("*/", 1)[1].strip()]
-        err = (out / f"{k}.err").read_text().strip()
+        err = "\n".join(
+            ln for ln in (out / f"{k}.err").read_text().splitlines()
+            if ln.strip() and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+        )
         if a == b and not err:
             same += 1
         elif len(diffs) < 5:

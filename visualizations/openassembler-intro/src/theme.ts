@@ -1,0 +1,16 @@
+export const COLORS = {
+  bg: "#070B12",
+  bgElevated: "#0D1422",
+  card: "rgba(15, 23, 42, 0.86)",
+  cardBorder: "rgba(148, 163, 184, 0.18)",
+  terminalBg: "#0A0F1A",
+  terminalHeader: "#111827",
+  text: "#F8FAFC",
+  textMuted: "#94A3B8",
+  textDim: "#64748B",
+  emerald: "#10B981",
+  emeraldBright: "#34D399",
+  cyan: "#38BDF8",
+  amber: "#F59E0B",
+  slateBar: "#334155",
+} as const;

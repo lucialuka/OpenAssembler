@@ -68,6 +68,17 @@ class Elf:
     raw: bytes = b""
     symbols: list[Symbol] = field(default_factory=list)
 
+    @property
+    def cuda_sm(self) -> int:
+        """Target SM architecture number from ELF e_flags.
+
+        CUDA <= 12.x (EI_ABIVERSION <= 7, legacy ELF) stores SM in bits 0..7.
+        CUDA >= 13.0 (EI_ABIVERSION >= 8, standard ELF) stores SM in bits 8..15.
+        """
+        if self.machine != EM_CUDA:
+            return 0
+        return (self.flags >> 8) & 0xFF if self.ident[8] >= 8 else self.flags & 0xFF
+
     # ---- parsing ---------------------------------------------------------------
 
     @classmethod

@@ -6,12 +6,12 @@ the build records hashes only after comparing every executable word to OA output
 from __future__ import annotations
 import hashlib
 from copy import deepcopy
-from openassembler.container.elf import Elf,EM_CUDA
+from openassembler.container.elf import Elf
 
 
 def inventory(binary):
     elf=Elf.parse(binary)
-    if elf.machine!=EM_CUDA or elf.flags&255!=80:
+    if elf.cuda_sm!=80:
         raise ValueError("native execution requires an SM80 CUDA cubin")
     sections={s.name[6:]:s for s in elf.sections if s.name.startswith('.text.') and s.data}
     if not sections:
