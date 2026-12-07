@@ -141,3 +141,70 @@ def test_kernel_contract_rejects_invalid_metadata(op, mutation):
     elif mutation == 'mode': attrs['mode'] = 'max'
     else: attrs['padding_idx'] = 0
     with pytest.raises(ValueError): emit_kernel(op, inputs, output, attrs)
+
+
+@pytest.mark.parametrize('mode', ['sum', 'mean'])
+def test_variable_length_ragged_batches_forward_and_backward(mode):
+    torch.manual_seed(11)
+    model = Bags(mode=mode, last=True)
+    cap_ids = torch.tensor([1, 1, 6, 1, 6])
+    cap_off = torch.tensor([0, 0, 2, 2, 5, 5])
+    plan = optimize_plan(capture_model(model, (cap_ids, cap_off)), storage_views=True, reuse_storage=False)
+    prepare(plan)
+    ref = CPUReference(plan, extract_weights(model, plan))
+
+    batches = [
+        (torch.tensor([0, 2, 4, 6, 2, 1, 5, 3], dtype=torch.int64), torch.tensor([0, 2, 5, 5, 7, 8])),
+        (torch.tensor([3, 5], dtype=torch.int64), torch.tensor([0, 1, 1, 2, 2, 2])),
+        (torch.empty(0, dtype=torch.int64), torch.zeros(6, dtype=torch.int64)),
+    ]
+    for ids, off in batches:
+        model.zero_grad(set_to_none=True)
+        out = ref.forward((ids, off))[plan['outputs'][0]]
+        exp = model(ids, off)
+        torch.testing.assert_close(out, exp.detach())
+        seed = torch.randn_like(exp)
+        exp.backward(seed)
+        grads = ref.backward({plan['outputs'][0]: seed})
+        torch.testing.assert_close(grads['parameters']['parameter:emb.weight'], model.emb.weight.grad)
+
+
+def test_runtime_variable_length_ragged_validation():
+    from openassembler.modelfront.kernels_ragged import validate_offsets
+    from openassembler.modelfront.runtime import Runtime
+
+    class FakeCudaTensor:
+        def __init__(self, real):
+            self._real = real
+            self.is_cuda = True
+            self.dtype = real.dtype
+            self.ndim = real.ndim
+            self.shape = real.shape
+            self.device = torch.device('cuda:0')
+            self._cont = real.is_contiguous()
+            self._ptr = 8
+
+        def is_contiguous(self):
+            return self._cont
+
+        def data_ptr(self):
+            return self._ptr
+
+    model = Bags(mode='mean', last=True)
+    plan = capture_model(model, (torch.tensor([1, 6, 1]), torch.tensor([0, 2, 3])))
+    rt = Runtime.__new__(Runtime)
+    rt.plan, rt._device = plan, torch.device('cuda:0')
+
+    # Accepts different 1D lengths for ragged indices
+    rt._check_layout(FakeCudaTensor(torch.tensor([1, 2, 3, 4, 5], dtype=torch.int64)), plan['inputs'][0], 'indices')
+    rt._check_layout(FakeCudaTensor(torch.empty(0, dtype=torch.int64)), plan['inputs'][0], 'indices')
+    # Rejects 2D or wrong dtype
+    with pytest.raises(ValueError, match='contiguous 1D CUDA i64'):
+        rt._check_layout(FakeCudaTensor(torch.zeros((1, 3), dtype=torch.int64)), plan['inputs'][0], 'indices')
+    with pytest.raises(ValueError, match='contiguous 1D CUDA i64'):
+        rt._check_layout(FakeCudaTensor(torch.zeros(4, dtype=torch.float32)), plan['inputs'][0], 'indices')
+
+    # Offsets are validated against runtime indices length (2), not capture length (3)
+    with pytest.raises(ValueError, match='within \\[0, 2\\]'):
+        validate_offsets(plan, {'indices': torch.tensor([1, 2]), 'offsets': torch.tensor([0, 2, 3])})
+    validate_offsets(plan, {'indices': torch.tensor([1, 2, 3, 4, 5]), 'offsets': torch.tensor([0, 2, 5])})

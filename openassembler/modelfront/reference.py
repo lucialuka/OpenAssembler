@@ -68,9 +68,10 @@ class CPUReference:
         self._rng_step = 0
         self._forward_rng_step = 0
 
-    def _check(self, value, spec):
-        if (not isinstance(value, self.torch.Tensor) or value.device.type != "cpu"
-                or value.dtype != {"f32":self.torch.float32,"i64":self.torch.int64,"bool":self.torch.bool}[spec.get("dtype","f32")] or list(value.shape) != spec["shape"]):
+    def _check(self, value, spec, allow_ragged_1d=False):
+        expected_dtype = {"f32":self.torch.float32,"i64":self.torch.int64,"bool":self.torch.bool}[spec.get("dtype","f32")]
+        shape_ok = (value.ndim == 1) if allow_ragged_1d else (list(value.shape) == spec["shape"])
+        if not isinstance(value, self.torch.Tensor) or value.device.type != "cpu" or value.dtype != expected_dtype or not shape_ok:
             raise ModelGraphError(f"mathematical reference requires shape-matched CPU tensors of declared dtype {spec.get('dtype', 'f32')}")
         return value
 
@@ -274,9 +275,11 @@ class CPUReference:
         with self.torch.no_grad():
             self._forward_rng_step = self._rng_step
             self._rng_step += 1
+            ragged_indices = {d["indices"] for d in self.plan.get("ragged_domains", [])}
             self.state = {**self.weights,
                           **self.constants,
-                          **{s["name"]: self._check(inputs[s["name"]], s) for s in self.plan["inputs"]}}
+                          **{s["name"]: self._check(inputs[s["name"]], s, allow_ragged_1d=s["name"] in ragged_indices)
+                             for s in self.plan["inputs"]}}
             self._steps(self.plan["steps"])
         return {name: self.state[name] for name in self.plan["outputs"]}
 

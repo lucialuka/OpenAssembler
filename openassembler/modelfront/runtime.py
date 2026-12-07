@@ -289,7 +289,13 @@ class Runtime:
     def _check_layout(self, tensor, spec, name):
         dtype = spec.get("dtype", "f32")
         expected = {"f32":"torch.float32", "i64":"torch.int64", "bool":"torch.bool"}.get(dtype)
-        if (not getattr(tensor, "is_cuda", False) or str(tensor.dtype) != expected
+        ragged_indices = {d["indices"] for d in self.plan.get("ragged_domains", [])}
+        if name in ragged_indices:
+            if (not getattr(tensor, "is_cuda", False) or str(tensor.dtype) != expected
+                    or tensor.ndim != 1 or tensor.shape[0] >= 2**32 or not tensor.is_contiguous()
+                    or tensor.data_ptr() % {"f32":4,"i64":8,"bool":1}.get(dtype,4)):
+                raise ValueError(f"{name} needs a contiguous 1D CUDA {'FP32' if dtype == 'f32' else dtype} tensor")
+        elif (not getattr(tensor, "is_cuda", False) or str(tensor.dtype) != expected
                 or tuple(tensor.shape) != shape_of(spec, dtypes=("f32","i64","bool")) or not tensor.is_contiguous()
                 or tensor.data_ptr() % {"f32":4,"i64":8,"bool":1}.get(dtype,4)):
             raise ValueError(f"{name} needs a contiguous CUDA {'FP32' if dtype == 'f32' else dtype} tensor of shape {spec['shape']}")
@@ -483,6 +489,8 @@ class Runtime:
             words.extend(_f32_bits(x) for x in (lr, *correction))
         elif kernel.op in ("dropout_rng", "dropout_rng_backward"):
             words.append(self._forward_rng_step & 0xFFFFFFFFFFFFFFFF)
+        elif kernel.op in ("embedding_bag", "embedding_bag_grad"):
+            words.append(int(inputs[0].shape[0]))
         key = (kernel.name, *words)
         block = self._parameter_blocks.get(key)
         if block is None:
@@ -703,7 +711,13 @@ class Runtime:
         if self._has_rng_steps:
             self._forward_rng_step = self._rng_step
             self._rng_step += 1
-        key = tuple(values[s["name"]].data_ptr() for s in self.plan.get("inputs", []) + self.plan.get("parameters", []))
+        ragged_indices = {d["indices"] for d in self.plan.get("ragged_domains", [])}
+        key = tuple(
+            (values[s["name"]].data_ptr(), tuple(values[s["name"]].shape))
+            if s["name"] in ragged_indices
+            else values[s["name"]].data_ptr()
+            for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])
+        )
         fast = self._fast_forward
         if not self._has_rng_steps and fast is not None and fast[0] == key and self._graphs.get("forward") is fast[1]:
             with self._launching():

@@ -1,20 +1,43 @@
 # OpenAssembler status
 
-Last reviewed 2026-12-06. Target: NVIDIA A100 (SM80) only. Every launched GPU
+Last reviewed 2026-12-07. Target: NVIDIA A100 (SM80) only. Every launched GPU
 kernel is OpenAssembler-generated SASS; there is no Triton, Inductor, ptxas or
 cuBLAS fallback in the production route.
 
 | Area | Current state | Evidence |
 |---|---|---|
-| Whole-model speed vs Inductor | December 2 A100 corpus: OA is faster in 19 of 20 passing train/inference measurements (1.3–5.0×); causal_decoder standard inference is 0.95× | exp/triton_parity/RESULTS.md |
-| Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, **custom kernels called from the model** (incl. multi-output backward); 6/6 zero-TOML arbitrary repos + 5/5 `testcases/` verified on A100 | docs/MODELS.md, testcases/01–05, compiler_exp/repo_adaptation/RESULTS.md |
+| Whole-model speed vs Inductor | December 7 A100 corpus (CUDA 13.0 / PyTorch 2.14 / Triton 3.8): **12/12** cases pass (`ragged_recommender` now supported with dynamic token counts); OA beats Inductor in 23 of 24 measurements (1.20–4.79×, incl. `causal_decoder-standard` infer 1.49×), with `ragged_recommender-standard` training at 0.37× | exp/triton_parity/RESULTS.md |
+| Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and dynamic-length ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, **custom kernels called from the model** (incl. multi-output backward); 6/6 zero-TOML arbitrary repos + 5/5 `testcases/` verified on A100 | docs/MODELS.md, testcases/01–05, compiler_exp/repo_adaptation/RESULTS.md |
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 42-contract measured dispatch table; same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md |
-| Tests | 5,461 passed, 143 optional skips (local, December 3) | `pytest -q` |
+| Tests | 5,677 passed, 6 skipped, 0 failed (`pytest -n 8` on A100-40GB, CUDA 13.0.88, Dec 7) | `pytest -n 8` (A100) |
 | Open gaps | 51-item gap register: 3 resolved, 33 partial, 15 open | [Known gaps](#known-gaps) |
 
-## Whole-model results (December 2)
+## Whole-model results
+
+### Colab A100-40GB / CUDA 13.0 (December 7, 2026)
+
+All six ML repositories (12 configurations) passed on A100 (`CUDA 13.0.88`,
+`PyTorch 2.14.1+cu130`, `Triton 3.8.0`), µs per step (`Inductor / OA > 1`
+means OA is faster):
+
+```text
+case                                  train OA / Inductor        ratio        inference OA / Inductor        ratio
+residual_regression  small / standard 375 / 1796, 440 / 1750     4.79, 3.98   103 / 375, 138 / 387             3.63, 2.81
+cnn_energy           small / standard 437 / 1803, 648 / 1963     4.13, 3.03   114 / 490, 143 / 519             4.31, 3.63
+gated_forecaster     small / standard 526 / 2339, 533 / 2224     4.45, 4.17   100 / 345, 101 / 323             3.46, 3.19
+causal_decoder       small / standard 1086 / 2936, 1744 / 3359   2.70, 1.93   147 / 506, 349 / 518             3.44, 1.49
+geometric_attention  small / standard 433 / 1536, 516 / 1635     3.55, 3.17   108 / 360, 133 / 371             3.35, 2.79
+ragged_recommender   small / standard 873 / 2672, 8566 / 3212    3.06, 0.37   332 / 449, 355 / 425             1.35, 1.20
+```
+
+Lowering FP32 `tiled_gemm` registers from 130 to 126 lifted `causal_decoder-standard`
+inference above Inductor (`378 → 349 µs`, `1.49×`). The one slower measurement is
+`ragged_recommender-standard` training (`0.37×`), whose deterministic token-order
+`embedding_bag_grad` scans all 4,006 tokens per output row without FP32 atomics.
+
+### Earlier Modal A100 baseline & December 2 run
 
 Five small ML repositories, each at two sizes, trained and run for inference on
 one A100-40GB in the same worker as eager PyTorch and Inductor
@@ -34,12 +57,8 @@ Before this work (`baseline-20261202T095635Z`) OA was 0.07–0.86× of Inductor.
 The gain came from shape-general kernels (no per-shape admission), CUDA-graph
 replay with a forward fast path (causal_decoder forward enqueue 429 → 52 µs)
 and on-device index checks. CUDA-graph replay matched direct launches bit for
-bit in every case. The sixth repository, `ragged_recommender`, was unsupported
-in these runs; `EmbeddingBag` support has since been merged but not benchmarked.
-
-The remaining loss is GPU-bound: the standard decoder's FP32 LM-head GEMM runs
-at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
-[exp/triton_parity/RESULTS.md](../exp/triton_parity/RESULTS.md).
+bit in every case. `ragged_recommender` failed in the December 2 run (`EmbeddingBag`
+was unsupported then) and has now been verified across variable-length batches.
 
 ## Kernel-level results
 
@@ -193,8 +212,10 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 ## What is left to do
 
 ### Performance
-- FP32 GEMM reaches about half of cuBLAS on large shapes; the standard decoder's
-  inference is the one whole-model case slower than Inductor (0.95×).
+- Large FP32 GEMM still trails cuBLAS (`137.7 µs` vs `82.3 µs` on `516×4096×192`
+  even after the 130→126 register-cliff fix), and deterministic token-order
+  `embedding_bag_grad` scanning makes `ragged_recommender-standard` training
+  `0.37×` of Inductor (`8566` vs `3212 µs`).
 - The tensor GEMM is slower than same-source ptxas on all 42 measured contracts:
   too many address/control instructions and weak overlap. A general tensor
   dependency scheduler exists only as an experiment.
@@ -246,6 +267,7 @@ at about half of cuBLAS SGEMM throughput. Reproduce with the commands in
 
 | Date | Change |
 |---|---|
+| Dec 7 | Genuine A100 + CUDA 13.0 validation & fixes: ELF ABI v8 `cuda_sm` support (`(e_flags >> 8) & 0xFF`), `cvt.f32.f16` (`HADD2.F32`) fixed-latency hazard fix (`var_lat=False`), HMMA `±inf` overflow (`>= 2^128`) & 104/104 special-value bit-exactness in `emu/tensor.py`, full 42-pair `hw_latency.json` A100 sweep, dynamic `tokens` parameter for variable-length `EmbeddingBag` (`12/12` `triton_parity` pass), FP32 `tiled_gemm` epilogue recompute lowering registers `130 → 126` (`-19.3%` on `516×4096×192`, `causal_decoder-standard` infer `1.49×` Inductor), `5,677 passed / 6 skipped / 0 failed` on A100 |
 | Dec 5–6 | Zero-adaptation ML repo workflow: meta-backed `OAFxTracer` (shape arithmetic, optional kwargs via `concrete_args`, PyTorch ≥ 2.13 `Function.apply`), `nn.MultiheadAttention`, SDPA GQA (`enable_gqa=True`), stateless Philox-4x32-10 `dropout = "rng"`, `allow_inplace = true` SSA lowering, `F.pad`/`tril`/`triu`/`stack`/`repeat`/`repeat_interleave`/`arange`/`cast`, `bool`/`i64` buffers & slicing, N-D cross-entropy with `ignore_index` & `label_smoothing`, pure-OA `clip_grad_norm`, tuple/dict `output_key`/`output_index`, `factory_config` (`dataclass`/`SimpleNamespace`), `prepare = "auto_cpu_fp32"`, zero-TOML & partial-TOML training/DataLoader discovery + `compile`/`cnr` CLI override flags, multi-output custom-op backward & method `[[model.custom_ops]]`, automatic PyTorch C++ extension `.cu` host-block isolation (`cppfront`), `inspect --preflight` (`ADAM_ZERO_GRAD_BIAS_TRAP`, blockers, live CPU FX check), minimal `init` (`--backend`, `--scaffold-kernels`), `spec --with-reference`, `cnr --skip-verify-replay`, and `deployment_files()` custom-kernel cubin packaging fix |
 | Dec 3 | Custom kernels called from models (`custom_op`, `[[model.custom_ops]]`), per-op verification and failure reports; norms, Conv1d, grouped conv, training BatchNorm, masks/`where`/`masked_fill`, sin/cos, forward constants, LR schedules; Python kernel math library, f16/bf16/int8 storage, shuffles, float atomics; CUDA C fast math, warp intrinsics, atomics, dynamic shared memory, half/int8; loop-before-barrier reconvergence fix; one-build workflow, checked launch specs, `spec`, `update` |
 | Dec 2 | Shape-general GEMM/conv/reduction kernels; CUDA graphs and forward fast path; device-side index checks; pointwise, pooling, eval BatchNorm/Dropout, wide rows; `EmbeddingBag` merged from main |
@@ -313,10 +335,12 @@ The original 51-item review is tracked in
 
 ## Next priorities
 
-1. Close the FP32 GEMM gap to cuBLAS on large shapes (the last slower case).
+1. Close the FP32 GEMM gap to cuBLAS on large shapes and speed up deterministic
+   `embedding_bag_grad` for large token counts (`ragged_recommender-standard`
+   training).
 2. Remaining ML-repo blockers: BF16/AMP model numerics, multiple input shapes per
    build, gather/scatter and advanced indexing, `double` and constant tables in
    CUDA C, running-stat updates for training BatchNorm.
 3. A dense depthwise-convolution kernel (today one convolution per group).
-4. Benchmark `EmbeddingBag` models and move their index checks onto the device.
+4. Move `EmbeddingBag` index/offset checks onto the device (`G37`).
 5. Reduce non-tensor instruction overhead in the tensor GEMM (the ptxas gap).

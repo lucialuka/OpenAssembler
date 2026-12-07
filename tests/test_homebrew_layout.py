@@ -30,8 +30,9 @@ def test_formula_declares_runtime_and_complete_source_layout():
     import tomllib
     assert tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version'] == __version__
     assert 'def post_install' not in formula and '"welcome"' not in formula
-    assert subprocess.run(["ruby", "-c", str(FORMULA)], capture_output=True,
-                          text=True, check=True).stdout.strip() == "Syntax OK"
+    if shutil.which("ruby"):
+        assert subprocess.run(["ruby", "-c", str(FORMULA)], capture_output=True,
+                              text=True, check=True).stdout.strip() == "Syntax OK"
 
 
 def test_relocated_source_tree_runs_without_editable_install(tmp_path):

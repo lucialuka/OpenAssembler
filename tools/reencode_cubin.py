@@ -81,7 +81,9 @@ def main(arch: str = "sm_80") -> None:
              if ln.strip().startswith("/*") and "*/" in ln and ln.split("*/", 1)[1].strip()]
         err = "\n".join(
             ln for ln in (out / f"{k}.err").read_text().splitlines()
-            if ln.strip() and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+            if ln.strip()
+            and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+            and "Dataflow analysis disabled due to previous warnings" not in ln
         )
         if a == b and not err:
             same += 1

@@ -13,6 +13,29 @@ python exp/triton_parity/summarize.py exp/triton_parity/runs/<run>
 check per case; `OA_COVERAGE_SMOKE=1` runs `coverage_smoke.py` (new operators trained on the GPU and
 compared with the CPU reference).
 
+## Genuine A100-40GB / CUDA 13.0 (`stage3`, 2026-12-07)
+
+Colab `NVIDIA A100-SXM4-40GB` (driver `580.82.07`, CUDA `13.0.88`, PyTorch `2.14.1+cu130`, Triton `3.8.0`).
+All **12/12** cases pass after adding runtime-length `tokens` parameter support for `EmbeddingBag`
+(`ragged_recommender`) and dropping FP32 `tiled_gemm` registers from `130` to `126` (`causal_decoder-standard`
+inference improved from `378 µs` earlier in the same session to `349 µs`, beating Inductor `1.49×`):
+
+```text
+case                               oa                train oa/eager/ind (us)  ind/oa        infer oa/eager/ind (us)  ind/oa
+causal_decoder-small               passed                     1086/3292/2936    2.70                    147/583/506    3.44
+causal_decoder-standard            passed                     1744/3652/3359    1.93                    349/612/518    1.49
+cnn_energy-small                   passed                      437/1657/1803    4.13                    114/367/490    4.31
+cnn_energy-standard                passed                      648/1752/1963    3.03                    143/381/519    3.63
+gated_forecaster-small             passed                      526/2109/2339    4.45                    100/222/345    3.46
+gated_forecaster-standard          passed                      533/1947/2224    4.17                    101/196/323    3.19
+geometric_attention-small          passed                      433/1614/1536    3.55                    108/326/360    3.35
+geometric_attention-standard       passed                      516/1642/1635    3.17                    133/339/371    2.79
+ragged_recommender-small           passed                      873/2231/2672    3.06                    332/237/449    1.35
+ragged_recommender-standard        passed                     8566/2571/3212    0.37                    355/235/425    1.20
+residual_regression-small          passed                      375/1452/1796    4.79                    103/230/375    3.63
+residual_regression-standard       passed                      440/1410/1750    3.98                    138/237/387    2.81
+```
+
 ## Final (`final2-20261202T113816Z`)
 
 ```text

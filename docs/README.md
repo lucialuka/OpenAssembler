@@ -1,5 +1,8 @@
 # OpenAssembler documentation
 
+Start with the [OpenAssembler Wiki](WIKI.md) for a map of the compiler,
+workflows, verification, and repository layout.
+
 | I want to… | Read |
 |---|---|
 | Install and run something | [GETTING_STARTED.md](GETTING_STARTED.md) |

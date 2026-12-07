@@ -27,7 +27,9 @@ def validate_offsets(plan, values):
     """Check complete int64 offset values on the host before any native launch."""
     for domain in plan.get('ragged_domains', []):
         offsets = values[domain['offsets']].detach().cpu()
-        count = domain['tokens']
+        count = int(values[domain['indices']].shape[0])
+        if count >= 2**32:
+            raise ValueError(f"{domain['indices']}: EmbeddingBag token count exceeds u32 range")
         if (int(offsets[0]) != 0 or bool((offsets < 0).any()) or bool((offsets > count).any())
                 or bool((offsets[1:] < offsets[:-1]).any())
                 or domain['include_last_offset'] and int(offsets[-1]) != count):
@@ -51,11 +53,10 @@ def emit_ragged_kernel(op, inputs, output, attrs=None):
     if not valid:
         raise ValueError(f'invalid {op} shapes, dtypes or attributes')
     width = out[1]
-    tokens = shapes[0][0]
-    name = 'oa_model_' + hashlib.sha256(canonical({'op': op, 'inputs': shapes, 'output': out, 'attrs': attrs})).hexdigest()[:20]
-    lines = [f'.visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,.param .u64 output) {{',
+    name = 'oa_model_' + hashlib.sha256(canonical({'op': op, 'inputs': shapes, 'output': out, 'attrs': attrs, 'dynamic_tokens': True})).hexdigest()[:20]
+    lines = [f'.visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,.param .u64 output,.param .u32 tokens) {{',
              '.reg .b32 %r<24>; .reg .b64 %d<10>; .reg .f32 %f<4>; .reg .pred %p<6>;',
-             'ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[a2]; ld.param.u64 %d3,[output];',
+             'ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[a2]; ld.param.u64 %d3,[output]; ld.param.u32 %r14,[tokens];',
              'mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mad.lo.u32 %r2,%r1,128,%r0;',
              f'setp.ge.u32 %p0,%r2,{math.prod(out)}; @%p0 bra done;',
              f'div.u32 %r3,%r2,{width}; rem.u32 %r4,%r2,{width}; mov.f32 %f0,0f00000000;']
@@ -71,7 +72,7 @@ def emit_ragged_kernel(op, inputs, output, attrs=None):
 
     if op == 'embedding_bag':
         offset('%r3', '%r5')
-        lines += ['add.u32 %r6,%r3,1;', f'mov.u32 %r7,{tokens};']
+        lines += ['add.u32 %r6,%r3,1;', 'mov.u32 %r7,%r14;']
         if attrs['include_last_offset']:
             offset('%r6', '%r7')
         else:
@@ -89,7 +90,7 @@ def emit_ragged_kernel(op, inputs, output, attrs=None):
     else:
         # Each output element owns its complete reduction and writes even zero.
         # Token-order gather avoids FP32 atomic ordering and zero-fill races.
-        lines += ['mov.u32 %r5,0;', 'loop:', f'setp.ge.u32 %p1,%r5,{tokens}; @%p1 bra store;']
+        lines += ['mov.u32 %r5,0;', 'loop:', 'setp.ge.u32 %p1,%r5,%r14; @%p1 bra store;']
         load(0, '%r5', '%d6', 'u64', 8)
         lines += ['cvt.u32.u64 %r9,%d6; setp.ne.u32 %p2,%r9,%r3; @%p2 bra next;',
                   f'mov.u32 %r10,0; mov.u32 %r11,{bags};', 'search:',
@@ -100,7 +101,7 @@ def emit_ragged_kernel(op, inputs, output, attrs=None):
                   'selp.u32 %r11,%r11,%r12,%p2; bra search;', 'found:']
         if attrs['mode'] == 'mean':
             offset('%r10', '%r6')
-            lines += ['add.u32 %r12,%r10,1;', f'mov.u32 %r7,{tokens};']
+            lines += ['add.u32 %r12,%r10,1;', 'mov.u32 %r7,%r14;']
             if attrs['include_last_offset']:
                 offset('%r12', '%r7')
             else:

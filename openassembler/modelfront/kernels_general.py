@@ -370,12 +370,22 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
     P("bar.sync 0;", f"setp.lt.u32 %p1,%r35,{K}; @%p1 bra gemm_loop;")
 
     # Epilogue: rows row0 + ty*VM + g*BM/GM + v, cols col0 + tx*VN + g*BN/GN + v.
+    # Recompute CTA/thread coordinates here so %r3, %r4, %r6, %r30, %r31 are not
+    # live across gemm_loop, keeping 128x128 FP32 GEMM within 128 registers (2 CTAs/SM).
+    tid, bx, by = P.fresh("r"), P.fresh("r"), P.fresh("r")
+    row0, col0, tx, ty = P.fresh("r"), P.fresh("r"), P.fresh("r"), P.fresh("r")
+    P(f"mov.u32 {tid},%tid.x; mov.u32 {bx},%ctaid.x; mov.u32 {by},%ctaid.y;",
+      f"mul.lo.u32 {row0},{by},{BM}; mul.lo.u32 {col0},{bx},{BN};",
+      f"and.b32 {tx},{tid},{TX-1}; shr.u32 {ty},{tid},{int(math.log2(TX))};")
     output = "%rd3"
     P("ld.param.u64 %rd3,[output];")
     if batch > 1:
-        P(f"mul.wide.u32 %rd8,%r6,{M*N*4}; add.u64 %rd9,%rd3,%rd8;")
+        breg = "%r6" if (getattr(A, "k_chunk", None) or getattr(B, "k_chunk", None)) else P.fresh("r")
+        if breg != "%r6":
+            P(f"mov.u32 {breg},%ctaid.z;")
+        P(f"mul.wide.u32 %rd8,{breg},{M*N*4}; add.u64 %rd9,%rd3,%rd8;")
         output = "%rd9"
-    P(f"mad.lo.u32 %r36,%r31,{VM},%r3; mad.lo.u32 %r37,%r30,{VN},%r4;",
+    P(f"mad.lo.u32 %r36,{ty},{VM},{row0}; mad.lo.u32 %r37,{tx},{VN},{col0};",
       f"mad.lo.u32 %r38,%r36,{N},%r37; mul.wide.u32 %rd4,%r38,4; add.u64 %rd150,%rd4,{output};")
     for g in range(1, GM):
         # A separate wide multiply per row group keeps each pointer a single

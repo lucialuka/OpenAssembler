@@ -131,6 +131,9 @@ See [STATUS.md](docs/STATUS.md) and the
 
 Start at the [documentation home](docs/README.md).
 
+For a guided overview of the architecture, compilation paths, workflows, and
+evidence, see the [OpenAssembler Wiki](docs/WIKI.md).
+
 | Reference | Use it for |
 |---|---|
 | [Getting started](docs/GETTING_STARTED.md) | Install, backends, first kernel and model, troubleshooting |

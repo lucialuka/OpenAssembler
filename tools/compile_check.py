@@ -91,7 +91,9 @@ def main():
     for name, (kname, code, ptx) in built.items():
         err = "\n".join(
             ln for ln in (OUT / f"{kname}.err").read_text().splitlines()
-            if ln.strip() and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+            if ln.strip()
+            and "Disassembling Std Elf to Old format or Old Elf to Std format" not in ln
+            and "Dataflow analysis disabled due to previous warnings" not in ln
         )
         sass = (OUT / f"{kname}.sass").read_text()
         if err or not sass.strip():

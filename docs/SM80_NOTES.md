@@ -8,8 +8,10 @@ none is a complete A100 specification. Raw data lives in `specs/sm_80`,
 
 ## Method
 
-- **Corpus**: 541 standalone PTX forms, 13,816 observed instructions, 88 opcode
-  families. A 137-seed bit-flip campaign mutated 128-bit words to find fields.
+- **Corpus**: 541 standalone PTX forms, 13,816 observed instructions under CUDA
+  12.8 (13,800 under CUDA 13.0), 88 opcode families. A bit-flip campaign mutated
+  128-bit words to find fields (137 seed forms under CUDA 13.0; `reencode_cubin`
+  re-encodes 13,742/13,800 = 99.6% with 541/541 matching disassembly).
 - **Acceptance gate** for any encoding: PTX parses → emulator gives the expected
   result → encoder produces a word → nvdisasm accepts the container → words match
   where support is claimed → A100 output and canaries pass.
@@ -55,22 +57,32 @@ exit-related offsets and sets the register count in both `.nv.info` locations.
 The declared count must cover the highest written register (measured by a
 register-count sweep). Unsupported ELF layouts fail; this is not a CUDA linker.
 
+**CUDA 13.0 ELF ABI v8**: CUDA 12.8 (`e_ident[8] == 7`) stores the SM target in
+the low byte of `e_flags`, whereas CUDA 13.0 (`e_ident[8] == 8`, e.g.
+`e_flags = 0x6005004` for `sm_80`) encodes SM in `(e_flags >> 8) & 0xFF`
+(`openassembler/container/elf.py`).
+
 ## Scalar latencies and scoreboards
 
-Corrected 42-case A100 sweep, minimum safe distances for the tested pairs:
+Corrected 42-case A100 sweep (all 42 pairs recorded in
+`corpus/sm_80/hw_latency.json`), minimum safe distances for the tested pairs:
 
 | Dependency | Cycles |
 |---|---:|
-| Same-pipe ALU/FMA → ALU/FMA | ~4 |
-| Cross-pipe | ~5 |
-| Predicate definition → `SEL` | ~4 |
-| Predicate definition → guarded instruction or branch | ~13 |
+| Same-pipe ALU/FMA → ALU/FMA | 4 |
+| Cross-pipe | 5 |
+| Predicate definition → `SEL` | 4 |
+| Predicate definition → guarded instruction or branch | 13 |
+| `IADD3` → `STG.d` / `IMAD`,`FFMA` → `STG.d` | 2 / 1 |
 | `BAR` in code with `LDS/STS.64` | ≥ 6 issue gap (a 1-cycle model corrupted 64-bit exchanges) |
 
 Variable-latency operations (memory, some conversions) use scoreboards. A later
 write to a register that an in-flight instruction still reads must wait for that
 read (write-after-read); dropping that edge gives shorter but wrong code. A
-scoreboard slot must retire before reuse.
+scoreboard slot must retire before reuse. Conversely, `cvt.f32.f16` lowers to
+`HADD2.F32` on the fixed-latency FMA pipe (`var_lat=False` in `backend/ra.py`);
+marking it variable-latency emitted an insufficient scoreboard wait that failed
+128/128 lanes on A100 hardware until corrected.
 
 **Convergence.** Conditional writers before a CTA barrier failed 64 of 768 A100
 launches until the scheduler inserted a `BSSY`/`BSYNC` pair for forward regions
@@ -83,13 +95,13 @@ reordering legal.
 
 ## Tensor cores (HMMA)
 
-Clocked `%clock64` probe, empty loop subtracted:
+Clocked `%clock64` probe, empty loop subtracted (2.0 cycles empty on A100):
 
 | Pattern | Cycles per HMMA |
 |---|---:|
-| One dependent accumulator chain | ~24 |
-| Two independent chains | ~12 |
-| Three independent chains | ~8 |
+| One dependent accumulator chain | 24.02 |
+| Two independent chains | 12.01 |
+| Three independent chains | 8.01 |
 
 Interleaving independent chains helps, but production keeps conservative
 spacing (HMMA8 and a 15-cycle drain) because a general scheduler must also model
@@ -98,11 +110,16 @@ LDSM operand readiness, async-copy visibility, address reuse and observers
 experimental dependency scheduler.
 
 **Numerics.** Measured A100 MMA lanes match this model bit for bit on finite
-normal inputs (1,024/1,024 lanes per type): per step of 8 products (4 for TF32),
-each product is aligned at its nominal exponent together with the FP32
-accumulator, truncated toward zero 24 bits below the largest term, summed exactly
-and rounded toward zero (`emu/tensor.py`). Inf/NaN/subnormal behavior is a
-hypothesis.
+normal inputs (1,024/1,024 lanes per type) and across 104 special-value probes
+(`f16` 33/33, `bf16` 35/35, `tf32` 36/36 in `emu/tensor.py`): per step of 8
+products (4 for TF32), each product is aligned at its nominal exponent together
+with the FP32 accumulator, truncated toward zero 24 bits below the largest term,
+summed exactly and rounded toward zero. Special values on SM80: any NaN or
+invalid `0 × inf` / `inf - inf` canonicalizes to `0x7fffffff`, subnormals in A,
+B, C and subnormal products (e.g. TF32 `2^-130 -> 0x00080000`) are preserved
+without FTZ, signed-zero cancellation produces `+0.0`, and intermediate or final
+overflow (`>= 2^128`) saturates to `±inf` (`0x7f800000` / `0xff800000`) while
+`FLT_MAX + 1.0` stays `FLT_MAX` (`0x7f7fffff`).
 
 ## Async copy, LDSM and shared memory
 
@@ -133,18 +150,30 @@ the LDSM fragment mapping and reduces bank conflicts.
 ## Performance gap to ptxas
 
 On the same PTX, OA's tensor GEMM executes the same number of tensor
-instructions as ptxas but more address and control work. FP16 1024×4096×1024:
+instructions as ptxas but more address and control work. Fresh Nsight Compute
+(`ncu 2025.3.1`, CUDA 13.0) measurements on `NVIDIA A100-SXM4-40GB`:
 
-| Method | Dynamic instructions | Tensor active | Long-scoreboard stall |
-|---|---:|---:|---:|
-| OA, direct pointers + early advance | 4.37 M | 62.0% | 12.8% |
-| Same-source ptxas | 3.23 M | 72.1% | 9.2% |
-| cuBLAS GemmEx | 5.42 M | 73.1% | 1.8% |
+- **FP16 Tensor GEMM (`1024×4096×1024`)**: OA `78,048 ns` (`62.29%` tensor pipe
+  active, `42.59%` wait stall, `12.70%` long-scoreboard, 216 regs) vs
+  same-source `ptxas` `63,392 ns` (`72.69%`, `34.99%` wait, 231 regs) vs
+  cuBLAS `GemmEx` `62,848 ns` (`72.94%`, `32.48%` wait, 220 regs).
+- **FP16 Tensor GEMM (`16384×4096×4096`)**: OA `2,848,064 ns` (`80.06%` tensor
+  active) vs same-source `ptxas` `2,668,896 ns` (`85.49%`) vs cuBLAS `GemmEx`
+  `2,589,024 ns` (`88.15%`).
 
 The target is overlapping tensor, memory and observer work without adding scalar
 overhead, not issuing more HMMA. Measured GEMM policies (tile 64 with
 copy-address reuse, direct pointers, Morton order) improve OA's own reference
 1.03–2.46× but do not close the gap on any of the 42 contracts.
+
+On **FP32 GEMM** (`causal_decoder-standard` LM head `516×4096×192`), `ncu` showed
+`oa_fp32` initially spilled past the 128-register occupancy cliff (`130` regs,
+`1` CTA/SM limit, `12.49%` warps active, `53.17%` FMA active, `170,560 ns`).
+Recomputing epilogue CTA/thread coordinates after `gemm_loop` in
+`modelfront/kernels_general.py` lowered registers to `126` (`2` CTAs/SM limit),
+raising warps active to `17.91%`, FMA active to `63.71%`, eligible warps/cycle
+from `0.48` to `0.78`, and cutting kernel time by `19.3%` to `137,664 ns` (vs
+cuBLAS SGEMM `82,304 ns`, 57 regs, `83.26%` FMA).
 
 ## Hardware limits
 

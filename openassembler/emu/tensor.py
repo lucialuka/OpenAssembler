@@ -74,7 +74,7 @@ def dot_f32(pairs: list[tuple[fp.Val, fp.Val]], c: fp.Val, model: dict) -> int:
         return fp.CANON_NAN32
     prods = [fp.mul(a, b) for a, b in pairs]
     infs = [v for v in prods + [c] if v.inf or v.nan]
-    if infs:  # HYPOTHESIS: IEEE-like specials (0*inf -> NaN, inf-inf -> NaN)
+    if infs:  # Measured on A100 across f16/bf16/tf32 specials (0*inf -> canon NaN, inf-inf -> canon NaN)
         if any(v.nan for v in infs) or len({v.neg for v in infs}) > 1:
             return fp.CANON_NAN32
         return 0xFF800000 if infs[0].neg else 0x7F800000
@@ -91,7 +91,12 @@ def dot_f32(pairs: list[tuple[fp.Val, fp.Val]], c: fp.Val, model: dict) -> int:
         for t, _ in terms:
             v = t * scale
             tot += v.numerator // v.denominator if v >= 0 else -((-v).numerator // (-v).denominator)
-        r = fp.decode(fp.encode(fp.from_frac(Fraction(tot) / scale), fp.F32, model["round"]))
+        raw_v = fp.from_frac(Fraction(tot) / scale)
+        # On SM80 HMMA, intermediate/final overflow (>= 2^128) saturates to +-inf,
+        # not FLT_MAX under RZ (measured across f16/bf16/tf32 on A100).
+        if raw_v.q >= (1 << 128):
+            return 0xFF800000 if raw_v.neg else 0x7F800000
+        r = fp.decode(fp.encode(raw_v, fp.F32, model["round"]))
         if r.inf:
             return fp.encode(r)
         acc = fp.signed_frac(r)

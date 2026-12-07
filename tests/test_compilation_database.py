@@ -128,7 +128,8 @@ def test_real_nvcc_command_preserves_generated_source_and_macro_settings():
         contract=entry['build_contract']
         assert contract['dependencies']==graph
         assert contract['original_arguments']==row['arguments']
-        assert 'release 12.8' in contract['toolchain']
+        import re
+        assert re.search(r'release 1[23]\.\d+', contract['toolchain'])
         assert entry['source']=='build/generated.cu'
         validate(entry,(root/'output'/entry['cubin']).read_bytes())
         # The exact normalized command independently feeds nvcc; compare PTX
