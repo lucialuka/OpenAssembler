@@ -10,7 +10,7 @@ cuBLAS fallback in the production route.
 | Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and dynamic-length ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, **custom kernels called from the model** (incl. multi-output backward); 6/6 zero-TOML arbitrary repos + 5/5 `testcases/` verified on A100 | docs/MODELS.md, testcases/01–05, compiler_exp/repo_adaptation/RESULTS.md |
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
-| Generated GEMM | FP16/BF16 tensor-core GEMM with a 42-contract measured dispatch table; same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md |
+| Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
 | Tests | 5,677 passed, 6 skipped, 0 failed (`pytest -n 8` on A100-40GB, CUDA 13.0.88, Dec 7) | `pytest -n 8` (A100) |
 | Open gaps | 51-item gap register: 3 resolved, 33 partial, 15 open | [Known gaps](#known-gaps) |
 
@@ -35,7 +35,9 @@ ragged_recommender   small / standard 873 / 2672, 8566 / 3212    3.06, 0.37   33
 Lowering FP32 `tiled_gemm` registers from 130 to 126 lifted `causal_decoder-standard`
 inference above Inductor (`378 → 349 µs`, `1.49×`). The one slower measurement is
 `ragged_recommender-standard` training (`0.37×`), whose deterministic token-order
-`embedding_bag_grad` scans all 4,006 tokens per output row without FP32 atomics.
+`embedding_bag_grad` scans all 4,006 tokens per output row without FP32 atomics
+(an unpromoted `atom.global.cas.b32` scatter backward in `compiler_exp/ragged_scatter/`
+measured `4.02–4.04×`, `11.290 → 2.808 ms`, but was not integrated onto `main`).
 
 ### Earlier Modal A100 baseline & December 2 run
 
@@ -62,11 +64,11 @@ was unsupported then) and has now been verified across variable-length batches.
 
 ## Kernel-level results
 
-- **Generated FP16/BF16 GEMM** (`gemm` command): an exact table selects 34
-  measured policies and keeps the reference for 8 of 42 contracts, improving OA's
-  own reference by 1.03–2.46×. Same-source ptxas remains faster on all 42; the
-  gap is extra address/control instructions and weaker overlap, not tensor work
-  (see [SM80_NOTES.md](SM80_NOTES.md#performance-gap-to-ptxas)).
+- **Generated FP16/BF16 GEMM** (`gemm` command): an exact table (`sm80_gemm_dispatch.json`)
+  selects 36 measured policies and keeps the baseline for 8 of 44 contracts (`1.03–2.46×`
+  over OA's own baseline across the audited 42+2 contracts). Same-source ptxas remains faster
+  on all 42 audited contracts; the gap is extra address/control instructions and weaker overlap,
+  not tensor work (see [SM80_NOTES.md](SM80_NOTES.md#performance-gap-to-ptxas)).
 - **Rowwise softmax/LayerNorm** (`rowwise` command): five exact contracts use
   measured 2- or 8-warp CTAs (3–13% faster than the 4-warp reference); other
   shapes keep four warps.
@@ -133,7 +135,7 @@ was unsupported then) and has now been verified across variable-length batches.
 - **Tensor GEMM** (`gemm`): FP16/BF16 → FP32, 128×128 and 64×64 CTA tiles,
   two-stage stage-pair pipeline, fused bias/residual/ReLU epilogues, direct
   pointer homes, early pointer advance, copy-address reuse, Morton8 and
-  grouped-N8 CTA order, load-next fragment schedule; an exact 42-contract
+  grouped-N8 CTA order, load-next fragment schedule; an exact 44-contract
   dispatch table plus optional on-device autotuning (`--autotune local|modal`).
 - **Rowwise** (`rowwise`): warp-per-row FP32 softmax and population LayerNorm
   with five measured CTA geometries.
@@ -186,7 +188,8 @@ was unsupported then) and has now been verified across variable-length batches.
 - `run --spec` with a `reference` checks standalone kernels on the GPU against an
   independent (NumPy) implementation.
 - Every model kernel checked three ways (interpreter, SASS, poisoned SASS) in the
-  test suite; ~5,400 local tests.
+  test suite; 5,677 passed, 6 skipped on A100 CUDA 13.0 (`4,945` collected locally
+  without PyTorch/CUDA tools).
 
 ### Tooling and workflow
 - CLI and interactive shell with completion: `inspect` (incl. `--preflight`),
@@ -313,7 +316,7 @@ The original 51-item review is tracked in
 | G24 | Arbitrary strides, aliases and mutation | Partial: `allow_inplace = true` lowers inplace activations and `+=`/`-=`/`*=`/`/=` in SSA form |
 | G25 | Broadcast batched matmul | Resolved for rank 2–4 `matmul`; `bmm` needs equal batches |
 | G26 | Resource bounds excluding large ML shapes | Mostly resolved: any shape up to 2^28 elements per tensor |
-| G27–G28 | Attention features; decomposed attention materializes scores | Partial: `nn.MultiheadAttention` and SDPA `enable_gqa=True` (GQA) supported; scores remain materialized |
+| G27–G28 | Attention features; decomposed attention materializes scores | G27 Partial (`nn.MultiheadAttention` and SDPA `enable_gqa=True` supported); G28 Open (scores remain materialized) |
 | G29 | General gather/scatter | Partial: embeddings and dense ragged bags |
 | G30 | Embedding-gradient and reduction scaling | Partial: deterministic gather kernels |
 | G31 | Loss functions | Partial: MSE and N-D mean cross-entropy with `ignore_index` and `label_smoothing` |

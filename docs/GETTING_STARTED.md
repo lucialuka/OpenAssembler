@@ -39,11 +39,11 @@ Pass one `--backend` value per command:
 | Backend | Use when | Needs |
 |---|---|---|
 | `modal` | No local NVIDIA GPU | `modal setup` once (default GPU request `A100-40GB`) |
-| `user@host` or an SSH alias | You have an A100 machine | Noninteractive SSH; on the host: Python 3.12+, CUDA 12.8 tools to compile, driver + A100 to run, PyTorch 2.7.1 for models |
+| `user@host` or an SSH alias | You have an A100 machine | Noninteractive SSH; on the host: Python 3.12+, CUDA 12.8+ tools to compile, driver + A100 to run, compatible PyTorch for models |
 | `local` | You are on a Linux A100 host | CUDA tools to compile; driver + A100 to run |
 
 >[!NOTE]
->If you are using macOS as your OS, macOS can compile locally through a Linux VM, but cannot run cubins:
+>On macOS, local compilation runs inside a Colima Linux VM, while GPU execution requires `--backend modal` or SSH:
 >```bash
 >brew install colima
 >colima start

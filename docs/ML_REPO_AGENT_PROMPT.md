@@ -56,7 +56,7 @@ corpus in compiler_exp/repo_adaptation/corpus/. Key facts:
     to infer model entrypoint/factory, dataclass/SimpleNamespace configs (`factory_config`),
     input shapes/dtypes/ranges, mode, loss (`ignore_index`, `label_smoothing`), optimizer,
     `lr_schedule`, `clip_grad_norm`, `output_key`/`output_index`, `dropout = "rng"`,
-    `allow_inplace = true`, and `autograd_functions`. Successful zero-config builds save
+    `allow_inplace = true`, `prepare = "auto_cpu_fp32"`, and `autograd_functions`. Successful zero-config builds save
     `output/inferred-openassembler.toml` without modifying the repo; partial `openassembler.toml`
     files auto-complete missing fields without overwriting explicit keys, and one-off CLI flags
     (`--train`/`--infer`, `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`,
@@ -150,6 +150,6 @@ anything unless I ask.
 - **Zero-edit trial first:** leave all three `ABOUT THIS REPOSITORY` lines as `auto-detect` and
   ask the agent to stop after Step 1 (`inspect --preflight` + `--dry-run`) before touching any file.
 - **You have your own A100 host:** replace `--backend modal` by `--backend user@host` and tell the
-  agent that the host needs Python 3.12+, CUDA 12.8 tools, PyTorch 2.7.1 and the model's packages.
+  agent that the host needs Python 3.12+, CUDA 12.8+ tools, compatible PyTorch and the model's packages.
 - **Inference only, no custom kernels:** skip standalone kernel specs (Step 3.5) and keep
   `mode = "inference"`.

@@ -107,7 +107,7 @@ and CUDA-extension idioms now work without touching source files:
 |---|---|---|
 | Standard `nn.Module` + `train.py` (mode, shapes, `DataLoader`/`TensorDataset`/custom `Dataset`/dict batches, `i64`/`bool` inputs, `MSELoss`/`CrossEntropyLoss`, `SGD`/`Adam`/`AdamW`, LR schedule, `clip_grad_norm_`) | **Yes** (zero-TOML discovery; saves `output/inferred-openassembler.toml`) | Pass CLI overrides (`--train`, `--infer`, `--lr`, `--steps`, `--clip-grad-norm`, …), run `init`, or write a partial/full `openassembler.toml` ([Part 5](#part-5-configuration-openassemblertoml-and-openassembler-init)) |
 | `@dataclass` or `SimpleNamespace` model configs (`GPT(GPTConfig())`) | **Yes** (inferred as `factory_config`) | Set `factory_config`, `factory_args`, or `factory_kwargs` in `[model]` ([Part 4A](#a-the-factory-and-configuration-objects)) |
-| Models returning `(logits, loss)` tuples or `{"logits": ...}` dicts; optional kwargs like `targets=None` / `attention_mask=None` | **Yes** (`output_index` / `output_key` inferred; omitted kwargs bound via `concrete_args`) | Override `output_index` or `output_key` in `[model]` ([Part 5](#every-field-in-plain-words)) |
+| Models returning `(logits, loss)` tuples or `{"logits": ...}` dicts; optional kwargs like `targets=None` / `attention_mask=None` | **Yes** (`output_index` / `output_key` inferred; omitted kwargs bound via `concrete_args`) | Override `output_index` or `output_key` in `[model]` ([Part 5](#commonly-used-model-fields)) |
 | `nn.MultiheadAttention`, GQA (`enable_gqa=True`), `nn.RMSNorm`, `F.pad`, `tril`/`triu`, `stack`, `repeat`/`repeat_interleave`, `arange`/`ones`/`zeros`/`full`, `bool`/`i64` buffers, `x.size()` arithmetic | **Yes** (meta-backed FX tracer + native kernels) | Unsupported ops fail with file + line ([Part 4C](#c-which-operations-are-supported), [4D](#d-when-you-need-an-override-or-small-edit)) |
 | `nn.Dropout(p>0)` in training, `inplace=True` activations, `+=`/`-=`/`*=`/`/=` | **Yes** (`dropout = "rng"` Philox-4x32-10 RNG; `allow_inplace = true` SSA lowering) | Set `dropout = "eval"` or `"error"`, or `allow_inplace = false` in `[model]` |
 | 3-D / N-D cross-entropy (`[B, T, V]`), `ignore_index`, `label_smoothing` | **Yes** (small and wide vocabularies) | Set `ignore_index` / `label_smoothing` explicitly in `[model]` |
@@ -187,9 +187,10 @@ my_repo/
 - A `.py` file is treated as a kernel file **only if it contains a top-level function decorated
   with `@kernel`**. Files without one (like `model.py` and `train.py`) are listed as
   "`.py` without `@kernel`" and skipped by the kernel compiler.
-- A `.cu`/`.cuh`/`.cpp`/`.cc`/`.cxx`/`.c` file counts only if it contains a `__global__`
-  function (PyTorch extension host wrappers around `__global__` kernels are allowed and isolated
-  automatically); a `.ptx` file counts only if it contains an `.entry`.
+- A `.cuh` file counts only if it directly contains a `__global__` function; a
+  `.cu`/`.cpp`/`.cc`/`.cxx`/`.c` file counts if it contains `__global__` directly or via a
+  bounded local header include (PyTorch extension host wrappers around `__global__` kernels
+  are allowed and isolated automatically); a `.ptx` file counts only if it contains an `.entry`.
 - For remote builds the repository is uploaded (limit 256 MiB and 20,000 files; Git-ignored
   files, environments and the `output/` folder are left out).
 
@@ -247,26 +248,19 @@ shape constants:
 
 ### C. Which operations are supported
 
-Plain-language summary of [MODELS.md](MODELS.md#supported-operations). Everything in the middle
-column has a native forward kernel, backward pass, and CPU reference.
+Quick engineering guide below; the complete, authoritative operator matrix lives in
+[MODELS.md](MODELS.md#supported-operations). Every supported operation has a native forward kernel,
+backward pass, and CPU reference.
 
 | Area | Works today | Not supported today |
 |---|---|---|
-| Linear algebra | `nn.Linear`, `matmul`/`mm` (rank 2–4, batch broadcasting), `bmm` with equal batches | – |
-| Convolution | `nn.Conv2d` (any static stride/padding/dilation, optional bias), grouped and depthwise `Conv2d` (one dense convolution per group: correct, slow for many groups), `nn.Conv1d` | Conv3d, transposed convolution, non-zero padding modes on Conv |
-| Pooling | `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | dilation, `ceil_mode`, returned indices, other adaptive sizes |
-| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`, `sin`, `cos` — including `inplace=True` when `allow_inplace = true` | – |
-| Arithmetic, casts and masks | `+ - * /` and augmented `+= -= *= /=` (when `allow_inplace = true`) with broadcasting (rank ≤ 8), negation, square, `sqrt`, `rsqrt`, Python scalars; comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`), `torch.where`, `masked_fill` (also with `float("-inf")`), `~`, `&`, `|`, `logical_not/and/or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool`), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal) | gather/scatter, advanced indexing, `einsum`, `cumsum`, `topk`, `sort` |
-| Reductions / norms | `sum`/`mean` over static axes, last-axis `softmax`, `LayerNorm` (affine), `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d` (eval mode, or training mode with batch statistics; running statistics are not updated) | running-stat updates for training BatchNorm |
-| Shapes / layout / padding | `reshape`, `view`, `flatten`, `unsqueeze`, `squeeze`, `view_as`, `expand`/`expand_as`/`broadcast_to`, `permute`/`transpose`/`t` (rank 2–4), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, fixed `chunk`/`split`, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5), `Dropout` (eval, `p=0`, `dropout="eval"`, or training `dropout="rng"` with stateless Philox-4x32-10 RNG), forward constants (`torch.arange`, `torch.ones`, `torch.zeros`, `torch.full` in `f32`/`i64`/`bool`, up to 65,536 elements) | dynamic shapes, data-dependent `if`/`while`, `F.pad` reflect/replicate/circular modes |
-| Embeddings | `nn.Embedding` (int64 ids, incl. `torch.arange` positions and registered `i64` buffers), `nn.EmbeddingBag` (sum/mean, 1-D ids + offsets) | padding index, max-norm, sparse gradients |
-| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, dropout via `dropout="rng"`), `F.scaled_dot_product_attention` (FP32 rank 3/4, `is_causal`, Boolean broadcast mask, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout="rng"`), explicit `softmax(q @ k.T + mask)` | `MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; fused FlashAttention kernel (scores are materialized) |
-| Model outputs | single tensor, tuples/lists (incl. `(logits, loss)` / `(logits, None)`), or string-keyed dicts (`{"logits": ...}`); `output_index` or `output_key` selects the training loss tensor | custom non-dict/non-sequence output classes |
-| Losses | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) with int64 labels, `ignore_index`, and `label_smoothing` (both small and >1024 vocabularies) | class weights, per-sample (`reduction="none"`), other loss functions |
-| Optimizers & schedules | SGD (momentum, dampening, Nesterov, weight decay, maximize), Adam, AdamW (AMSGrad), `lr_schedule` (`constant`/`linear`/`cosine`/`step` with warmup), pure-OA global L2 gradient clipping (`clip_grad_norm`, direct execution) | parameter groups, second-order optimizers |
-| Numerics | FP32, or the FP16-operand matrix mode `f16_rne_f32_accum` | BF16, automatic mixed precision (AMP), FP64 |
-| Parameters & buffers | `nn.Parameter` (FP32, incl. shared/tied weights), registered buffers (`f32`, `i64`, `bool`) | mutable buffer updates during training |
-| Your own kernels | any function, class method (`Class.method`), or `autograd.Function` registered as a custom op ([6E](#6e-calling-your-kernels-from-the-model)), single- or multi-output, with backward kernels or derived gradients | – |
+| Linear algebra | `nn.Linear`, `matmul`/`mm` (rank 2–5, batch broadcasting), `bmm` with equal batches | – |
+| Convolution & pooling | `nn.Conv2d` (stride/padding/dilation, grouped/depthwise via per-group dense lowering), `nn.Conv1d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | Conv3d, transposed conv, pooling dilation/`ceil_mode`/indices |
+| Activations & arithmetic | ~20 activations (`ReLU`, `SiLU`, `GELU`, `LeakyReLU`, `Hardtanh`, …; `inplace=True` with `allow_inplace = true`), `+ - * /` (broadcast rank ≤ 8), `+= -= *= /=` (lowered in SSA form), `sin`/`cos`, comparisons, `where`, `masked_fill`, `tril`/`triu` (rank 2–5), `f32`/`i64`/`bool` casts | gather/scatter, advanced indexing, `einsum`, `cumsum`, `topk`, `sort` |
+| Reductions & norms | Static-axis `sum`/`mean`, `softmax`, `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d` (eval running stats, or training batch stats without running-stat updates) | running-stat updates for training BatchNorm |
+| Shapes, padding & RNG | `reshape`/`view`/`permute`/`transpose`/`t` (rank 2–5), `cat`/`stack`/`repeat`/`repeat_interleave` (rank 1–5), `chunk`/`split`, basic indexing (`f32`/`i64`/`bool`), constant `F.pad` (rank 1–5), `Dropout` (`dropout = "rng"` Philox RNG or `"eval"`), forward constants (`arange`/`ones`/`zeros`/`full`, up to 1,048,576 ($2^{20}$) elements) | dynamic shapes, data-dependent `if`/`while`, non-constant `F.pad` modes |
+| Embeddings & attention | `nn.Embedding`, `nn.EmbeddingBag` (sum/mean, 1-D ids + offsets), `nn.MultiheadAttention` (rank 2/3, masks, causal), `F.scaled_dot_product_attention` (incl. `enable_gqa=True`, `is_causal`, Boolean masks) | `MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; fused FlashAttention kernel |
+| Outputs, losses & training | Single tensor, tuple/list, or dict outputs (`output_index`/`output_key`); MSE and N-D `cross_entropy` (`ignore_index`, `label_smoothing`); SGD, Adam, AdamW, `lr_schedule`, pure-OA `clip_grad_norm`; `fp32` or `f16_rne_f32_accum`; registered `custom_op`s | class weights, parameter groups, BF16/AMP model compute, multi-GPU |
 
 If something is on the right-hand side, the build fails with
 `<file>:<line> in forward: unsupported native model node ...` naming the exact line.
@@ -369,43 +363,22 @@ factory_config = { module = "model", class = "GPTConfig", kwargs = { block_size 
 build_backend = "modal"
 ```
 
-### Every field, in plain words
+### Commonly used `[model]` fields
 
-| Field | Default | What it means |
+The complete `[model]` TOML specification (all 30+ fields, defaults, optimizer options, and
+constraints) lives in [MODELS.md](MODELS.md#configuration). The fields engineers set or override
+most often:
+
+| Field | Default | What it controls |
 |---|---|---|
-| `entrypoint` | discovered / required | the Python file that defines the model, relative to the repository root |
-| `factory` | `create_model` (or discovered) | name of the top-level function or `nn.Module` class that builds the model |
-| `factory_args`, `factory_kwargs` | none | constructor values (numbers, strings, lists); use `factory_args_json`/`factory_kwargs_json` if you need `null` |
-| `factory_config` | none | instantiate a config object and pass it to the factory: `{ class = "GPTConfig", kwargs = { ... }, module = "model", as_kwarg = "cfg" }` (`module` and `as_kwarg` are optional; defaults to positional arg 0; supports `@dataclass` and `types.SimpleNamespace`) |
-| `input_shapes` | discovered / required | one exact shape per `forward` input, e.g. `[[8, 3, 16, 16]]`; at most 2²⁸ elements per input |
-| `input_dtypes` | `f32` for each | per input: `f32`, `i64` (token ids, labels, indices) or `bool` |
-| `input_ranges` | `[0, 1]` each | for `i64` inputs, the half-open range `[low, high)` used to generate test data; **set it to your vocabulary size** for token inputs, e.g. `[[0, 64]]` |
-| `mode` | `inference` | `training` also compiles backward, loss and the optimizer step |
-| `loss` | `mse` | `mse`, or `cross_entropy` (rank-2+ `[..., classes]` logits, int64 labels generated by OpenAssembler) |
-| `ignore_index` | none | integer label value ignored by `cross_entropy` loss and gradient (e.g. `-1` or `-100`) |
-| `label_smoothing` | `0.0` | cross-entropy label smoothing factor in `[0.0, 1.0)` |
-| `output_key` / `output_index` | none | for models returning a dict (`output_key = "logits"`) or tuple/list (`output_index = 0`), selects which tensor feeds the training loss (specify at most one) |
-| `dropout` | `"error"` | training dropout policy: `"rng"` (stateless Philox-4x32-10 device RNG, deterministic per step & checkpointed; requires `execution = "direct"`), `"eval"` (identity), or `"error"` |
-| `allow_inplace` | `false` | `true` accepts `inplace=True` activations (`ReLU`, `SiLU`, `LeakyReLU`, `Hardtanh`) and `+=`/`-=`/`*=`/`/=` by lowering them safely in SSA form |
-| `prepare` | `"strict"` | `"auto_cpu_fp32"` automatically casts CPU non-FP32 parameters and floating-point buffers to contiguous CPU float32 before capture |
-| `optimizer` | `sgd` | `sgd`, `adam`, `adamw` |
-| `learning_rate` | `0.01` | base learning rate |
-| `clip_grad_norm` | none | finite positive float for pure-OA global L2 gradient norm clipping (matches `torch.nn.utils.clip_grad_norm_`; requires `mode = "training"` and `execution = "direct"`; zero overhead when unset) |
-| `momentum`, `dampening`, `weight_decay`, `nesterov`, `maximize` | SGD defaults | SGD options |
-| `beta1`, `beta2`, `epsilon`, `weight_decay`, `amsgrad`, `maximize` | 0.9, 0.999, 1e-8, 0 (Adam) / 0.01 (AdamW), false, false | Adam / AdamW options |
-| `steps` | `3` | how many training steps `--verify` and `run` replay (1–1000) |
-| `profile_iterations` | `1` | profile the last N verified iterations (1–`steps`) |
-| `seed` | `7` | seed for weights, test data, and Philox `dropout = "rng"` |
-| `rtol`, `atol` | `1e-4`, `1e-5` | how closely the GPU result must match the CPU reference |
-| `math` | `fp32` | or `f16_rne_f32_accum`: tensor cores with FP16-rounded matrix operands and FP32 accumulation (see [MODELS.md](MODELS.md#numerics)) |
-| `execution` | `direct` | `cuda_graph` captures whole training steps (needs training mode, plain SGD, no `lr_schedule`, `dropout != "rng"`, and no `clip_grad_norm`; see [MODELS.md](MODELS.md#execution-and-performance)) |
-| `storage_views`, `reuse_storage`, `optimizer_fusion`, `tensor_packing` | see MODELS.md | memory and fusion options; leave at the defaults first |
-| `sass_listings` | `true` | `false` skips the human-readable assembly (faster builds) |
-| `build_backend`, `host`, `gpu`, `budget` | `auto`, –, `A100-40GB`, `900` | where to build (`modal`, `local`, `user@host`), which Modal GPU, and the time limit per stage in seconds (30–1800) |
-| `lr_schedule` | none | e.g. `{ name = "cosine", warmup_steps = 100, total_steps = 10000, min_lr = 1e-5 }`; names `constant`, `linear`, `cosine`, `step` (with `step_size`, `gamma`) |
-| `custom_ops` | none | `[[model.custom_ops]]` tables that register your kernels for functions, methods, or `autograd.Function`s ([6E](#6e-calling-your-kernels-from-the-model)) |
-| `autograd_functions` | `"error"` | `"differentiate"` lets training trace an unregistered custom `autograd.Function` and differentiate its forward (only valid when its backward is the exact derivative of its forward) |
-| `requirements` | detected | extra pip packages for the Modal worker, e.g. `["timm==1.0.9"]` |
+| `entrypoint`, `factory`, `factory_config` | discovered / `create_model` | Python file, top-level class/function, and `@dataclass`/`SimpleNamespace` config constructor |
+| `input_shapes`, `input_dtypes`, `input_ranges` | discovered / `f32`, `[0, 1)` | Exact fixed shapes ($\le 2^{28}$ elements), dtypes (`f32`, `i64`, `bool`), and `[lo, hi)` token ranges for `i64` verification inputs |
+| `mode`, `loss`, `ignore_index`, `label_smoothing` | `inference`, `mse`, none, `0.0` | `training` compiles backward + optimizer; `cross_entropy` handles rank-2+ `[..., classes]` logits |
+| `output_key` / `output_index` | none | Selects loss tensor when model returns a dict or tuple/list |
+| `dropout`, `allow_inplace`, `prepare`, `autograd_functions` | `"error"`, `false`, `"strict"`, `"error"` | Set `dropout = "rng"` (Philox RNG, requires `execution = "direct"`), `allow_inplace = true` (`inplace=True` activations), `prepare = "auto_cpu_fp32"` (auto-cast CPU weights/buffers; `.cuda()` still rejected), `autograd_functions = "differentiate"` |
+| `optimizer`, `learning_rate`, `clip_grad_norm`, `lr_schedule` | `sgd`, `0.01`, none, none | `sgd`/`adam`/`adamw`; pure-OA `clip_grad_norm` (direct execution); `lr_schedule` (`constant`/`linear`/`cosine`/`step`, `step_size >= 1`) |
+| `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
+| `build_backend`, `host`, `gpu`, `budget`, `requirements`, `custom_ops` | `auto`, –, `A100-40GB`, `900`, detected, none | Target backend, pip packages not statically importable, and `[[model.custom_ops]]` tables ([6E](#6e-calling-your-kernels-from-the-model)) |
 
 ### Loss and optimizer
 
@@ -475,22 +448,16 @@ and linters quiet. Discovery recognises `@kernel` (imported from `openassembler.
 
 #### What the kernel language supports
 
+Summary below; the complete language specification (all `math.*` functions, semantics, and limits)
+is in [KERNELS.md](KERNELS.md#typed-python-kernels).
+
 | Supported | Notes |
 |---|---|
 | Parameters: `Array(f32/i32/u32/i64/u64/bool)`, `Buffer(...)` views, scalars `i32/u32/i64/u64/f32/bool` | `Buffer(f32, (8, 16))` gives a checked multi-dimensional view indexed `x[row, col]` |
 | Storage arrays `Array(f16)`, `Array(bf16)`, `Array(i8)`, `Array(u8)`, `Array(i16)`, `Array(u16)` | values load as `f32` (halves) or `i32`; stores round to nearest even exactly like `tensor.half()` / `.bfloat16()`, integers wrap |
-| `+ - * /`, `//`, `%`, `**`, comparisons (also chained `0 <= i < n`), `and/or/not`, bit operations, `min`, `max`, `abs`, `round`, `float()`, `int()` | `/` is always f32 division. `//` and `%` on ints follow Python's floor rules. `x ** 3` multiplies exactly; `x ** 0.5` is `sqrt` |
-| `v if c else w`, `a, b = x, y` (also swaps) | a branch that reads memory only runs when chosen, as in Python |
-| `if/elif/else`, `for i in range(a, b)` (constant step), `while`, `break`, `continue`, early `return` | bounds are evaluated once; dynamic `range` steps are rejected |
-| `for k in (128, 64, 32, 16, 8, 4, 2, 1):` | loops over a fixed tuple of constants (used for reduction trees) |
-| `sqrt` (exact); `exp`, `log`, `tanh`, `rsqrt`, `exp2`, `log2`, `log10` (fast hardware approximations); `sin`, `cos`, `tan`, `erf` (within 2–3 ulp); `math.floor/ceil/trunc` (return ints, as in Python), `math.fabs`, `math.pow`, `math.isnan/isinf/isfinite`; `math.pi`, `math.e`, `math.inf`, `math.nan`, `float("inf")` | also as `math.*`. `sin`/`cos` are accurate for `abs(x) <= 1e5` |
-| `shared_array(f32, 256)` or `shared_array(f32, (16, 16))` indexed `s[r, c]`, + `syncthreads()` | shared memory is declared at the top of the kernel; max 48 KB |
-| `atomic_add` (i32, u32 **and f32**), `atomic_max`, `atomic_min`, `atomic_exchange`, `atomic_compare_exchange` | 32-bit; return the old value |
-| `shfl_down(v, n)`, `shfl_up`, `shfl_xor`, `shfl_idx`, `laneid()` | full-warp shuffles of i32/u32/f32; every lane of the warp must execute them |
-| `nctaid_x()` / `_y` / `_z` | the grid size (CUDA's `gridDim`) |
-| `@device` helper functions | small pure typed scalar functions, inlined at every call; may live in another file of your repository |
-| `Final` constants | `TILE: Final = 16` is evaluated at compile time |
-| 3-D thread and block indices | `tid_x/y/z`, `ctaid_x/y/z`, `ntid_x/y/z` |
+| Arithmetic, control flow & math | `+ - * / // % **`, chained comparisons, `if`/`elif`/`else`, `for range` (const step), static tuple loops, `while`, `sqrt`, `exp`/`log`/`tanh`/`rsqrt`/`sin`/`cos`/`tan`/`erf`, `math.floor`/`ceil`/`trunc`, `v if c else w` |
+| Shared memory, barriers, atomics & warp shuffles | `shared_array(f32, 256)` / `(16, 16)` (≤ 48 KB), `syncthreads()`, `atomic_add` (incl. `f32`), `atomic_max`/`min`/`exchange`/`compare_exchange`, full-warp `shfl_down`/`up`/`xor`/`idx`, `laneid()`, `nctaid_*()` |
+| Helpers & constants | `@device` pure scalar helpers (same file or local package via `SourceGraph`), `Final` compile-time constants, 3-D `tid_*`/`ctaid_*`/`ntid_*` |
 
 **Not supported** (each is rejected with a message naming the line):
 
@@ -698,13 +665,14 @@ def bias_gelu(x, bias):                       # your PyTorch reference (runs on 
   changes for you. During capture it becomes one graph step that launches the kernel. Output
   shapes come from running the reference once on the CPU.
 - **Launch.** `block` (default 256), `grid` (default: enough blocks to cover the first output),
-  `smem` (dynamic shared memory bytes) and `args` are values or functions of the inputs. `args`
-  receives the inputs and then the outputs and returns the kernel's arguments in order. Without
+  `smem` (dynamic shared memory bytes ≤ 166,912) and `args` are values or functions of the inputs.
+  `args` receives the inputs and then the outputs and returns the kernel's arguments in order. Without
   `args`, kernel parameters named like the reference's parameters take those inputs, the remaining
   pointers take the outputs, and integer dimension parameters are inferred automatically from
-  input/output shapes: `n`/`size`/`count`/`numel`/`length`/`len` (total elements, or `out_shape[-1]`
-  when `m` and `k` are also present), `rows`/`m` (`prod(in_shape[:-1])`), `cols`/`hidden`/`k`
-  (`in_shape[-1]`), and `seq_len`; anything else makes the build ask for `args`.
+  input/output shapes: `n`/`numel`/`size`/`count`/`total`/`length`/`num_elements`/`n_elements`/
+  `elements`/`num` (total elements, or `out_shape[-1]` when `m` and `k` are also present),
+  `rows`/`m` (`prod(in_shape[:-1])`), `cols`/`hidden`/`k` (`in_shape[-1]`), and `seq_len`; anything
+  else makes the build ask for `args`.
 - **Gradients (single- and multi-output).** By default (`backward="derive"`) OpenAssembler
   differentiates your reference with its own kernels (including multi-output custom ops). To use
   your backward kernel, register it as another custom op that is called as
@@ -830,7 +798,7 @@ def fused_ops(b):                       # b: buffer name -> NumPy array of its i
 | `--backend` | When | What you need |
 |---|---|---|
 | `modal` | you have no local NVIDIA GPU (recommended on a Mac) | `pip install modal` (the Homebrew install bundles it) and `modal setup` once |
-| `user@host` or an SSH alias | you have an A100 machine | non-interactive SSH; Python 3.12+, CUDA 12.8 tools to compile, driver + A100 to run, PyTorch 2.7.1 and your model's packages for models |
+| `user@host` or an SSH alias | you have an A100 machine | non-interactive SSH; Python 3.12+, CUDA 12.8+ tools to compile, driver + A100 to run, compatible PyTorch and your model's packages for models |
 | `local` | you are on a Linux A100 machine | CUDA tools and an A100 |
 
 Set `build_backend = "modal"` in the `[model]` table once; `compile`, `run` and `cnr` then use
@@ -945,7 +913,7 @@ model as a custom op, where the PyTorch reference is checked automatically).
 | Message (shortened) | Meaning | Fix |
 |---|---|---|
 | `…dropout with p>0 in training mode needs a device RNG that matches PyTorch` | training `Dropout(p>0)` with default `dropout = "error"` | set `dropout = "rng"` (Philox-4x32-10 RNG) or `dropout = "eval"` in `[model]` |
-| `in-place … is unsupported` | `inplace=True` activation or `+=`/`-=`/`*=`/`/=` with default `allow_inplace = false` | set `allow_inplace = true` in `[model]` |
+| `in-place … is unsupported` | `inplace=True` activation with default `allow_inplace = false` | set `allow_inplace = true` in `[model]` |
 | `custom torch.autograd.Function X (called at …): … your backward would be ignored` | an unregistered `autograd.Function` in a training build | register it with `custom_op` ([6E](#6e-calling-your-kernels-from-the-model)), or set `autograd_functions = "differentiate"` if its backward is the true derivative |
 | `custom_op X: cannot infer which tensors go to k(…)` / `cannot infer kernel argument '…'` | the kernel's parameters cannot be matched by name/shape | give `args=lambda x, …, out: (…)` (or `args = [...]` in the toml entry) |
 | `custom_op X: backward='derive' needs a reference built from operations OpenAssembler supports` | the reference uses an unsupported operation | give a backward custom op, or `backward=None` for inference |
@@ -1024,8 +992,8 @@ For zero-TOML, unmodified PyTorch / CUDA-extension repositories, see the five co
 
 - `init REPO [--backend modal]` — writes a minimal editable `openassembler.toml` (add `--scaffold-kernels` to create starter `@kernel` stubs for Triton/Numba kernels under `oa_kernels/`).
 - Partial `openassembler.toml` (e.g. just `[[model.custom_ops]]` or `[model]\nsteps = 8`) auto-completes missing fields from discovery; one-off CLI overrides work on `compile`/`cnr` (`--train`/`--infer`, `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`, `--prepare`, `--autograd-functions`, `--entrypoint`, `--input-shapes`).
-- `[model]` fields in `openassembler.toml`: `entrypoint`, `factory`, `factory_config`, `input_shapes`/`input_dtypes`/`input_ranges`, `mode`, `loss` (`ignore_index`, `label_smoothing`), `output_key`/`output_index`, `dropout = "rng"|"eval"`, `allow_inplace = true`, `prepare = "auto_cpu_fp32"`, `autograd_functions = "differentiate"`, `optimizer`, `clip_grad_norm`, `lr_schedule`, `[[model.custom_ops]]`.
-- Custom kernels: **top-level `@kernel` functions** in `.py`, `__global__` in `.cu`/`.cpp` with `extern "C"` (PyTorch extension host blocks isolated automatically), or `.ptx`; not in `build`/`dist`/`output`; not Git-ignored.
+- `[model]` fields in `openassembler.toml`: `entrypoint`, `factory`, `factory_config`, `input_shapes`/`input_dtypes`/`input_ranges`, `mode`, `loss` (`ignore_index`, `label_smoothing`), `output_key`/`output_index`, `dropout = "rng"|"eval"`, `allow_inplace = true`, `prepare = "auto_cpu_fp32"`, `autograd_functions = "differentiate"`, `optimizer`, `clip_grad_norm`, `lr_schedule`, `[[model.custom_ops]]` (full reference: [MODELS.md](MODELS.md#configuration)).
+- Custom kernels: **top-level `@kernel` functions** in `.py`, `__global__` in `.cu`/`.cpp` with `extern "C"` (PyTorch extension host blocks isolated automatically; `.cuh` requires direct `__global__`), or `.ptx`; not in `build`/`dist`/`output`; not Git-ignored.
 - Launch specs (`launch/*.json`, optional `reference` via `spec --with-reference`) for standalone kernel pipelines.
 - `.gitignore` contains `output/`.
 

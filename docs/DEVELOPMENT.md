@@ -19,7 +19,7 @@ PyTorch 2.7.1 with CUDA 12.8). Windows is not supported.
 ## Checks
 
 ```sh
-.venv/bin/python -m pytest -q          # ~5,400 tests; toolkit- and torch-dependent ones skip if absent
+.venv/bin/python -m pytest -q          # 5,677 passed, 6 skipped on A100 CUDA 13.0 (4,945 collected without torch/toolkit)
 .venv/bin/python tools/check_docs.py   # links, anchors, STATUS headline table, every CLI flag in COMMANDS.md
 .venv/bin/python -m openassembler status
 ```
@@ -69,13 +69,16 @@ outputs, large evidence bundles) as missing in a fresh clone; those are expected
 
 | File | Owns |
 |---|---|
-| `README.md` (root) | What the project is, install, links |
-| `docs/GETTING_STARTED.md` | Install, backends, first kernel and model, troubleshooting |
-| `docs/MODELS.md`, `docs/KERNELS.md` | What each input route supports |
-| `docs/COMMANDS.md` | Every CLI command and flag (checked against the parser) |
-| `docs/STATUS.md` | Headline table (printed by `openassembler status`), current results, known gaps |
-| `docs/ARCHITECTURE.md`, `docs/SM80_NOTES.md` | How the compiler works and the hardware facts behind it |
-| `docs/RESEARCH.md` | Outcome of every explored idea, with evidence links |
+| `README.md` (root) | What the project is, install, top-level navigation |
+| `docs/README.md`, `docs/WIKI.md` | Role-based documentation map, high-level mental model, and verification boundaries |
+| `docs/GETTING_STARTED.md` | Install, backends (`modal`, SSH, `local`, Colima), first kernel/model, setup troubleshooting |
+| `docs/ML_REPO_GUIDE.md`, `docs/ML_REPO_AGENT_PROMPT.md` | Practical workflow for compiling/adapting ML repos and AI-agent adaptation prompts |
+| `docs/MODELS.md`, `docs/KERNELS.md` | Authoritative contracts for PyTorch models and standalone kernel languages/generators |
+| `docs/COMMANDS.md` | Every CLI command, flag, and launch spec (checked against the parser by `tools/check_docs.py`) |
+| `docs/STATUS.md` | Headline table (printed by `openassembler status`), current results, known gaps (`G01`–`G51`) |
+| `docs/ARCHITECTURE.md`, `docs/SM80_NOTES.md` | Compiler/runtime internals and A100 encoding/microarchitectural hardware facts |
+| `docs/RESEARCH.md` | Synthesis of experimental campaigns and 82-idea outcome ledger with evidence links |
+| `docs/DEVELOPMENT.md` | Contributor setup, automated checks, compiler/claim rules, and Homebrew release automation |
 
 When behavior changes, update the page that owns it in the same change. Do not
 add dated per-campaign sections: replace stale statements, and record the

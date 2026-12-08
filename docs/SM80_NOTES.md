@@ -9,9 +9,14 @@ none is a complete A100 specification. Raw data lives in `specs/sm_80`,
 ## Method
 
 - **Corpus**: 541 standalone PTX forms, 13,816 observed instructions under CUDA
-  12.8 (13,800 under CUDA 13.0), 88 opcode families. A bit-flip campaign mutated
-  128-bit words to find fields (137 seed forms under CUDA 13.0; `reencode_cubin`
-  re-encodes 13,742/13,800 = 99.6% with 541/541 matching disassembly).
+  12.8 (`13,800` under CUDA 13.0 across `81` base opcodes in `pairs.jsonl`).
+  `Encoder("sm_80")` learns **627 templates across 86 base mnemonics** from
+  `pairs.jsonl` plus `specs/sm_80/`. A bit-flip campaign mutated 128-bit words
+  to find fields (`136` seeds in `specs/sm_80/bitflip.json`; `137` under CUDA 13.0
+  with `090.1`). `reencode_cubin` re-encodes `13,742/13,800 = 99.6%` with
+  `541/541` matching disassembly; `compile_check.py` compiles `374/541` in-scope
+  probes (`4,608` vs `4,323` instructions, `+6.6%`). `TensorEncoder` bundles
+  `54` tensor templates separately.
 - **Acceptance gate** for any encoding: PTX parses → emulator gives the expected
   result → encoder produces a word → nvdisasm accepts the container → words match
   where support is claimed → A100 output and canaries pass.
@@ -50,12 +55,12 @@ from constant bank `c[0x0]` at offsets 0x0–0x14; kernel parameters start at
 
 ## Cubin container
 
-A cubin is an ELF file with per-kernel `.text` sections, symbols, parameter
-metadata (`.nv.info`) and resource declarations. OA keeps a ptxas-built container
-for the same PTX, replaces only owned `.text.<kernel>` sections, fixes
-exit-related offsets and sets the register count in both `.nv.info` locations.
-The declared count must cover the highest written register (measured by a
-register-count sweep). Unsupported ELF layouts fail; this is not a CUDA linker.
+A cubin is an ELF64 (`EM_CUDA=190`) file with per-kernel `.text` sections, symbols, parameter
+metadata (`.nv.info`, `14` `EIATTR` tags `0x04..0x5F`) and resource declarations. OA keeps a
+ptxas-built container for the same PTX, replaces only owned `.text.<kernel>` sections, fixes
+exit-related offsets (`EXIT_INSTR_OFFSETS = 0x1C`), retires stale helper symbols/relocs, and
+sets `required_regcount = max(16, hi + 3)` in both `sh_info >> 24` and `.nv.info` (`REGCOUNT = 0x2F`).
+Unsupported ELF layouts fail; this is not a CUDA linker.
 
 **CUDA 13.0 ELF ABI v8**: CUDA 12.8 (`e_ident[8] == 7`) stores the SM target in
 the low byte of `e_flags`, whereas CUDA 13.0 (`e_ident[8] == 8`, e.g.
@@ -64,8 +69,10 @@ the low byte of `e_flags`, whereas CUDA 13.0 (`e_ident[8] == 8`, e.g.
 
 ## Scalar latencies and scoreboards
 
-Corrected 42-case A100 sweep (all 42 pairs recorded in
-`corpus/sm_80/hw_latency.json`), minimum safe distances for the tested pairs:
+Corrected 42-case A100 sweep (all 42 pairs plus `BAR` recorded in
+`corpus/sm_80/hw_latency.json`; `41/42` pairs match between the Nov Modal CUDA 12.8 sweep
+and the Dec 7 Colab CUDA 13.0 sweep, while `MOV>IADD3.a` shifted from `1` cycle on Modal
+to `4` cycles on Colab), minimum safe distances for the tested pairs:
 
 | Dependency | Cycles |
 |---|---:|
@@ -164,7 +171,8 @@ instructions as ptxas but more address and control work. Fresh Nsight Compute
 The target is overlapping tensor, memory and observer work without adding scalar
 overhead, not issuing more HMMA. Measured GEMM policies (tile 64 with
 copy-address reuse, direct pointers, Morton order) improve OA's own reference
-1.03–2.46× but do not close the gap on any of the 42 contracts.
+1.03–2.46× across the 44 dispatch contracts (42 audited against ptxas) but do not
+close the gap on any audited contract.
 
 On **FP32 GEMM** (`causal_decoder-standard` LM head `516×4096×192`), `ncu` showed
 `oa_fp32` initially spilled past the 128-register occupancy cliff (`130` regs,
@@ -173,7 +181,9 @@ Recomputing epilogue CTA/thread coordinates after `gemm_loop` in
 `modelfront/kernels_general.py` lowered registers to `126` (`2` CTAs/SM limit),
 raising warps active to `17.91%`, FMA active to `63.71%`, eligible warps/cycle
 from `0.48` to `0.78`, and cutting kernel time by `19.3%` to `137,664 ns` (vs
-cuBLAS SGEMM `82,304 ns`, 57 regs, `83.26%` FMA).
+cuBLAS SGEMM `82,304 ns`, 57 regs, `83.26%` FMA). Note: on larger FP32 `2048×2048×2048`,
+OA's standalone execution passes, while `ncu` profiling returned `LaunchFailed` (`rc=9`)
+both before and after the register-cliff change (`compiler_exp/a100_colab_20261206/results/`).
 
 ## Hardware limits
 

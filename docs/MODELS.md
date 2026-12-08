@@ -35,7 +35,8 @@ run /path/to/repo --backend modal --verify-application
 
 `--verify` compares outputs (and, for training, gradients, weights, optimizer state, and custom
 ops) with a CPU reference. `run` replays the saved bundle; it never recompiles, so compile again
-after editing the model.
+after editing the model. For an end-to-end repository playbook (including traps, custom kernel
+recipes, and troubleshooting), see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md).
 
 ## Selecting the model
 
@@ -46,8 +47,8 @@ after editing the model.
   and `train.py` loops to infer exact input shapes, `f32`/`i64`/`bool` dtypes and ranges,
   training mode, loss (`mse` or `cross_entropy` with `ignore_index` / `label_smoothing`),
   optimizer (`sgd`/`adam`/`adamw`), `lr_schedule`, `clip_grad_norm`, `output_key`/`output_index`,
-  `dropout`, `allow_inplace`, and `autograd_functions`. Host scripts are never compiled or
-  executed; OpenAssembler builds its own native GPU step from the inferred contract and saves
+  `dropout`, `allow_inplace`, `prepare`, and `autograd_functions`. Host scripts are never compiled
+  or executed; OpenAssembler builds its own native GPU step from the inferred contract and saves
   `output/inferred-openassembler.toml` and `output/model-discovery.json` without editing the
   source repository.
 - **Preflight and scaffolding:** `inspect REPO --preflight` checks discovered contracts, traps
@@ -81,13 +82,13 @@ build_backend = "modal"
 
 | Field | Default | Meaning |
 |---|---|---|
-| `entrypoint` | required | Python file in the repository |
-| `factory` | `create_model` | Top-level class or function returning a CPU FP32 `nn.Module` |
+| `entrypoint` | required (unless discovered) | Python file in the repository, relative to repo root |
+| `factory` | `create_model` (or discovered) | Top-level class or function returning a CPU FP32 `nn.Module` |
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
-| `input_shapes` | required unless discovered | Exact positive shapes, at most 2^28 elements per input |
+| `input_shapes` | required (unless discovered) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
-| `input_ranges` | `[0, 1]` each | Half-open integer range used to generate `i64` verification inputs |
+| `input_ranges` | `[0, 1]` each | Half-open integer range `[lo, hi)` (`0 <= lo < hi <= 2^31`) used to generate `i64` verification inputs |
 | `math` | `fp32` | Or `f16_rne_f32_accum` (FP16-rounded matrix operands, FP32 accumulation) |
 | `mode` | `inference` | Or `training` |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
@@ -95,58 +96,59 @@ build_backend = "modal"
 | `label_smoothing` | `0.0` | Cross-entropy label smoothing factor in `[0.0, 1.0)` |
 | `output_key` / `output_index` | none | Select which tensor entry in a dict or tuple/list model output feeds the training loss (at most one) |
 | `dropout` | `error` | Training dropout mode: `rng` (stateless Philox-4x32-10 RNG; requires `execution = "direct"`), `eval` (identity), or `error` |
-| `allow_inplace` | `false` | `true` lowers `inplace=True` activations and `+=`/`-=`/`*=`/`/=` safely in SSA form |
-| `prepare` | `strict` | `auto_cpu_fp32` casts CPU non-FP32 parameters and floating-point buffers to contiguous CPU FP32 before capture |
+| `allow_inplace` | `false` | `true` lowers `inplace=True` activations (`ReLU`, `SiLU`, `LeakyReLU`, `Hardtanh`, `ReLU6`, `Softplus`, `Tanh`, etc.) safely in SSA form; `+=`/`-=`/`*=`/`/=` also lower in SSA form |
+| `prepare` | `strict` | `auto_cpu_fp32` casts CPU non-FP32 parameters and floating-point buffers to contiguous CPU FP32 before capture (`.cuda()` in factories is still rejected) |
 | `optimizer` | `sgd` | Or `adam`, `adamw`; options below |
-| `learning_rate` | 0.01 | Finite, nonnegative |
+| `learning_rate` | `0.01` | Finite, nonnegative |
 | `clip_grad_norm` | none | Finite positive float for pure-OA global L2 gradient norm clipping (matches `torch.nn.utils.clip_grad_norm_`; requires training mode and `execution = "direct"`) |
-| `steps` | 3 | Training steps run by verification, 1–1000 |
-| `seed` | 7 | Seed for the model and verification inputs |
-| `rtol`, `atol` | 1e-4, 1e-5 | CPU-reference tolerances |
+| `steps` | `3` | Training steps run by verification, 1–1000 |
+| `seed` | `7` | Seed for the model and verification inputs |
+| `rtol`, `atol` | `1e-4`, `1e-5` | CPU-reference tolerances |
 | `execution` | `direct` | `cuda_graph` captures whole training steps (rules below) |
-| `tensor_packing` | `separate` | `dual` packs both operand layouts once per step (FP16 mode only) |
-| `storage_views` | true | Reuse storage for reshapes instead of copying |
-| `reuse_storage` | false | Liveness-based buffer reuse across forward and backward |
-| `optimizer_fusion` | false | Fuse optimizer updates (not with AMSGrad) |
-| `sass_listings` | true | `false` (or `--no-sass`) omits readable SASS |
-| `profile_iterations` | 1 | Profile the last N verified iterations |
-| `build_backend`, `host`, `gpu`, `budget` | `auto`, –, `A100-40GB`, 900 s | Where and how long to build (budget 30–1800 s per stage) |
-| `lr_schedule` | none | `{ name = "constant"/"linear"/"cosine"/"step", warmup_steps, total_steps, min_lr, gamma, step_size }`; applied to the native step and the CPU reference alike (direct execution) |
-| `custom_ops` | none | `[[model.custom_ops]]` tables that turn functions or `autograd.Function`s into custom kernel ops without editing the model ([below](#custom-kernels-inside-the-model)) |
-| `autograd_functions` | `error` | `differentiate` lets training trace an unregistered custom `autograd.Function` and differentiate its forward (only correct when its backward is the true derivative) |
+| `tensor_packing` | `separate` | `dual` packs both operand layouts once per step (`f16_rne_f32_accum` mode only; pads linear dims ≤ 512) |
+| `storage_views` | `true` | Reuse storage for contiguous reshapes instead of copying |
+| `reuse_storage` | `false` | Liveness-based buffer reuse across forward and backward |
+| `optimizer_fusion` | `false` | Fuse optimizer updates (not compatible with `amsgrad = true`) |
+| `sass_listings` | `true` | `false` (or `--no-sass`) omits readable SASS |
+| `profile_iterations` | `1` | Profile the last N verified iterations (`1..steps`) |
+| `build_backend`, `host`, `gpu`, `budget` | `auto`, –, `A100-40GB`, `900` s | Where and how long to build (budget 30–1800 s per stage) |
+| `lr_schedule` | none | `{ name = "constant"/"linear"/"cosine"/"step", warmup_steps, total_steps, min_lr, gamma, step_size }` (`step_size >= 1` for `"step"`; requires `execution = "direct"`) |
+| `custom_ops` | none | `[[model.custom_ops]]` tables that turn functions, methods, or `autograd.Function`s into custom kernel ops without editing the model ([below](#custom-kernels-inside-the-model)) |
+| `autograd_functions` | `error` | `differentiate` lets training trace an unregistered custom `autograd.Function` and differentiate its forward (only valid when its backward is the true derivative) |
 | `requirements` | none | Extra pip packages for the Modal worker; imports of the model file and its local modules are detected automatically |
 
 Optimizer options: SGD accepts `momentum`, `dampening`, `weight_decay`,
 `nesterov`, `maximize`. Adam and AdamW accept `beta1` (0.9), `beta2` (0.999),
 `epsilon` (1e-8), `weight_decay` (0 for Adam, 0.01 for AdamW), `amsgrad`,
-`maximize`. Parameter groups are not supported.
+`maximize`. Parameter groups (`param_groups`) and `capturable`/`differentiable`/`foreach`/`fused`/`decoupled_weight_decay` options are rejected.
 
-The Modal worker has CUDA 12.8, Python 3.12, PyTorch 2.7.1, NumPy and einops. Other
+The Modal worker provides CUDA 12.8, Python 3.12, PyTorch 2.7.1, NumPy and einops. Other
 third-party packages imported by the model file or its local modules are installed
-automatically, pinned as in `requirements.txt`/`pyproject.toml` when they are.
+automatically, pinned as in `requirements.txt`/`pyproject.toml` when present.
 Optional imports inside `try: ... except ImportError:` blocks and GPU-only packages
 (`triton`, `numba`, `flash_attn`, `bitsandbytes`, `xformers`, `pybind11`, etc.) are
-skipped automatically.
+skipped automatically. On an SSH host (`--backend user@host`), a compatible PyTorch
+installation and the model's packages must already be installed there.
 
 ## Supported operations
 
 Every operation has a forward kernel, a derivative for training and a CPU
 reference. Shapes are fixed per compiled plan; any positive sizes are accepted
-up to 2^28 elements per tensor.
+up to $2^{28}$ elements per tensor.
 
 | Family | Coverage |
 |---|---|
-| Matrix products | `Linear`, `matmul`/`mm` (rank 2–4 with batch broadcasting), `bmm` (equal batches). One register-tiled FP32 GEMM serves every shape. |
-| Convolution | `Conv2d`: NCHW, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients. Grouped and depthwise `Conv2d` run as one dense convolution per group (correct, slow for many groups). `Conv1d` via a height-1 `Conv2d` (`padding="same"` when symmetric) |
-| Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode` or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward |
-| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true` |
-| Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` with `allow_inplace = true`) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos` |
-| Comparisons, casts and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `|`, `logical_not/and/or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly |
-| Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; `RMSNorm`, `GroupNorm`, `InstanceNorm` (input statistics) and `BatchNorm1d/2d` (eval mode with running statistics; training mode with batch statistics, running statistics not updated), modules and functional forms |
-| Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–4), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG) |
-| Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host) |
-| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`) |
-| Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies |
+| Matrix products | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches). One register-tiled FP32 GEMM serves every shape. |
+| Convolution | `Conv2d`: NCHW, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients. Grouped and depthwise `Conv2d` run as one dense convolution per group (correct, slow for many groups). `Conv1d` via a height-1 `Conv2d` (`padding="same"` when symmetric). |
+| Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
+| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
+| Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
+| Comparisons, casts and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
+| Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; `RMSNorm`, `GroupNorm`, `InstanceNorm` (input statistics) and `BatchNorm1d/2d` (eval mode with running statistics; training mode with batch statistics, running statistics not updated), modules and functional forms. |
+| Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
+| Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
+| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
+| Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
 
 Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
 dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),
@@ -155,8 +157,8 @@ cleanly without hardcoding shape constants. Models may return a single tensor, a
 (including `(logits, None)`), or a string-keyed dict (`{"logits": ...}`), with `output_index`
 or `output_key` selecting the training loss tensor. Tensors created inside `forward`
 (`torch.arange`, `torch.ones`, `torch.zeros`, `torch.full` in `f32`, `i64`, or `bool`, up to
-65,536 elements) are captured as constants. A custom `torch.autograd.Function` is refused in
-training unless it is registered as a custom op (its backward would otherwise be
+**1,048,576** ($2^{20}$) elements) are captured as constants. A custom `torch.autograd.Function`
+is refused in training unless it is registered as a custom op (its backward would otherwise be
 ignored) or `autograd_functions = "differentiate"` is set.
 
 Not yet supported: gather/scatter and advanced indexing, data-dependent control flow
@@ -183,11 +185,12 @@ def bias_gelu(x, bias):                      # the PyTorch reference
 - Outside OpenAssembler the call runs the reference. During capture it becomes one
   step; output shapes come from running the reference once on the CPU.
 - `block` (default 256), `grid` (default: cover the first output), `args` and `smem`
-  are values or functions of the inputs (`args` also receives the outputs). Without
-  `args`, kernel parameters named like the reference's parameters take those
-  inputs, the remaining pointers take the outputs, and integer dimension names
-  (`n`/`size`/`count`/`numel`/`length`/`len`, `rows`/`m`, `cols`/`hidden`/`k`,
-  `seq_len`) are inferred automatically from input/output shapes.
+  (≤ 166,912 bytes) are values or functions of the inputs (`args` also receives the
+  outputs). Without `args`, kernel parameters named like the reference's parameters
+  take those inputs, the remaining pointers take the outputs, and integer dimension
+  names (`n`/`numel`/`size`/`count`/`total`/`length`/`num_elements`/`n_elements`/
+  `elements`/`num`, `rows`/`m`, `cols`/`hidden`/`k`, `seq_len`) are inferred
+  automatically from input/output shapes.
 - Gradients: `backward="derive"` (default) differentiates the reference with native
   kernels (recomputed during backward; works for both single- and multi-output ops);
   `backward=<another custom_op>` launches your backward kernel, called as
@@ -234,16 +237,17 @@ offsets are validated on the host before every launch.
 
 - **Direct execution** (default) prepares each kernel launch once and reuses its
   parameter block while tensor addresses stay the same.
-- **Automatic CUDA graphs**: each forward, backward and update phase is captured
+- **Automatic per-phase CUDA graphs**: each forward, backward and update phase is captured
   as a graph the first time its launch sequence repeats, and later calls replay it,
-  patching changed scalars such as the learning rate or Adam bias correction.
-  An unchanged forward call replays its graph without re-deriving any launch.
+  patching changed scalars such as the learning rate, Adam bias correction, or Philox RNG step
+  in-place via `cuGraphExecKernelNodeSetParams`. An unchanged forward call replays its graph
+  without re-deriving any launch.
 - **`execution = "cuda_graph"`** captures whole training steps (forward, loss,
-  backward, update) for fixed input storage. It requires training mode, plain
-  SGD without options, no `lr_schedule`, `dropout != "rng"`, and no
-  `clip_grad_norm`; cross-entropy and embedding inputs are allowed,
-  `EmbeddingBag` models are not. Replaced or externally modified parameters need
-  a new preparation.
+  backward, update) for fixed input storage via `TrainingReplay`. It requires training
+  mode, plain SGD without options, no `lr_schedule`, `dropout != "rng"`, no
+  `clip_grad_norm`, and no `EmbeddingBag` (`EmbeddingBag` is rejected at runtime);
+  cross-entropy and `Embedding` inputs are allowed. Replaced or externally modified
+  parameters need a new preparation.
 - **Storage**: `storage_views` removes copy launches for contiguous reshapes;
   `reuse_storage` assigns buffers by exact-size liveness across forward and
   backward (one CUDA stream).
@@ -263,12 +267,14 @@ restored = load_model("model-output").cuda()      # no compiler, no project impo
 export_model("model-output", "deployment.zip")      # plan, weights and OA cubins only
 ```
 
-`compile_model` also accepts `math_mode`, `loss`, `ignore_index`,
-`label_smoothing`, `optimizer`, `optimizer_fusion`, `storage_views`,
-`reuse_storage`, `tensor_packing`, `sass_listings`, `allow_inplace`, `dropout`,
-`seed`, `output_key`, and `output_index`. The returned module also works as a
-PyTorch autograd function, but then external PyTorch code may run loss/optimizer
-kernels; use `native_forward` / `native_train_step` for OA-only execution.
+`openassembler.modelfront.compile_model` exposes `opt_level`, `math_mode`,
+`storage_views`, `reuse_storage`, `sass_listings`, `tensor_packing`, `loss`,
+`optimizer`, and `optimizer_fusion`. When you also need `allow_inplace`, `dropout`,
+`seed`, `output_key`, `output_index`, `ignore_index`, or `label_smoothing`, call
+`from openassembler.modelfront.autograd import compile_model`. The returned module
+also works as a PyTorch autograd function, but external PyTorch code may then run
+loss/optimizer kernels; use `native_forward` / `native_train_step` for OA-only
+execution.
 
 **Checkpoints.** `Runtime.save_checkpoint(path, application={...})` and
 `load_checkpoint(path)` (or `CompiledModel.save_native_checkpoint` /
@@ -285,12 +291,25 @@ cache prefix is copied each step; there is no paging or continuous batching.
 
 ## Build output
 
+Model builds write a self-contained bundle under `repo/output/` (plus
+`repository-native/` when standalone kernels are also present):
+
 ```text
 repo/output/
-  manifest.json        sources, kernels, ownership and verification state
-  cubin/  sass/        OA GPU modules and readable disassembly
-  .build/              generated PTX, plan, weights and reports
-  runs/  run.json      execution records
+  model.json                   model entrypoint & build metadata
+  plan.json                    captured forward/backward/optimizer graph plan
+  native-ledger.json           kernel provenance & ownership records
+  weights.json  weights/       initial parameters and registered buffers
+  sources/native.ptx           lowered PTX sources
+  native/cubin/  native/sass/  scalar OA cubins and readable disassembly
+  native_tensor/               FP16 tensor-core cubin trees (if enabled)
+  native_custom/               compiled custom_op cubins (if registered)
+  model-artifacts.json         publication byte manifest
+  model-build-report.json      verification & build summary
+  model-cache-result.json      bundle cache status
+  model-run.json               replay metrics (written by `run` / `cnr`)
+  inferred-openassembler.toml  auto-discovered contract (on zero-TOML builds)
+  model-discovery.json         full static discovery output
 ```
 
 Keep the whole output directory for `run`; a cubin alone is not enough. Use

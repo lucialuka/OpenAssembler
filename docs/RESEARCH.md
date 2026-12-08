@@ -1,11 +1,41 @@
-# Research log
+# Research synthesis & outcome ledger
 
-One row per idea OpenAssembler has explored, with its outcome and where the raw
-evidence lives. The per-idea dossiers were folded into this table in December 2026;
-the full original text is in Git history (`git log -- docs/research/ideas`).
-Current behavior is described in [STATUS.md](STATUS.md), [MODELS.md](MODELS.md),
-[KERNELS.md](KERNELS.md) and [ARCHITECTURE.md](ARCHITECTURE.md); when this log and
-those pages disagree, trust them and the source.
+OpenAssembler's experimental work separates **correctness**, **backend parity** (same-PTX `ptxas`), **library speed** (`cuBLAS`), and **whole-model parity** (`TorchInductor` / `Triton`). Current supported behavior lives in [STATUS.md](STATUS.md), [MODELS.md](MODELS.md), [KERNELS.md](KERNELS.md), and [ARCHITECTURE.md](ARCHITECTURE.md); when this log and those pages disagree, trust them and the source.
+
+---
+
+## Part 1: Major experimental campaigns
+
+### 1. Whole-model parity vs. PyTorch eager & TorchInductor/Triton
+
+| Campaign | Environment | Outcome | Key takeaway |
+|---|---|---|---|
+| **Baseline** (`exp/triton_parity` Dec 2) | Modal A100-40GB, CUDA 12.8 | `0.07–0.86×` Inductor (`10/12` pass) | Per-shape admission & host enqueue (`429 µs` forward) dominated runtime |
+| **Modal Final** (`exp/triton_parity` Dec 2) | Modal A100-40GB, CUDA 12.8 | **`19/20` wins** (`2.14–4.99×`, `causal_decoder-std` infer `0.95×`); `ragged_recommender` unsupported | Shape-general kernels + per-phase CUDA graphs + `_fast_forward` (`429 → 52 µs`) |
+| **Colab Stage 3** (`compiler_exp/a100_colab_20261206` Dec 7) | Colab A100-40GB (SSH), CUDA 13.0, PyTorch 2.14, Triton 3.8 | **`12/12` pass, `23/24` wins (`1.20–4.79×`)**; `causal_decoder-std` infer **`1.49×`** (`349 vs 518 µs`) | Dynamic `tokens` `EmbeddingBag` unlocked `ragged_recommender`; FP32 `tiled_gemm` reg cut (`130 → 126`, `-19.3%`) beat Inductor on `causal_decoder-std` |
+| **Unpromoted `ragged_scatter`** (`compiler_exp/ragged_scatter` Dec 2) | Modal A100-40GB | `4.02–4.04×` on `ragged_recommender-std` (`11.290 → 2.808 ms`) | `atom.global.cas.b32` scatter backward removes the `0.37×` deterministic scan bottleneck (`8566 vs 3212 µs`), awaiting promotion |
+
+### 2. Single-kernel GEMM/rowwise audit & NCU attribution
+
+- **GEMM policy dispatch (`exp/dispatch_tuning`, `compiler_exp/latency_hiding`):** `44` exact FP16/BF16 RCR GEMM contracts (`36` tuned policies at `1.03–2.46×` over OA's baseline, `8` baseline retentions). Across the `42` forward and `34` baseline backward contracts audited in `exp/report/REPORT.md`, OA remains slower than same-PTX `ptxas` in `42/42` forward (`1.148×` geomean slower) and `34/34` backward (`1.299×` geomean slower), while beating `cuBLAS` on `6/42` forward and `3/34` backward shapes.
+- **NCU root-cause (`exp/a100_counters`, `compiler_exp/a100_colab_20261206`):** On `16384×4096×4096` FP16 (`morton8`), OA (`2,848 µs`, `216` regs) and `ptxas` (`2,669 µs`, `236` regs) execute identical tensor math (`134.22M` `HMMA` ops), while OA issues ~`32%` more non-tensor instructions (`287.6M` vs `218.0M` total) and spends `50.56%` vs `37.70%` in wait stalls. `morton8` cuts `ptxas` DRAM traffic `4.54 → 1.29 GB` (OA `3.08 → 1.08 GB`) and lifts L2 hit rate (`63.6 → 84.9%` OA).
+- **Rowwise (`exp/dispatch_tuning`):** Out of `58` FP32 softmax/LayerNorm contracts, `5` promoted non-4-warp CTA plans (`1.089–1.874×` over `ptxas` in `exp/report`; `1.03–1.13×` over OA's 4-warp baseline).
+
+### 3. Strict 3-task FP16 diagnostic audit & negative findings
+
+- **116-stage 3-task audit (`exp/report`, `exp/nn_round2`):** Paired against fixed `64×64×32` Triton tiles on MLP, decoder prefill, and classifier, OA passed `368/368` isolated local checks (`rtol=0.002`) yet failed `6/6` strict whole-trajectory gates (`0/6`) due to FP16 midpoint requantization across 6 packed boundaries. Triton ran `1.016–1.255×` faster steady-state, whereas OA avoided Triton's `3.8–6.5 s` cold JIT compile (`1.1–4.3 ms` cold compile+run).
+- **BF16 Inductor training gate (`exp/weaknesses`):** Both eager-policy BF16 Inductor training and `emulate_precision_casts` failed the unchanged parameter gate (`blocks.{0,1}.qkv.bias` `max_abs=0.00718`).
+
+### 4. Correctness, formal proofs & zero-TOML coverage
+
+- **Formal arithmetic proofs:** `opt/divconst.py` proved `66/66` 32-bit constant div/rem lowerings via Z3 and exhaustive $2^{32}$ C execution (`corpus/sm_80/divconst_proofs.json`).
+- **Semantic & coverage gates:** `compiler_exp/semantic_acceptance` lifted `add.sat.s32`/`sub.sat.s32`/`setp.eq.ftz.f32` to `24/24`; `closed_exp/coverage.json` (`compiler_exp/coverage_matrix`) verified `27/39` matrix cases (`12` intentional scope/contract rejections); `compiler_exp/cuda_ragged_backward` recovered `ATOMG.E.ADD.F32` and `I2F.{S64,U64}`; `compiler_exp/repo_adaptation` + Colab Phase B verified `6/6` zero-TOML repositories (`0` vendor/ptxas fallback).
+
+---
+
+## Part 2: Complete 82-idea outcome ledger
+
+The per-idea dossiers were folded into this table in December 2026; the full original text is in Git history (`git log -- docs/research/ideas`).
 
 | Outcome | Ideas |
 |---|---:|
@@ -21,13 +51,13 @@ Used by the current compiler or available as an explicit option, under the state
 | Idea | Finding | Evidence |
 |---|---|---|
 | <a id="tensor-address-generation"></a>Carry-linked pointer updates and folded shared addresses | The earlier address work reduced one selected kernel from 1,898 to 1,812 static non-NOP instructions; six same-worker cases improved about 0.9–5.4%. | [exp/dispatch_tuning](../exp/dispatch_tuning), [openassembler/backend](../openassembler/backend), [openassembler/kernels](../openassembler/kernels) |
-| <a id="state-verification-diagnostics"></a>Complete application-state verification diagnostics | Checks all state groups under unchanged gates and bounded failure reports; exposes both BF16 parameter failures. | [openassembler/torchfront](../openassembler/torchfront), [exp/weaknesses](../exp/weaknesses), [exp/whole_stack](../exp/whole_stack) |
+| <a id="state-verification-diagnostics"></a>Complete application-state verification diagnostics | Checks all state groups under unchanged gates and bounded failure reports; exposes both BF16 parameter failures (historical `torchfront` archive + whole-stack checks). | [openassembler/torchfront](../openassembler/torchfront), [exp/weaknesses](../exp/weaknesses), [exp/whole_stack](../exp/whole_stack) |
 | <a id="constant-division"></a>Constant integer division and remainder lowering | The implemented 32-bit lowering removes a reciprocal-based path from direct PTX division/remainder sites. | [openassembler/opt](../openassembler/opt), [examples/div_by_const.ptx](../examples/div_by_const.ptx) |
 | <a id="cooperative-softmax"></a>Cooperative FP32 row softmax | Warp-per-row FP32 softmax has measured exact CTA geometry; earlier serial-mapping gains and current W4-relative geometry gains are separate, with no whole-model claim. | [openassembler/kernels](../openassembler/kernels), [openassembler/rowwise.py](../openassembler/rowwise.py), [openassembler/runner.py](../openassembler/runner.py) |
 | <a id="cooperative-layernorm"></a>Cooperative population LayerNorm | Shifted warp-per-row population LayerNorm has measured exact CTA geometry; affine parameters, saved statistics and backward remain outside the production operator. | [openassembler/kernels](../openassembler/kernels), [openassembler/rowwise.py](../openassembler/rowwise.py), [exp/weaknesses](../exp/weaknesses) |
 | <a id="cuda-cpp-frontend"></a>CUDA C/C++ frontend through nvcc PTX | nvcc supplies CUDA parsing/PTX, while OpenAssembler supplies supported native SASS generation. | [openassembler/cppfront.py](../openassembler/cppfront.py), [openassembler/frontend.py](../openassembler/frontend.py), [openassembler/build.py](../openassembler/build.py) |
-| <a id="grouped-n-cta-swizzle"></a>CUTLASS-style grouped-N CTA traversal | Explicit grouped_n8 traversal and checked launch mapping are integrated; no grouped-N policy wins the current 42-contract frozen replay, while older tall gains remain scoped evidence. | [exp/gemm_dispatch](../exp/gemm_dispatch), [exp/dispatch_tuning](../exp/dispatch_tuning) |
-| <a id="cutlass-load-next-compute-current"></a>CUTLASS-style load-next / compute-current fragment schedule | Explicit load-next is admitted for two exact FP16/BF16 shapes; no load-next policy wins the current 42-contract frozen replay, while earlier gains remain valid against their recorded controls. | [exp/tensor_scheduler](../exp/tensor_scheduler), [exp/dispatch_tuning](../exp/dispatch_tuning) |
+| <a id="grouped-n-cta-swizzle"></a>CUTLASS-style grouped-N CTA traversal | Explicit grouped_n8 traversal and checked launch mapping are integrated; no grouped-N policy won the Nov 11 42-contract frozen replay (44 entries now in `sm80_gemm_dispatch.json`), while older tall gains remain scoped evidence. | [exp/gemm_dispatch](../exp/gemm_dispatch), [exp/dispatch_tuning](../exp/dispatch_tuning) |
+| <a id="cutlass-load-next-compute-current"></a>CUTLASS-style load-next / compute-current fragment schedule | Explicit load-next is admitted for two exact FP16/BF16 shapes; no load-next policy won the Nov 11 42-contract frozen replay, while earlier gains remain valid against their recorded controls. | [exp/tensor_scheduler](../exp/tensor_scheduler), [exp/dispatch_tuning](../exp/dispatch_tuning) |
 | <a id="dead-code-and-copy-elimination"></a>Dead-code removal, copy coalescing and local folding | These passes are in the regular scalar and tensor compilation pipelines before allocation. | [openassembler/backend](../openassembler/backend), [openassembler/build.py](../openassembler/build.py) |
 | <a id="direct-pointer-homes"></a>Direct pointer homes for asynchronous GEMM copies | Direct homes remove redundant pointer copies; exact current dispatch selects direct/early combinations while tall regressions retain other policies. | [openassembler/backend](../openassembler/backend), [openassembler/kernels](../openassembler/kernels), [openassembler/gemm.py](../openassembler/gemm.py) |
 | <a id="early-gemm-pointer-advance"></a>Earlier pointer advancement in tensor mainloops | Explicit pointer-advance late/early/auto rules coexist with exact measured dispatch; current complete plans select 25 early policies while tall contracts keep legacy/late Morton. | [exp/dispatch_tuning](../exp/dispatch_tuning), [exp/nn_round2](../exp/nn_round2) |
@@ -36,7 +66,7 @@ Used by the current compiler or available as an explicit option, under the state
 | <a id="loop-unrolling"></a>Four-way counted-loop unrolling | The `opt` scalar path applies four-way unrolling to the supported counted-loop form. | [openassembler/backend](../openassembler/backend) |
 | <a id="fused-adam-like-update"></a>Fused Adam-like scalar update example | Fused example passes tolerance and beats the chosen eager expression; it is not complete AdamW or a tuned-optimizer comparison. | [examples/nn_ops.py](../examples/nn_ops.py), [exp/whole_stack](../exp/whole_stack), [docs/evidence/nn-study-a100-20261102.json](../docs/evidence/nn-study-a100-20261102.json) |
 | <a id="fused-gemm-epilogues"></a>Fused FP32 bias, residual and ReLU epilogues | The explicit `bias_residual` and `bias_residual_relu` plans compute `(A@B.T + Bias) + Residual`, then optional finite-value ReLU, with FP32 inputs to the epilogue and FP32 output. | [exp/dispatch_tuning](../exp/dispatch_tuning), [openassembler/kernels](../openassembler/kernels), [docs/evidence/a100-mma](../docs/evidence/a100-mma) |
-| <a id="gpu-execution-and-launch-specs"></a>GPU execution, explicit launch specifications and fault isolation | Typed launch planning, fault-isolated local/Modal/SSH transports implemented; Modal hardware is validated and latest real SSH evidence is absent. | [exp/attention_half](../exp/attention_half), [openassembler/runner.py](../openassembler/runner.py), [openassembler/gpu](../openassembler/gpu) |
+| <a id="gpu-execution-and-launch-specs"></a>GPU execution, explicit launch specifications and fault isolation | Typed launch planning and fault-isolated local/Modal/SSH transports implemented; both Modal and real Colab A100 SSH execution (Dec 6–7, 2026) are validated. | [exp/attention_half](../exp/attention_half), [compiler_exp/a100_colab_20261206](../compiler_exp/a100_colab_20261206), [openassembler/runner.py](../openassembler/runner.py), [openassembler/gpu](../openassembler/gpu) |
 | <a id="cubin-metadata-splicing"></a>Loadable cubins and metadata-safe code replacement | The production container code parses/serializes CUDA ELF and .nv.info records, replaces kernel text, fixes exit offsets and declares the generated register count. | [openassembler/container](../openassembler/container) |
 | <a id="scalar-scheduling"></a>Measured scalar instruction scheduling | Corrected fixed-pipe probes found four cycles for tested same-pipe ALU/FMA pairs, five across tested classes, and 13 from a predicate definition to tested guarded instructions/branches. | [openassembler/backend](../openassembler/backend), [docs/evidence/a100-latency](../docs/evidence/a100-latency) |
 | <a id="morton-cta-order"></a>Morton8 logical CTA traversal | Corrected 8×8 CTA traversal is automatically selected for the two independently validated 16384×4096×4096 contracts; it is not an MMA storage layout. | [exp/dispatch_tuning](../exp/dispatch_tuning), [openassembler/kernels](../openassembler/kernels), [docs/evidence/a100-mma](../docs/evidence/a100-mma) |
@@ -142,7 +172,7 @@ Proposals, partial implementations, or features the A100 does not have.
 - NVIDIA, [CUTLASS source](https://github.com/NVIDIA/cutlass).
 - Mesa NAK, [source repository](https://gitlab.freedesktop.org/mesa/mesa), used as comparative public ISA implementation material, not as an NVIDIA specification.
 - NVBit, [source repository](https://github.com/NVlabs/NVBit), for binary instrumentation background.
-- NVLift, paper/source details cited in [lifting research](#control-flow-lifting).
+- NVLift, binary-to-PTX lifting background (see [lifting research](#control-flow-lifting) for OA's bounded status).
 
 ### Matrix multiplication algorithms and graph compilers
 

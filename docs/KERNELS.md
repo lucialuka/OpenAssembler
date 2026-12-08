@@ -5,12 +5,14 @@ instruction selection, register allocation, scheduling and encoder:
 
 | Input | How it is compiled |
 |---|---|
-| PTX (`.ptx`) | Parsed directly |
+| PTX (`.ptx`) | Parsed directly (requires `.entry`) |
 | Typed Python (`@kernel` functions in `.py` files) | OA's Python frontend emits PTX; the file is parsed, never imported or executed |
-| CUDA C/C++ (`__global__` in `.cu`, `.cuh`, `.cpp`, `.cc`, `.cxx`) | `nvcc --ptx` emits PTX; OA compiles that PTX |
+| CUDA C/C++ (`__global__` in `.cu`, `.cuh`, `.cpp`, `.cc`, `.cxx`, `.c`) | `nvcc --ptx` emits PTX; OA compiles that PTX |
 
-Each is a bounded subset. Anything outside it fails with a diagnostic that points
-at the source line; there is no fallback to ptxas-generated code.
+Note on CUDA discovery: `.cuh` files are picked up only if they directly contain `__global__`, whereas `.cu`/`.cpp`/`.cc`/`.cxx`/`.c` sources qualify via direct `__global__` or bounded local header inclusion (up to 128 headers / 8 MiB). Static `compile_commands.json` flags (`-I`, `-D`, SM80) are also honored via `--compile-commands`.
+
+Each frontend compiles a bounded subset. Anything outside it fails with a diagnostic that points
+at the source line; there is no fallback to `ptxas`-generated code.
 
 ```text
 compile examples/vector_add.py --backend local --out-dir output/first-kernel --verify
@@ -57,7 +59,7 @@ def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
 - Full-warp `shfl_down`, `shfl_up`, `shfl_xor`, `shfl_idx` on 32-bit values,
   `laneid()`, and the grid size `nctaid_x/y/z()`.
 - `@device` helpers: pure, typed scalar functions in the same file or a local
-  package, inlined at each call.
+  package (`SourceGraph`, capped at 64 files / 8 MiB / depth 32), inlined at each call.
 - `Final` numeric and tuple constants, evaluated at compile time, and loops over
   static tuples.
 - Thread and block indices: `tid_*`, `ctaid_*`, `ntid_*` for x/y/z.
@@ -98,15 +100,16 @@ acquire/release and CTA-scope shared atomics; full-warp shuffles (`idx`, `up`,
 (`.extern .shared`); rounding-mode (`.rz/.rm/.rp`), flush-to-zero and saturating
 FP32 arithmetic (what `expf`, `floorf` and `--use_fast_math` produce); 16-bit values:
 f16/bf16 conversions, s8/u8/s16/u16 widening, `.f16`/`.f16x2` add/sub/mul/fma and
-half-pair packing; direct scalar
-device functions (inlined by static specialization) and source libraries passed
-with `--device-library`; register and predicate spilling when allocation runs out.
+half-pair packing; direct scalar device functions (inlined by static specialization,
+depth ≤ 32, params ≤ 32, ≤ 100,000 statements) and source libraries passed
+with `--device-library` (up to 64 files); register and predicate spilling when
+allocation runs out.
 
 **Not supported**: f64 arithmetic, aggregate parameters, partial-warp
 vote/shuffle forms, general memory-ordering and atomic widths, generic (64-bit)
 local addressing and initialized global tables (the precise `sinf`/`cosf` slow
 path; use `__sinf`, `--use_fast_math` or the Python kernel's `sin`), indirect calls
-and a real call ABI (`printf` is reported; guard it with `#ifndef OPENASSEMBLER`),
+and a real call ABI (`printf`/`vprintf` is rejected; guard it with `#ifndef OPENASSEMBLER`),
 cross-module device linking, `wmma`, and arbitrary tensor/async pipelines.
 
 ## CUDA C/C++
@@ -117,7 +120,7 @@ on the include path; add `-I DIR` and `--nvcc-flag=...` as needed. Use
 `extern "C"` for predictable entry names or pass the mangled name with `--kernel`.
 PyTorch C++ extension `.cu` files (`#include <torch/extension.h>`, `ATen/...`,
 `c10/...`, `pybind11/...`, `AT_DISPATCH_*`, `TORCH_CHECK`, `<<<...>>>`,
-`PYBIND11_MODULE`) are supported automatically: `cppfront` supplies stub headers
+`PYBIND11_MODULE`) are supported automatically: `cppfront` supplies 14 stub headers
 and masks host-only blocks in `#if 0 ... #endif` with `#line` preserved so
 `__global__`/`__device__` kernels compile directly and report exact original line
 numbers on errors. Host code, CMake projects and launch sites are not compiled or
@@ -129,23 +132,27 @@ approximate instructions (`.approx`, `div.full`) may differ by a few ulps.
 
 `run` needs to know each kernel's buffers and launch geometry. Simple 1-D
 elementwise kernels work with the built-in harness; anything else needs a launch
-spec (`--spec launch.json`) naming typed buffers, initialization, arguments in
-ABI order, grid, block, dynamic shared memory and which outputs to compare. The
-format is in [COMMANDS.md](COMMANDS.md#describe-an-actual-launch-with---spec).
+spec (`--spec launch.json`, draftable with `openassembler spec ... --with-reference`)
+naming typed buffers, initialization, arguments in ABI order, grid, block, dynamic
+shared memory and which outputs to compare. The format is in
+[COMMANDS.md](COMMANDS.md#describe-an-actual-launch-with---spec).
 
 ## Generated kernels
 
-Two generators produce tuned kernels from an explicit shape contract:
+Two production generators produce tuned kernels from an explicit shape contract,
+alongside an experimental low-rank research command:
 
 - `gemm`: FP16/BF16 tensor-core `C = A @ B.T` with FP32 accumulation, full tiles
   (M, N multiples of 128 or 64; K a multiple of 128), optional bias/residual/ReLU
-  epilogue. An exact table picks measured tile, pointer, address and CTA-order
-  policies for 42 contracts; `--autotune local|modal` measures alternatives on
-  your A100.
+  epilogue. An exact table (`sm80_gemm_dispatch.json`) selects measured tile, pointer,
+  address and CTA-order policies across **44 contracts** (**36** tuned policies and
+  **8** baseline retentions); `--autotune local|modal` measures alternatives on your A100.
 - `rowwise`: FP32 softmax and population LayerNorm for widths 1–1024 with
-  measured warps-per-CTA for five contracts.
+  measured warps-per-CTA for **5 contracts** (`sm80_rowwise_dispatch.json`).
+- `fastmm`: Research command for low-rank / AlphaTensor / Strassen bilinear
+  matrix-multiplication plans (**96** imported schemes in `specs/fastmm/schemes.json.gz`).
 
-Both are described flag by flag in [COMMANDS.md](COMMANDS.md). They do not
+All three are described flag by flag in [COMMANDS.md](COMMANDS.md). They do not
 automatically replace operations inside model graphs.
 
 ## Directory builds
