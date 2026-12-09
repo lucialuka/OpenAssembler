@@ -10,38 +10,6 @@ NVIDIA tools play strictly bounded roles: `nvcc` parses CUDA C/C++ into PTX, `pt
 
 <p align="center"><img src="../figs/OA_arch1.png" alt="OpenAssembler compiler pipeline" width="760"></p>
 
-```mermaid
-flowchart TB
-  SRC["Repository / Source (.py, .cu/.cpp, .ptx)"] --> DISC["project.py + repository.py\nDiscovery, .gitignore, locks, frontend routing"]
-
-  DISC -->|"Kernel route"| KFRONT
-  subgraph KFRONT["Standalone Kernel Frontends"]
-    PYF["pyfront/ (AST parse, @kernel/@device)"]
-    CPPF["cppfront.py (nvcc --ptx, PyTorch .cu isolation)"]
-    PTXF["ptx/parse.py (PTX parse, link, inline)"]
-    PYF --> PTXM["Validated PTX Module"]
-    CPPF --> PTXM
-    PTXF --> PTXM
-  end
-
-  DISC -->|"Model route"| MFRONT
-  subgraph MFRONT["PyTorch Model Frontend (modelfront/)"]
-    MDISC["discovery.py + diagnostics.py\nStatic AST contract + CPU FX preflight"]
-    FX["graph.py (OAFxTracer meta capture + autodiff)"]
-    MOPT["optimization.py + kernels*.py\nStorage views, liveness reuse, OA kernel emission"]
-    MDISC --> FX --> MOPT --> PTXM
-  end
-
-  PTXM --> SPLIT{"Contains tensor ops?\n(mma / ldmatrix / cp.async)"}
-  SPLIT -->|"Scalar path"| SCALAR["contracts.py + opt/divconst.py + fragments.py\n4x unroll · Selector · DCE/Coalesce · Linear-scan RA\nPressure/Spill · List sched + Mined SB/BSSY sched"]
-  SPLIT -->|"Tensor path"| TENSOR["backend/tensor.py\nTensorSelector · Loop-carried RA\nHMMA8/drain15 · SB0 async/LDSM protection"]
-
-  SCALAR --> ISA["isa/encode.py (627 templates) or\ntensor_encoding.py (54 templates)"]
-  TENSOR --> ISA
-  ISA --> ELF["container/cubin.py + elf.py + nvinfo.py\nSplice .text, update REGCOUNT & EXIT offsets\nABI v7/v8 SM80"]
-  ELF --> OWN["native_ownership.py + verify.py / emu/\nSHA-256 provenance · SASS vs PTX + poison/canaries"]
-  OWN --> RUN["gpu/cuda_driver.py + runner.py / modelfront/runtime.py\nLocal · SSH · Modal execution"]
-```
 
 ---
 
