@@ -143,6 +143,17 @@ def test_sum_to_selects_a_parallel_reduction_for_every_layout(shape, out):
     assert run(kernel, [data]) == pytest.approx(expected, rel=1e-6, abs=1e-6)
 
 
+def test_wide_strided_sum_assigns_a_block_to_each_output():
+    batch, channels, width = 3, 2, 1367
+    values = [[[((i + 3*b + c) % 23 - 11) * .125 for i in range(width)]
+               for c in range(channels)] for b in range(batch)]
+    kernel = emit_kernel('sum_to', [spec(batch, channels, width)], spec(channels, 1))
+    assert kernel.name.startswith('oa_block_sum_') and kernel.grid == (channels, 1, 1)
+    expected = [sum(sum(sample[c]) for sample in values) for c in range(channels)]
+    flat = list(itertools.chain.from_iterable(row for sample in values for row in sample))
+    assert run(kernel, [flat]) == expected
+
+
 def test_wide_row_sum_uses_independent_blocks_and_reads_only_its_row():
     width = 4097
     kernel = emit_kernel("sum_to", [spec(2, width)], spec(2, 1))

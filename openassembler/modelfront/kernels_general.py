@@ -503,10 +503,12 @@ def _warp_tree(L, reg, tmp):
         L.append(f"shfl.sync.bfly.b32 {tmp},{reg},{delta},31,0xffffffff; add.rn.f32 {reg},{reg},{tmp};")
 
 
-def block_sum(base, count, term="x", scale=1.0, threads=None, *, rows=1):
+def block_sum(base, count, term="x", scale=1.0, threads=None, *, rows=1, row_span=None):
     """One CTA reduces each row of ``count`` terms. The term is x or (x-y)^2.
 
     The CTA is sized to about four terms per thread (32..1024 threads).
+    A row may be a single contiguous span or a series of equal spans from
+    a packed [batch, rows, row_span] tensor.
     """
     if threads is None:
         threads = min(1024, max(32, 1 << max(0, math.ceil(count / 4) - 1).bit_length()))
@@ -519,11 +521,16 @@ def block_sum(base, count, term="x", scale=1.0, threads=None, *, rows=1):
          f".shared .align 4 .b8 partials[{warps*4}];"]
     L += [f"ld.param.u64 %rd{i},[a{i}];" for i in range(nin)]
     if rows > 1:
-        L += ["mov.u32 %r6,%ctaid.x;", f"mul.wide.u32 %rd7,%r6,{count*4};"]
+        L += ["mov.u32 %r6,%ctaid.x;", f"mul.wide.u32 %rd7,%r6,{(row_span or count)*4};"]
         L += [f"add.u64 %rd{i},%rd{i},%rd7;" for i in range(nin)]
     L += ["ld.param.u64 %rd3,[output];", "mov.u32 %r0,%tid.x; mov.u32 %r1,%r0; mov.f32 %f0,0f00000000;",
-          "sum_loop:", f"setp.ge.u32 %p0,%r1,{count}; @%p0 bra sum_done;",
-          "mul.wide.u32 %rd4,%r1,4; add.u64 %rd5,%rd0,%rd4; ld.global.f32 %f1,[%rd5];"]
+          "sum_loop:", f"setp.ge.u32 %p0,%r1,{count}; @%p0 bra sum_done;"]
+    term_index = "%r1"
+    if row_span is not None:
+        L += [f"div.u32 %r8,%r1,{row_span}; rem.u32 %r9,%r1,{row_span};",
+              f"mad.lo.u32 %r9,%r8,{rows*row_span},%r9;"]
+        term_index = "%r9"
+    L += [f"mul.wide.u32 %rd4,{term_index},4; add.u64 %rd5,%rd0,%rd4; ld.global.f32 %f1,[%rd5];"]
     if term == "sqdiff":
         L += ["add.u64 %rd6,%rd1,%rd4; ld.global.f32 %f2,[%rd6];",
               "sub.rn.f32 %f1,%f1,%f2; mul.rn.f32 %f1,%f1,%f1;"]
@@ -630,12 +637,16 @@ def sum_to(base):
         return block_sum(base, math.prod(full))
     if not kept or max(reduced) < min(kept):
         return column_sum(base, terms, outputs)
+    if terms >= 4096 and all(axis not in reduced for axis in range(kept[0], kept[-1] + 1)):
+        span = math.prod(full[kept[-1] + 1:])
+        if span == terms:
+            return block_sum(base, terms, threads=256, rows=outputs)
+        if span >= 32:
+            return block_sum(base, terms, threads=256, rows=outputs, row_span=span)
     strides = [math.prod(full[a+1:]) for a in range(len(full))]
     kdims, kstr = [full[a] for a in kept], [strides[a] for a in kept]
     rdims, rstr = [full[a] for a in reduced], [strides[a] for a in reduced]
     if min(reduced) > max(kept):
-        if terms >= 4096:
-            return block_sum(base, terms, threads=256, rows=outputs)
         def offset(L, o, t, dst):
             L.append(f"mad.lo.u32 {dst},{o},{terms},{t};")
     else:

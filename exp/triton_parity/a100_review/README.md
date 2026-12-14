@@ -149,6 +149,45 @@ PYTHONPATH="$OA_CHECKOUT:$BENCHMARK_CHECKOUT" \
 
 For training, use `--scales large --modes training` and a separate output path.
 
+## Wide channel reductions
+
+An additional A100 run used one CUDA block per channel for wide sums over batch
+and spatial axes, as used by training-mode BatchNorm and affine gradients. In
+large MobileNet training, the hottest channel reduction fell from 4,465 µs to
+505 µs over 12 calls. The median whole step fell from 13.25 ms to 8.80 ms,
+with Inductor at 3.55 ms in the latest invocation. All 168 OA checks passed.
+The three inference medians were 153, 287 and 995 µs, with Inductor at 451,
+525 and 600 µs respectively. The latest memory check passed 36 cases with zero
+errors, including two strided channel sums.
+[Timing samples and profiles](convolution-scaling-results.json)
+
+The large training profile now spends most of its time in convolution
+gradients. The two most expensive input gradients each took about 1.16 ms.
+
+## Convolution and normalization tuning
+
+A separate A100 run measured the generated kernels at the convolution and
+GroupNorm shapes used by the MobileNet fixture. Each candidate passed a
+PyTorch CPU reference before timing. The timer used nine randomized samples
+of a CUDA graph containing 40 repeats of the same kernel. These times
+exclude Python launch overhead and use resident inputs.
+
+| Large inference kernel | Current | Fastest tested candidate | Candidate time |
+|---|---:|---|---:|
+| Stride-2 stem convolution | 38.27 µs | 64×64 GEMM tile | 21.71 µs |
+| First 1×1 convolution | 59.72 µs | 64×64 GEMM tile | 47.03 µs |
+| Second 1×1 convolution | 77.59 µs | 64×64 GEMM tile | 36.61 µs |
+| GroupNorm with 55,296 values per row | 100.92 µs | 1,024 threads per row | 66.12 µs |
+
+The small convolution shapes already used the fastest tile in the sweep.
+The standard shapes favored 32×32, and the three large shapes favored 64×64.
+[Raw kernel timings](convolution-tile-results.json)
+
+```sh
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_convolution_tiles.py \
+  --out /tmp/oa-convolution-tiles.json
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -190,9 +229,10 @@ separately on Modal A100. The distribution wheel built and ran its installed
 `status` command.
 
 After the convolution and reduction changes, the same local environment passed
-5,690 tests and skipped the six GPU-only integrations. All six passed on
-Modal A100. The single local warning is PyTorch's notice that an even filter
-with `padding="same"` may require a padded copy.
+5,691 tests and skipped the six GPU-only integrations. All six passed on
+Modal A100 with the final compiler changes. The single local warning is
+PyTorch's notice that an even filter with `padding="same"` may require a
+padded copy.
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

@@ -92,6 +92,11 @@ def main():
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})
             check(driver, root, kernel, [x], x.sum(dim=1, keepdim=True))
             cases.append(['sum_to', rows, width])
+        for shape in [(3, 7, 11, 131), (16, 48, 48, 48)]:
+            x = torch.randint(-2, 3, shape).float()
+            kernel = emit_kernel('sum_to', [{'shape': list(shape)}], {'shape': [1, shape[1], 1, 1]})
+            check(driver, root, kernel, [x], x.sum(dim=(0, 2, 3), keepdim=True))
+            cases.append(['sum_to_channels', *shape])
         for m, n, k in [(3, 5, 16), (33, 35, 32), (33, 35, 33), (2048, 2048, 2048)]:
             x, w = [torch.randint(-2, 3, (rows, k)).float() for rows in (m, n)]
             kernel = emit_kernel('linear', [{'shape': list(t.shape)} for t in (x, w)], {'shape': [m, n]})
