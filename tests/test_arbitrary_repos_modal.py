@@ -156,3 +156,30 @@ def test_zero_toml_model_uses_example_batches_on_a100(tmp_path, training):
     assert main(["run", *command, "--verify-application"]) == 0
     synthetic = json.loads((out / "model-run.json").read_text())
     assert synthetic["input_source"] == "synthetic"
+
+
+def test_zero_toml_transposed_convolution_training_on_a100(tmp_path):
+    repo = tmp_path / "upsample"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.up = torch.nn.ConvTranspose2d(4, 6, 3, stride=2, padding=1, groups=2)\n"
+        "        self.kernel = torch.nn.Parameter(torch.randn(6, 2, 3) * .25)\n"
+        "    def forward(self, x):\n"
+        "        y = self.up(x, output_size=(2, 6, 10, 8)).flatten(2)\n"
+        "        return torch.nn.functional.conv_transpose1d(y, self.kernel, padding=1,\n"
+        "                                                    output_padding=2, groups=2, dilation=3)\n"
+        "example_inputs = (torch.randn(2, 4, 5, 4),)\n"
+    )
+    out = tmp_path / "output"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND, "--train", "--verify"]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    for name in ("model-build-report", "model-run"):
+        record = json.loads((out / f"{name}.json").read_text())
+        assert record["passed"] and record["verified"] and record["vendor_compute_launches"] == 0
+        checks = [check["name"] for check in record["checks"]]
+        assert any("/input_gradient/" in check for check in checks)
+        assert any("/gradient/" in check and "up.weight" in check for check in checks)

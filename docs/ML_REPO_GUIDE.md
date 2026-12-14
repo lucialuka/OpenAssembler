@@ -255,7 +255,7 @@ backward pass, and CPU reference.
 | Area | Works today | Not supported today |
 |---|---|---|
 | Linear algebra | `nn.Linear`, `matmul`/`mm` (rank 2–5, batch broadcasting), `bmm` with equal batches | – |
-| Convolution & pooling | `nn.Conv2d` and `nn.Conv1d` (batched or unbatched, grouped/depthwise, numeric zero padding or `same`/`valid`), `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | Conv3d, transposed conv, pooling dilation/`ceil_mode`/indices |
+| Convolution & pooling | `Conv1d` and `Conv2d` (grouped/depthwise, numeric zero padding or `same`/`valid`), `ConvTranspose1d` and `ConvTranspose2d` (groups, static `output_padding` or module `output_size`), `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | 3D convolution and transposed convolution, pooling dilation/`ceil_mode`/indices |
 | Activations & arithmetic | ~20 activations (`ReLU`, `SiLU`, `GELU`, `LeakyReLU`, `Hardtanh`, …; `inplace=True` with `allow_inplace = true`), `+ - * /` (broadcast rank ≤ 8), `+= -= *= /=` (lowered in SSA form), `sin`/`cos`, comparisons, `where`, `masked_fill`, `tril`/`triu` (rank 2–5), `f32`/`i64`/`bool` casts | gather/scatter, advanced indexing, `einsum`, `cumsum`, `topk`, `sort` |
 | Reductions & norms | Static-axis `sum`/`mean`, `softmax`, `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d` (eval running stats, or training batch stats without running-stat updates) | running-stat updates for training BatchNorm |
 | Shapes, padding & RNG | `reshape`/`view`/`permute`/`transpose`/`t` (rank 2–5), `cat`/`stack`/`repeat`/`repeat_interleave` (rank 1–5), `chunk`/`split`, basic indexing (`f32`/`i64`/`bool`), constant `F.pad` (rank 1–5), `Dropout` (`dropout = "rng"` Philox RNG or `"eval"`), forward constants (`arange`/`ones`/`zeros`/`full`, up to 1,048,576 ($2^{20}$) elements) | dynamic shapes, data-dependent `if`/`while`, non-constant `F.pad` modes |
@@ -264,6 +264,13 @@ backward pass, and CPU reference.
 
 If something is on the right-hand side, the build fails with
 `<file>:<line> in forward: unsupported native model node ...` naming the exact line.
+
+An encoder–decoder can keep its existing PyTorch `ConvTranspose1d` or
+`ConvTranspose2d` layers. For example, `self.up(x, output_size=skip.shape)` can
+use the skip tensor's shape when it is known during capture. A functional
+`F.conv_transpose2d` call can supply static `output_padding`. Supply an
+example batch with the shape you intend to deploy. Training differentiates
+the transposed convolution with respect to its input, weights, and bias.
 
 ### D. When you need an override or small edit
 

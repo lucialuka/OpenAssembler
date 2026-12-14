@@ -67,6 +67,11 @@ def choose_tile(batch, m, n):
     return "32x32"
 
 
+def dense_linear_tile(m, n, k):
+    """Select the dense forward tile for shapes with enough independent CTAs."""
+    return "64x64" if m >= 384 and n >= 1024 and k >= 384 else None
+
+
 def _f(x):
     from .kernels import _float
     return _float(x)
@@ -92,6 +97,7 @@ class Strided:
 
     gathers = False
     batch_period = None
+    load_width = 1
 
     def __init__(self, param, rs, ks, sb, extent):
         self.param, self.rs, self.ks, self.sb, self.extent = param, rs, ks, sb, extent
@@ -108,6 +114,10 @@ class Strided:
             wide, moved = P.fresh("rd"), P.fresh("rd")
             P(f"mul.wide.u32 {wide},{batch},{self.sb*4}; add.u64 {moved},{base},{wide};")
             base = moved
+        if self.load_width == 4:
+            low, self.aligned = P.fresh("r"), P.fresh("p")
+            P(f"cvt.u32.u64 {low},{base}; and.b32 {low},{low},15;",
+              f"setp.eq.u32 {self.aligned},{low},0;")
         wide, self.base = P.fresh("rd"), P.fresh("rd")
         P(f"mul.wide.u32 {wide},{kidx},{self.ks*4}; add.u64 {self.base},{base},{wide};")
         # Slot addresses are 32-bit byte offsets from one 64-bit operand base
@@ -146,7 +156,9 @@ class Strided:
             shift = P.fresh("r" if self.narrow else "rd")
             P(f"mul.lo.u32 {shift},{k0},{self.ks*4};" if self.narrow else
               f"mul.wide.u32 {shift},{k0},{self.ks*4};")
-        for s, ((_, dk), offset) in enumerate(zip(self.slots, self.offsets)):
+        for s in range(0, len(self.slots), self.load_width):
+            _, dk = self.slots[s]
+            offset = self.offsets[s]
             if self.narrow:
                 total = offset
                 if shift is not None:
@@ -159,11 +171,17 @@ class Strided:
                 if shift is not None:
                     address = P.fresh("rd")
                     P(f"add.u64 {address},{offset},{shift};")
-            if K % BK == 0:
+            if self.load_width == 4:
+                values = dst[s:s+4]
+                P(f"@{self.aligned} ld.global.v4.f32 {{{','.join(values)}}},[{address}];")
+                # A contiguous view can still start at an unaligned address.
+                P(*[f"@!{self.aligned} ld.global.f32 {value},[{address}+{4*lane}];"
+                    for lane, value in enumerate(values)])
+            elif K % BK == 0:
                 P(f"ld.global.f32 {dst[s]},[{address}];")
-                continue
-            predicate = _k_predicate(P, self.kidx, k0, dk, K)
-            P(f"mov.f32 {dst[s]},0f00000000;", f"@{predicate} ld.global.f32 {dst[s]},[{address}];")
+            else:
+                predicate = _k_predicate(P, self.kidx, k0, dk, K)
+                P(f"mov.f32 {dst[s]},0f00000000;", f"@{predicate} ld.global.f32 {dst[s]},[{address}];")
 
 
 def _k_predicate(P, kidx, k0, dk, K):
@@ -280,7 +298,7 @@ def _both(P, a, b):
     return both
 
 
-def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias_groups=1):
+def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias_groups=1, vector_loads=False):
     """Register-tiled FP32 GEMM ``C[b] = A[b] (M x K) * B[b]^T (N x K)``.
 
     ``A`` and ``B`` gather operand tiles (row = M or N index, k = K index);
@@ -334,7 +352,17 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
     for which, (operand, R, origin, sbase, ld) in enumerate(((A, BM, "%r3", 0, LDA), (B, BN, "%r4", a_bytes, LDB))):
         count = R * BK // T
         reg = 10 + which * 10
-        if operand.row_fast:
+        aligned_layout = (vector_loads and isinstance(operand, Strided) and operand.ks == 1
+                          and operand.rs % 4 == 0 and operand.sb % 4 == 0
+                          and BK >= 4 and K % BK == 0 and count % 4 == 0)
+        if isinstance(operand, Strided):
+            operand.load_width = 4 if aligned_layout else 1
+        if aligned_layout:
+            groups = BK // 4
+            P(f"and.b32 %r{reg},%r0,{groups-1}; shl.b32 %r{reg},%r{reg},2;",
+              f"shr.u32 %r{reg+1},%r0,{int(math.log2(groups))};")
+            slots = [((T // groups) * s, dk) for s in range(count // 4) for dk in range(4)]
+        elif operand.row_fast:
             P(f"and.b32 %r{reg+1},%r0,{R-1}; shr.u32 %r{reg},%r0,{int(math.log2(R))};")
             slots = [(0, (T // R) * s) for s in range(count)]
         else:
@@ -476,13 +504,14 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
 def gemm(base, tile=None):
     """linear / bmm and their gradients as one register-tiled GEMM."""
     batch, M, N, K, (ar, ak, sa), (bc, bk, sb), (ia, ib) = matrix_contract(base)
-    tile = tile or choose_tile(batch, M, N)
+    tile = tile or base.attrs.get("forward_tile") or choose_tile(batch, M, N)
     sig = {"baseline": base.signature, "implementation": "register_tiled_fma", "tile": tile}
     name = "oa_gemm_" + hashlib.sha256(canonical(sig)).hexdigest()[:20]
     params = [f"a{i}" for i in range(len(base.inputs))] + ["output"]
     ptx, grid, threads = tiled_gemm(name, batch, M, N, K, Strided(f"a{ia}", ar, ak, sa, M),
                                     Strided(f"a{ib}", bc, bk, sb, N), tile=tile, params=params,
-                                    bias=("a2", "col") if len(base.inputs) == 3 else None)
+                                    bias=("a2", "col") if len(base.inputs) == 3 else None,
+                                    vector_loads=base.attrs.get("vector_loads", False))
     return replace(base, name=name, ptx=ptx, grid=grid, threads=threads)
 
 

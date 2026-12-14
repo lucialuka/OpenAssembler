@@ -85,6 +85,43 @@ def test_conv2d_functional_route_and_shape_contract():
     assert plan["buffers"][step["output"]]["shape"] == [1, 3, 3, 5]
 
 
+@pytest.mark.parametrize("rank", [1, 2])
+def test_transposed_convolution_forward_and_first_order_gradients(rank):
+    class Upsample(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            if rank == 1:
+                self.weight = torch.nn.Parameter(torch.randn(4, 3, 3))
+            else:
+                self.layer = torch.nn.ConvTranspose2d(4, 6, 3, padding=1, stride=2, groups=2)
+
+        def forward(self, x):
+            if rank == 1:
+                return torch.nn.functional.conv_transpose1d(
+                    x, self.weight, stride=1, padding=1, output_padding=2, dilation=3, groups=2)
+            return self.layer(x, output_size=(2, 6, 10, 8))
+
+    torch.manual_seed(123)
+    model = Upsample()
+    x = torch.randn((4, 8) if rank == 1 else (2, 4, 5, 4), requires_grad=True)
+    plan = optimize_plan(capture_model(model, (x,)))
+    prepare(plan)
+    assert any(step["kernel"] == "conv2d_dx" for step in plan["steps"])
+    assert any(step["kernel"] == "pad" for step in plan["steps"]) is (rank == 1)
+    assert {"conv2d", "conv2d_dw"}.issubset(step["kernel"] for step in plan["backward"]["steps"])
+    reference = CPUReference(plan, extract_weights(model, plan))
+    output, = plan["outputs"]
+    eager = model(x)
+    torch.testing.assert_close(reference.forward((x,))[output], eager, atol=2e-6, rtol=2e-5)
+    seed = torch.randn_like(eager)
+    eager.backward(seed)
+    gradients = reference.backward({output: seed})
+    torch.testing.assert_close(gradients["inputs"][plan["inputs"][0]["name"]], x.grad, atol=3e-6, rtol=3e-5)
+    for spec in plan["parameters"]:
+        torch.testing.assert_close(gradients["parameters"][spec["name"]], model.get_parameter(spec["target"]).grad,
+                                   atol=3e-6, rtol=3e-5)
+
+
 @pytest.mark.parametrize("kwargs", [
     {"padding_mode": "reflect"}, {"padding_mode": "replicate"},
 ])

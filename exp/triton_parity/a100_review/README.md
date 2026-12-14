@@ -258,6 +258,74 @@ A single dense convolution took 953 µs in the CNN energy trace. Three
 FP32 GEMM signatures accounted for 2.47 ms in Llama mini LM.
 [Timing samples and kernel profiles](large-inference-sweep-results.json)
 
+## Dense FP32 kernels and model rerun
+
+New plans select a 64×64 output tile for `Linear` when the flattened row
+count is at least 384, output width is at least 1,024, and reduction length is
+at least 384. Contiguous inputs with a reduction length divisible by 16 can
+use four-wide loads. Each kernel checks the input pointers independently and
+loads one FP32 value at a time from an unaligned operand. Dense ungrouped
+convolution with batches of at least eight, 48–128 output channels, at least
+1,024 spatial positions per image, and a 256–1,024 element reduction also
+uses the 64×64 tile. Existing plans keep their saved kernel choices.
+
+The isolated measurements use nine samples in randomized order on Modal
+A100, with 16 calls per CUDA graph and TF32 disabled. The two OpenAssembler
+variants produced bitwise equal outputs and both passed the PyTorch reference
+checks. Triton uses the repository's fixed IEEE `32×64` tile in this test.
+
+| Operation | Prior OA (µs) | Tuned OA (µs) | cuBLAS or cuDNN (µs) | Fixed Triton IEEE (µs) |
+|---|---:|---:|---:|---:|
+| Linear `512×4096×1024` | 516.2 | 318.0 | 270.0 | 1,019.2 |
+| Linear `512×1024×4096` | 581.2 | 499.1 | 253.4 | 1,219.5 |
+| Linear `1024×1408×512` | 126.2 | 122.8 | 97.3 | 358.5 |
+| Linear `2048×8192×512` | 1,270.6 | 1,101.3 | 914.7 | 3,854.1 |
+| Linear `1040×1536×384` | 119.7 | 93.6 | 78.3 | 308.7 |
+| Linear `1536×2049×1023` | 717.4 | 524.5 | 398.7 | 1,593.8 |
+| Linear `129×257×513` | 27.5 | 27.5 | 11.6 | 63.7 |
+| Conv2d `16×64×64×64`, 64 outputs | 951.2 | 498.2 | 224.1 | — |
+| Conv2d `8×96×48×52`, 128 outputs | 443.3 | 349.4 | 190.8 | — |
+
+Run the kernel comparison on A100 with PyTorch and Triton installed.
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_dense_fp32.py \
+  --out /tmp/oa-dense-fp32.json
+```
+
+The whole-model rerun used the same configuration as the large inference
+sweep. The prior OA column comes from that earlier run. Current OA and
+Inductor were timed together in nine randomized samples. All candidates
+passed their correctness checks, and the OA trace audit found only native OA
+compute kernels. The two training cases each passed all 51 OA checks.
+
+| Large workload | Prior OA (µs) | Current OA (µs) | Current Inductor (µs) |
+|---|---:|---:|---:|
+| Residual Regression inference | 1,536 | 1,196 | 745 |
+| CNN Energy inference | 1,150 | 704 | 424 |
+| Causal Decoder inference | 2,715 | 2,446 | 1,705 |
+| Llama mini LM inference | 4,912 | 4,421 | 2,544 |
+| ViT encoder inference | 3,556 | 3,524 | 2,144 |
+| Residual Regression training | — | 4,000 | 2,344 |
+| CNN Energy training | — | 4,264 | 1,701 |
+
+For example, run the CNN Energy comparison in a fresh process for each mode.
+
+```bash
+for mode in inference training; do
+  PYTHONPATH=. python -m exp.full_ml_benchmark.repos.bench_repos \
+    --repos cnn_energy --scales large --modes "$mode" \
+    --samples 9 --warmups 3 --out-dir "/tmp/oa-cnn-energy-$mode"
+done
+```
+
+A separate A100 experiment measured a three-product BF16 decomposition with
+FP32 accumulation, including both operand packing and output correction.
+For `512×4096×1024` it took 213.5 µs versus 386.6 µs for OA FP32 in that run.
+For `512×1024×4096`, 374 output elements on random inputs failed the FP32
+check (`rtol=1e-4`, `atol=1e-5`). The FP32 route retains ordered FP32 FMA.
+[Raw samples, trace results and numerical checks](dense-fp32-results.json)
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -308,6 +376,14 @@ The subsequent tuning, fusion and representative batch changes passed 5,701
 local tests. All eight GPU-only repository integrations passed on A100. The
 public `cnr --backend modal --verify` command also passed 21 checks in both
 compilation and replay with two supplied training batches.
+
+The dense FP32 and transposed convolution changes passed 5,706 local tests.
+All nine GPU-only integrations passed on A100, including training a zero-TOML
+repository with both transposed convolution dimensions. The case covers a
+grouped module with `output_size` and a functional call where dilation permits
+output padding at least as large as the stride. Compute Sanitizer reported zero
+errors across 45 cases, including each combination of aligned and shifted
+linear operands. [Hardware checks](dense-fp32-results.json)
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

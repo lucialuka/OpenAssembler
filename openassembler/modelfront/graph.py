@@ -377,6 +377,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
         functional.conv2d: "conv2d",
+        functional.conv_transpose1d: "conv_transpose1d", functional.conv_transpose2d: "conv_transpose2d",
         functional.layer_norm: "layernorm",
         functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
         torch.cat: "concat", torch.concat: "concat", torch.stack: "stack",
@@ -406,6 +407,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.Hardswish, torch.nn.modules.dropout._DropoutNd, torch.nn.AdaptiveAvgPool2d,
                   torch.nn.MaxPool2d, torch.nn.AvgPool2d, torch.nn.modules.batchnorm._BatchNorm,
                   torch.nn.GroupNorm, torch.nn.modules.instancenorm._InstanceNorm, torch.nn.Conv1d,
+                  torch.nn.ConvTranspose1d, torch.nn.ConvTranspose2d,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
     methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
@@ -500,6 +502,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             shape = plan["buffers"][output]["shape"]
             if shape[-1] >= 16384 and math.prod(shape[:-1]) <= 64:
                 attrs = {**(attrs or {}), "wide_row_threads": 1024}
+        if kernel == "linear" and math_mode == "fp32":
+            m, k = plan["buffers"][inputs[0]]["shape"]
+            _, n = plan["buffers"][output]["shape"]
+            from .kernels_general import dense_linear_tile
+            tile = dense_linear_tile(m, n, k)
+            if tile is not None:
+                attrs = {**(attrs or {}), "forward_tile": tile}
+                if k % 16 == 0:
+                    attrs["vector_loads"] = True
         plan["steps"].append({"kernel": kernel, "inputs": list(inputs), "output": output, "attrs": attrs or {}})
         return output
 
@@ -727,7 +738,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         return y
 
     def lower_convolution(op, node, module, dims, name):
-        rank = 1 if op == "conv1d" else 2
+        rank = 1 if op.endswith("1d") else 2
+        transposed = op.startswith("conv_transpose")
 
         def arg(index, key, default=None):
             return node.args[index] if len(node.args) > index else node.kwargs.get(key, default)
@@ -746,7 +758,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             weight = tensor(arg(1, "weight"), node)
             bias_arg = arg(2, "bias")
             bias = tensor(bias_arg, node) if bias_arg is not None else None
-            stride, padding, dilation = arg(3, "stride", 1), arg(4, "padding", 0), arg(5, "dilation", 1)
+            stride, padding = arg(3, "stride", 1), arg(4, "padding", 0)
+            dilation = arg(7 if transposed else 5, "dilation", 1)
             groups = resolve(arg(6, "groups", 1))
         else:
             if module.padding_mode != "zeros":
@@ -763,28 +776,51 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         unbatched = len(xshape) == rank + 1
         if unbatched:
             xshape = [1, *xshape]
-        if type(groups) is not int or groups < 1 or xshape[1] != wshape[1] * groups or wshape[0] % groups:
+        if type(groups) is not int or groups < 1:
+            fail(node, f"{op} groups must be a positive static integer")
+        channels, output_channels = ((wshape[0], wshape[1] * groups) if transposed
+                                     else (wshape[1] * groups, wshape[0]))
+        if xshape[1] != channels or wshape[0] % groups:
             fail(node, f"{op} channels must divide by groups")
-        if bias is not None and plan["buffers"][bias]["shape"] != [wshape[0]]:
+        if bias is not None and plan["buffers"][bias]["shape"] != [output_channels]:
             fail(node, f"{op} bias must have one value per output channel")
         stride, dilation = spatial(stride, "stride", 1), spatial(dilation, "dilation", 1)
         padding = resolve(padding)
-        if padding == "same":
-            if any(step != 1 for step in stride):
-                fail(node, f"{op} padding='same' requires unit stride")
-            # Put only the unmatched right-hand element in a pad kernel. The
-            # convolution emitter handles the remaining symmetric padding.
-            total = [spacing * (size - 1) for size, spacing in zip(wshape[2:], dilation)]
-            extra = [value % 2 for value in total]
-            padding = tuple(value // 2 for value in total)
+        if transposed:
+            padding = spatial(padding, "padding", 0)
+            minimum = [(length - 1) * step - 2 * pad + spacing * (size - 1) + 1
+                       for length, step, pad, spacing, size in
+                       zip(xshape[2:], stride, padding, dilation, wshape[2:])]
+            if module is not None and resolve(arg(1, "output_size")) is not None:
+                # Shape propagation resolves PyTorch's static output_size rule.
+                output_padding = tuple(actual - low for actual, low in zip(dims[-rank:], minimum))
+                limit = stride
+            else:
+                raw_padding = module.output_padding if module is not None else arg(5, "output_padding", 0)
+                output_padding = spatial(raw_padding, "output_padding", 0)
+                limit = tuple(max(step, spacing) for step, spacing in zip(stride, dilation))
+            if any(not 0 <= pad < bound for pad, bound in zip(output_padding, limit)):
+                fail(node, f"{op} output padding exceeds its static stride/dilation contract")
+            spatial_output = [low + pad for low, pad in zip(minimum, output_padding)]
+            # If dilation permits output_padding >= stride, the adjoint of
+            # regular convolution has extra trailing input positions. Fill
+            # those positions with zero before using the regular dX kernel.
+            extra = [pad // step for pad, step in zip(output_padding, stride)]
         else:
-            extra = [0] * rank
-            padding = (0,) * rank if padding == "valid" else spatial(padding, "padding", 0)
-        spatial_output = [
-            (length + right + 2 * pad - spacing * (size - 1) - 1) // step + 1
-            for length, right, pad, spacing, size, step in zip(xshape[2:], extra, padding, dilation, wshape[2:], stride)
-        ]
-        expected = [xshape[0], wshape[0], *spatial_output]
+            if padding == "same":
+                if any(step != 1 for step in stride):
+                    fail(node, f"{op} padding='same' requires unit stride")
+                # The emitter handles the symmetric padding.
+                total = [spacing * (size - 1) for size, spacing in zip(wshape[2:], dilation)]
+                extra = [value % 2 for value in total]
+                padding = tuple(value // 2 for value in total)
+            else:
+                extra = [0] * rank
+                padding = (0,) * rank if padding == "valid" else spatial(padding, "padding", 0)
+            spatial_output = [(length + right + 2 * pad - spacing * (size - 1) - 1) // step + 1
+                              for length, right, pad, spacing, size, step in
+                              zip(xshape[2:], extra, padding, dilation, wshape[2:], stride)]
+        expected = [xshape[0], output_channels, *spatial_output]
         if min(spatial_output) <= 0 or dims != expected[int(unbatched):]:
             fail(node, f"{op} output shape disagrees with static stride, padding and dilation")
 
@@ -806,13 +842,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         attrs = {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)}
         if groups > 1:
             attrs["groups"] = groups
-        else:
-            from .kernels_conv import short_forward_tile
-            tile = short_forward_tile(*output_shape[:2], math.prod(output_shape[2:]), math.prod(wshape[1:]))
+        elif not transposed:
+            from .kernels_conv import dense_forward_tile
+            tile = dense_forward_tile(*output_shape[:2], math.prod(output_shape[2:]), math.prod(wshape[1:]))
             if tile is not None:
                 attrs["forward_tile"] = tile
-        output = name if output_shape == dims else fresh("convolution_output", output_shape)
-        emit("conv2d", [x, weight] + ([] if bias is None else [bias]), output, attrs)
+        if transposed and bias is not None:
+            result = emit("conv2d_dx", [x, weight], fresh("convolution_result", output_shape), attrs)
+            channel_bias = view([bias], fresh("convolution_bias", [1, output_channels, 1, 1]))
+            output = name if output_shape == dims else fresh("convolution_output", output_shape)
+            emit("broadcast_add", [result, channel_bias], output)
+        else:
+            output = name if output_shape == dims else fresh("convolution_output", output_shape)
+            emit("conv2d_dx" if transposed else "conv2d", [x, weight] + ([] if bias is None else [bias]), output, attrs)
         return output if output == name else view([output], name)
 
     def lower_layer(op, node, module, dims, name):
@@ -1123,6 +1165,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
               "linear" if isinstance(module, torch.nn.Linear) else
               "conv2d" if isinstance(module, torch.nn.Conv2d) else
               "conv1d" if isinstance(module, torch.nn.Conv1d) else
+              "conv_transpose2d" if isinstance(module, torch.nn.ConvTranspose2d) else
+              "conv_transpose1d" if isinstance(module, torch.nn.ConvTranspose1d) else
               "group_norm" if isinstance(module, torch.nn.GroupNorm) else
               "instance_norm" if isinstance(module, torch.nn.modules.instancenorm._InstanceNorm) else
               "rms_norm" if hasattr(torch.nn, "RMSNorm") and isinstance(module, torch.nn.RMSNorm) else
@@ -1372,7 +1416,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if op in _MASK_OPS:
             values[node] = lower_mask(op, node, dims, name)
             continue
-        if op in ("conv1d", "conv2d"):
+        if op in ("conv1d", "conv2d", "conv_transpose1d", "conv_transpose2d"):
             values[node] = lower_convolution(op, node, module, dims, name)
             continue
         if op in ("rms_norm", "group_norm", "instance_norm") or (
@@ -2039,6 +2083,15 @@ def _differentiate(plan, trainable):
         else:
             grads[name] = value
 
+    def convolution_weight_gradient(gradient, image, shape, attrs):
+        from .kernels_conv import weight_gradient_splits
+
+        splits = weight_gradient_splits(plan["buffers"][gradient]["shape"], shape, attrs.get("groups", 1))
+        if splits == 1:
+            return emit("conv2d_dw", [gradient, image], shape, attrs)
+        partials = emit("conv2d_dw", [gradient, image], [splits, *shape], {**attrs, "splits": splits})
+        return emit("sum_to", [partials], shape)
+
     for output in plan["outputs"]:
         if plan["buffers"][output]["dtype"] != "f32":
             continue
@@ -2053,6 +2106,7 @@ def _differentiate(plan, trainable):
         shapes = [plan["buffers"][x]["shape"] for x in args]
         if op == "linear":
             x, w = args[:2]
+            attrs = {key: value for key, value in attrs.items() if key not in ("forward_tile", "vector_loads")}
             accumulate(x, emit("linear_dx", [dy, w], shapes[0], attrs))
             accumulate(w, emit("linear_dw", [dy, x], shapes[1], attrs))
             if len(args) == 3:
@@ -2063,18 +2117,17 @@ def _differentiate(plan, trainable):
         elif op == "conv2d":
             attrs = {key: value for key, value in attrs.items() if key != "forward_tile"}
             accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], attrs))
-            from .kernels_conv import weight_gradient_splits
-            splits = weight_gradient_splits(plan["buffers"][dy]["shape"], shapes[1], attrs.get("groups", 1))
-            if splits > 1:
-                partials = emit("conv2d_dw", [dy, args[0]], [splits, *shapes[1]], {**attrs, "splits": splits})
-                accumulate(args[1], emit("sum_to", [partials], shapes[1]))
-            else:
-                accumulate(args[1], emit("conv2d_dw", [dy, args[0]], shapes[1], attrs))
+            accumulate(args[1], convolution_weight_gradient(dy, args[0], shapes[1], attrs))
             if len(args) == 3:
                 reduced = emit("sum_to", [dy], [1, shapes[1][0], 1, 1])
                 bias_gradient = emit("copy", [reduced], shapes[2])
                 steps[-1]["view"] = True
                 accumulate(args[2], bias_gradient)
+        elif op == "conv2d_dx":
+            # A forward transposed convolution is the input adjoint of
+            # convolution. Its input gradient is the regular convolution.
+            accumulate(args[0], emit("conv2d", [dy, args[1]], shapes[0], attrs))
+            accumulate(args[1], convolution_weight_gradient(args[0], dy, shapes[1], attrs))
         elif op == "relu":
             accumulate(args[0], emit("relu_backward", [dy, args[0]], shapes[0]))
         elif op == "basic_slice":

@@ -123,6 +123,8 @@ def emit_kernel(op, inputs, output, attrs=None):
     # Shape keys are redundant graph annotations; dimensions are validated from
     # tensor metadata, never trusted as a replacement for those metadata.
     permitted = {"m", "n", "k", "input_shape", "output_shape"}
+    if op == "linear":
+        permitted.update(("forward_tile", "vector_loads"))
     if op in ("add", "mul"):
         permitted.add("scalar")
     if op == "fill":
@@ -160,6 +162,12 @@ def emit_kernel(op, inputs, output, attrs=None):
             expected = (m, n)
             if kw != k or (len(shapes) == 3 and shapes[2] != (n,)):
                 raise ValueError("linear weight/bias shape mismatch")
+            tile = attrs.get("forward_tile")
+            vector_loads = attrs.get("vector_loads", False)
+            if ("forward_tile" in attrs and tile != "64x64") or type(vector_loads) is not bool:
+                raise ValueError("unsupported linear tile policy")
+            if vector_loads and (tile != "64x64" or k % 16):
+                raise ValueError("vector linear loads require a 64x64 tile and K divisible by 16")
         elif op == "linear_dx":
             m, n = shapes[0]; nw, k = shapes[1]; expected = (m, k)
             if n != nw:

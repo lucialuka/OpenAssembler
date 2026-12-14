@@ -12,7 +12,7 @@ from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
-def check(driver, directory, kernel, cpu_inputs, expected, *, tokens=None):
+def check(driver, directory, kernel, values, expected, *, tokens=None):
     source = directory / (kernel.name + '.ptx')
     source.write_text('.version 8.7\n.target sm_80\n.address_size 64\n' + kernel.ptx)
     output = directory / kernel.name
@@ -21,7 +21,7 @@ def check(driver, directory, kernel, cpu_inputs, expected, *, tokens=None):
     module = driver.load((output / 'cubin' / (kernel.name + '.cubin')).read_bytes())
     try:
         fn = driver.function(module, kernel.name)
-        inputs = [value.cuda() for value in cpu_inputs]
+        inputs = [value.cuda() for value in values]
         actual = torch.empty(kernel.output, device='cuda')
         args = [ctypes.c_uint64(x.data_ptr()) for x in [*inputs, actual]]
         if tokens is not None:
@@ -126,6 +126,20 @@ def main():
             kernel = emit_kernel('linear', [{'shape': list(t.shape)} for t in (x, w)], {'shape': [m, n]})
             check(driver, root, kernel, [x, w], x @ w.T)
             cases.append(['linear', m, n, k])
+        m, n, k = 65, 67, 48
+        x, w = [torch.randint(-2, 3, (rows, k)).float() for rows in (m, n)]
+        bias = torch.arange(n, dtype=torch.float32)
+        kernel = emit_kernel('linear', [{'shape': list(t.shape)} for t in (x, w, bias)],
+                             {'shape': [m, n]}, {'forward_tile': '64x64', 'vector_loads': True})
+        for offset_a, offset_b in [(0, 0), (1, 0), (0, 3), (2, 1)]:
+            values = []
+            for value, offset in ((x, offset_a), (w, offset_b)):
+                storage = torch.empty(value.numel() + offset, device='cuda')
+                view = storage[offset:].view(value.shape)
+                view.copy_(value)
+                values.append(view)
+            check(driver, root, kernel, [*values, bias], x @ w.T + bias)
+            cases.append(['linear_vector_loads', m, n, k, offset_a, offset_b])
         for mode in ('sum', 'mean'):
             for last in (False, True):
                 for count in (0, 4, 79):

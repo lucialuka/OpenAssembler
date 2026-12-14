@@ -10,10 +10,12 @@ from .kernels_general import Gather, Strided, _Ptx, _both, _divmod, _in_range
 CONV_OPS = frozenset({"conv2d", "conv2d_dx", "conv2d_dw"})
 
 
-def short_forward_tile(batch, channels, pixels, reduction):
-    """Measured tiles for short dense reductions with enough spatial work."""
+def dense_forward_tile(batch, channels, pixels, reduction):
+    """Measured tiles for dense convolution with enough spatial work."""
     if batch >= 8 and channels <= 192 and reduction <= 96 and pixels >= 256:
         return "64x64" if batch * pixels >= 9216 else "32x32"
+    if batch >= 8 and 48 <= channels <= 128 and 256 <= reduction <= 1024 and pixels >= 1024:
+        return "64x64"
     return None
 
 

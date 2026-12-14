@@ -26,12 +26,13 @@ class InitializedMemory(Memory):
         return super().read(addr, n)
 
 
-def run(specification, data, *, scalar_rate=0.125, statuses=None):
+def run(specification, data, *, scalar_rate=0.125, statuses=None, input_offsets=None):
     text = ".version 8.7\n.target sm_80\n.address_size 64\n" + specification.ptx
     module = parse_module(text)
     code, labels, _, _, _ = generate(module.kernels[specification.name], "sm_80", "opt")
     prog = load_listing(listing(code, labels))
-    addresses = {f"a{i}": 0x10000*(i+1) for i in range(len(data))}
+    offsets = input_offsets or {}
+    addresses = {f"a{i}": 0x10000*(i+1) + offsets.get(i, 0) for i in range(len(data))}
     addresses["output"] = 0x80000
     if ".param .u64 status" in specification.ptx:
         addresses["status"] = 0xF0000
@@ -111,6 +112,19 @@ def test_linear_forward_dx_dw_and_bias_gradient():
 def test_linear_final_k_tile_reads_only_allocated_inputs(k):
     kernel = emit_kernel("linear", [spec(2, k), spec(3, k)], spec(2, 3))
     assert run(kernel, [[1.0] * (2*k), [2.0] * (3*k)]) == [2.0*k] * 6
+
+
+@pytest.mark.parametrize("offsets", [{}, {0: 4}, {1: 12}])
+def test_vector_linear_keeps_fma_order_and_accepts_unaligned_views(offsets):
+    m, n, k = 5, 7, 32
+    x = [(i % 7 - 3) * 0.25 for i in range(m*k)]
+    w = [(i % 9 - 4) * 0.25 for i in range(n*k)]
+    bias = [i * 0.125 for i in range(n)]
+    kernel = emit_kernel("linear", [spec(m,k), spec(n,k), spec(n)], spec(m,n),
+                         {"forward_tile": "64x64", "vector_loads": True})
+    assert "ld.global.v4.f32" in kernel.ptx
+    expected = [sum(x[r*k+j] * w[c*k+j] for j in range(k)) + bias[c] for r in range(m) for c in range(n)]
+    assert run(kernel, [x, w, bias], input_offsets=offsets) == expected
 
 
 @pytest.mark.parametrize('size', [1, 33, 112, 513, 4099])

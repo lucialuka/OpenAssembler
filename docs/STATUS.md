@@ -6,12 +6,12 @@ cuBLAS fallback in the production route.
 
 | Area | Current state | Evidence |
 |---|---|---|
-| Whole-model speed vs Inductor | Latest MobileNet inference reached 3.43×, 2.31× and 0.89× Inductor speed at small, standard and large scales. Large training reached 0.40×. All ten cases in the new large inference sweep passed correctness, with lower medians for Inductor. | [Results](#whole-model-results) |
-| Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and dynamic-length ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, **custom kernels called from the model** (incl. multi-output backward); 6/6 zero-TOML arbitrary repos + 5/5 `testcases/` verified on A100 | docs/MODELS.md, testcases/01–05, [reproduction steps](../compiler_exp/repo_adaptation/README.md) |
+| Whole-model speed vs Inductor | Latest MobileNet inference reached 3.43×, 2.31× and 0.89× Inductor speed at small, standard and large scales. Dense FP32 tuning reduced large CNN Energy inference latency by 39% and Residual Regression by 22% versus the prior sweep. Inductor led all seven comparisons in that rerun. | [Results](#whole-model-results) |
+| Model coverage | Linear/matmul, grouped and depthwise Conv1d/Conv2d, grouped ConvTranspose1d/ConvTranspose2d, pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and dynamic-length ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, and custom kernels called from the model (incl. multi-output backward). | [Model operators](MODELS.md#supported-operations), [repository guide](ML_REPO_GUIDE.md) |
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The latest changes passed 5,701 local tests with CUDA tools and eight GPU-only repository integrations on Modal A100. Compute Sanitizer reported zero errors across 41 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The latest changes passed 5,706 local tests with CUDA tools and nine GPU-only repository integrations on Modal A100. Compute Sanitizer reported zero errors across 45 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus three acceptance gaps for generated-kernel safety, repository integration and benchmark reproducibility | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -50,6 +50,16 @@ The follow-up large inference run passed all ten OpenAssembler correctness
 gates on Modal A100. All paired Inductor medians were lower. The new trace
 data locates the largest gaps in dense FP32 convolution and matrix products.
 [Large inference timings](../exp/triton_parity/a100_review/README.md#large-inference-suite)
+
+### Dense FP32 inference tuning
+
+On Modal A100, the selected dense convolution kernel for CNN Energy dropped
+from 951 µs to 498 µs in a paired test. The `512×4096×1024` dense projection
+dropped from 516 µs to 318 µs. The two kernels preserved the previous
+OpenAssembler result bit for bit in those tests. Whole-model inference took
+704 µs for CNN Energy and 1,196 µs for Residual Regression, with Inductor at
+424 µs and 745 µs in the same rerun. All five inference cases and both training
+cases passed their output or training-step checks. [Kernel and model measurements](../exp/triton_parity/a100_review/README.md#dense-fp32-kernels-and-model-rerun)
 
 ### December 14 convolution scaling
 
@@ -197,7 +207,8 @@ was unsupported then) and has now been verified across variable-length batches.
 
 ### Model route
 - **Operations**: see [MODELS.md](MODELS.md#supported-operations) (matrix
-  products, Conv1d/Conv2d incl. grouped and depthwise, pooling, ~20 activations
+  products, grouped and depthwise Conv1d/Conv2d, grouped transposed convolution,
+  pooling, ~20 activations
   incl. `inplace=True` SSA lowering, arithmetic with broadcasting and augmented
   ops, sin/cos, comparisons, casts, `where`, `masked_fill`, `tril`/`triu`, `F.pad`,
   `stack`/`repeat`/`repeat_interleave`, reductions, softmax,
@@ -263,9 +274,10 @@ was unsupported then) and has now been verified across variable-length batches.
 ## What is left to do
 
 ### Performance
-- Large FP32 GEMM still trails cuBLAS. One measured `516×4096×192` projection
-  took 137.7 µs in OA and 82.3 µs in cuBLAS. Run the safety gate before using
-  these shapes for tile and scheduling experiments.
+- Large FP32 GEMM still trails cuBLAS. The tuned `512×4096×1024` projection
+  took 318 µs in OA and 270 µs in cuBLAS. The `512×1024×4096` projection took
+  499 µs and 253 µs. The training traces still spend most of their time in
+  dense kernel gradients. [A100 measurements](../exp/triton_parity/a100_review/README.md#dense-fp32-kernels-and-model-rerun)
 - The tiled `EmbeddingBag` gradient speeds up standard training. Its
   work still scales with the number of vocabulary tiles and tokens.
   Measure larger vocabularies and skewed bags before adjusting dispatch.
@@ -273,8 +285,9 @@ was unsupported then) and has now been verified across variable-length batches.
 - The tensor GEMM is slower than same-source ptxas on all 42 measured contracts:
   too many address/control instructions and weak overlap. A general tensor
   dependency scheduler exists only as an experiment.
-- Tuned GEMM/rowwise policies cover exact measured shapes only; unknown shapes
-  use the reference policy.
+- Tuned native tensor GEMM policies cover measured contracts. The FP32
+  convolution and projection rules cover measured shape ranges. Untuned
+  shapes use the reference policy.
 - Attention is decomposed and materializes the score matrix (no fused attention).
 - Whole-model fusion and cost-based scheduling remain open. The existing
   compiler fuses specific patterns and still launches many small kernels.
@@ -366,7 +379,7 @@ The original 51-item review is tracked in
 | G18 | Tensor instruction and async-pipeline coverage | Open |
 | G19 | Architectures beyond SM80 | Open |
 | G20 | Independence from NVIDIA's container/toolchain | Open |
-| G21 | Framework operator coverage | Partial. Grouped and depthwise convolutions accept native batched and unbatched inputs with numeric zero padding, `same`, and `valid`. Other operators, layouts and dtypes still have bounded contracts. See [model coverage](MODELS.md). |
+| G21 | Framework operator coverage | Partial. Batched and unbatched grouped convolution includes `ConvTranspose1d` and `ConvTranspose2d` with static output sizing and first-order gradients. Three-dimensional convolution and other framework operators still have bounded coverage. See [model coverage](MODELS.md). |
 | G22 | Dynamic control flow and shapes in models | Open: static shapes per plan (meta-backed FX tracer resolves static `x.size()` / optional kwargs) |
 | G23 | Model dtypes and AMP | Open: FP32 plus an FP16-operand matrix mode (`i64`/`bool` buffers supported) |
 | G24 | Arbitrary strides, aliases and mutation | Partial: `allow_inplace = true` lowers inplace activations and `+=`/`-=`/`*=`/`/=` in SSA form |
@@ -387,14 +400,14 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers short dense convolution and wide eval normalization, and normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 forward convolution and `Linear` plus wide eval normalization. Normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers eight zero-TOML runs, including replay with supplied masks and labels. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers nine zero-TOML runs, including replay with supplied masks and labels and training with transposed convolution. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
-| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles, grouped, depthwise and split-K convolution, wide reductions and ragged gradients. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
+| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, grouped, depthwise and split-K convolution, wide reductions and ragged gradients. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
-| G54 | Reproducible performance acceptance | Partial. The [A100 convolution sweep](../exp/triton_parity/a100_review/README.md#convolution-and-normalization-tuning) has runnable timing code and raw samples. Extend this to a broader suite that preserves rejected cases and tracks cold compilation, warm wall time and kernel-only throughput separately. |
+| G54 | Reproducible performance acceptance | Partial. The A100 convolution and [dense FP32 sweeps](../exp/triton_parity/a100_review/README.md#dense-fp32-kernels-and-model-rerun) have runnable timing code and raw samples. Extend this to a broader suite that preserves rejected cases and tracks cold compilation, warm wall time and kernel-only throughput separately. |
 
 ### What needs to close for SM80 repository use
 
