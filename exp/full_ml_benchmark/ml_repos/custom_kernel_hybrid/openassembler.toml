@@ -1,0 +1,18 @@
+# Partial TOML: registers CUDA C SwiGLU forward+backward custom ops; all model,
+# input-shape, loss, and optimizer fields are completed by OA discovery from train.py.
+[model]
+steps = 3
+
+[[model.custom_ops]]
+name = "swiglu_backward"
+replace = "model.py:swiglu_backward"
+kernel = "kernels/custom_ops.cu:swiglu_bwd"
+args = ["grad", "gate", "up", "out0", "out1", "gate.numel()"]
+backward = "none"
+
+[[model.custom_ops]]
+name = "swiglu"
+replace = "model.py:swiglu"
+kernel = "kernels/custom_ops.cu:swiglu_fwd"
+args = ["gate", "up", "out", "gate.numel()"]
+backward = "swiglu_backward"
