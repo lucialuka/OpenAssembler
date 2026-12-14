@@ -19,6 +19,7 @@ import tomllib
 from openassembler import project
 from openassembler.transport import backend as resolve_backend, runtime_files, ssh_request
 from openassembler.torchfront.archive import pack, unpack
+from .example_batches import ExampleBatch, load_batches, read_archives
 
 
 class ModelError(ValueError):
@@ -39,11 +40,16 @@ def _print_report(report, path):
 
 
 def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list | None = None,
-                out_dir: Path | None = None, overrides: dict | None = None) -> dict:
+                out_dir: Path | None = None, overrides: dict | None = None,
+                example_batch: ExampleBatch | None = None) -> dict:
     path = Path(root) / 'openassembler.toml'
     ov = {k: v for k, v in (overrides or {}).items() if v is not None}
     eff_ep = entrypoint if entrypoint is not None else ov.get('entrypoint')
     eff_shapes = input_shapes if input_shapes is not None else ov.get('input_shapes')
+    if example_batch is not None:
+        if eff_shapes is not None and eff_shapes != example_batch.shapes:
+            raise ModelError('--input-shapes disagrees with the example batch')
+        eff_shapes = example_batch.shapes
     inferred_keys: set[str] = set()
     if path.exists():
         try:
@@ -115,6 +121,10 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         model.update(entrypoint=entry, factory=factory)
     if eff_shapes is not None:
         model['input_shapes'] = eff_shapes
+    if example_batch is not None:
+        if model.get('input_dtypes') != example_batch.dtypes:
+            model.pop('input_ranges', None)
+        model['input_dtypes'] = example_batch.dtypes
     entry = model.get('entrypoint')
     if (not isinstance(entry, str) or not entry.endswith('.py') or Path(entry).is_absolute()
             or '..' in Path(entry).parts or not (Path(root) / entry).is_file()
@@ -166,6 +176,8 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
                   learning_rate=model.get('learning_rate', 0.01), rtol=model.get('rtol', 1e-4),
                   atol=model.get('atol', 1e-5), build_backend=kind, build_host=host,
                   gpu=model.get('gpu', 'A100-40GB'), budget=model.get('budget', 900))
+    if example_batch is not None and example_batch.target is not None and mode != 'training':
+        raise ModelError('example batch targets require training mode')
     if type(model.get('storage_views', True)) is not bool:
         raise ModelError('model.storage_views must be true or false')
     values['storage_views'] = model.get('storage_views', True)
@@ -394,14 +406,25 @@ def _request(request: dict, config: dict) -> dict:
         return result
 
 
+def _example_request(paths):
+    archives = read_archives(paths)
+    if not archives:
+        return None, {}
+    first = load_batches(archives)[0]
+    return first, {'example_batches': [base64.b64encode(blob).decode() for blob in archives]}
+
+
 def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None = None,
                              host: str | None = None, gpu: str | None = None,
                              budget: float | None = None, verify: bool = False,
                              dry_run: bool = False, no_sass: bool = False,
                              entrypoint: str | None = None, input_shapes: list | None = None,
-                             overrides: dict | None = None, **unused) -> int:
+                             overrides: dict | None = None, example_batches=None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
-    config = load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir, overrides=overrides)
+    paths = tuple(Path(path) for path in (example_batches or ()))
+    example, example_request = _example_request(paths)
+    config = load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
+                         overrides=overrides, example_batch=example)
     inferred = not (root / 'openassembler.toml').is_file()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
@@ -429,16 +452,17 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
         print(f'dry run: would capture on CPU, emit OA cubins and publish {out_dir}; nothing was run')
         return 0
     from openassembler.torchfront.frontend import project_files, source_digest
-    files = project_files(root, out_dir)
+    files = project_files(root, out_dir, exclude=paths)
     inferred_report = None
     if inferred:
         from .discovery import discover_model
         inferred_report = discover_model(root, [root / name for name in files],
-                                         entrypoint=entrypoint, input_shapes=input_shapes)
+                                         entrypoint=entrypoint,
+                                         input_shapes=example.shapes if example is not None else input_shapes)
     result = _request({'action': 'compile', 'config': config, 'verify': verify,
                        'source_root': str(root),
                        'source_digest': source_digest(files),
-                       'source': base64.b64encode(pack(files)).decode()}, config)
+                       'source': base64.b64encode(pack(files)).decode(), **example_request}, config)
     if result.get('report', {}).get('passed') is False:
         raise verification_failure(result['report'], config, out_dir)
     artifacts = base64.b64decode(result['artifacts'], validate=True)
@@ -529,7 +553,7 @@ def export_model(out_dir: Path, destination: Path, *, verification: bool = False
 
 def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | None = None,
                          gpu: str | None = None, budget: float | None = None,
-                         verify: bool = False, dry_run: bool = False) -> int:
+                         verify: bool = False, dry_run: bool = False, example_batches=None) -> int:
     out_dir = Path(out_dir).resolve()
     metadata = json.loads((out_dir / 'model.json').read_text())
     if metadata.get('backend') != 'openassembler' or metadata.get('schema') != 1:
@@ -547,6 +571,10 @@ def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | No
     from .runtime import validate_bundle
     validate_bundle(out_dir)
     config = dict(metadata['config'])
+    example, example_request = _example_request(example_batches or ())
+    if example is not None and (example.shapes != config['input_shapes']
+                                or example.dtypes != config['input_dtypes']):
+        raise ModelError('example batch input shapes or dtypes disagree with the saved model')
     if backend != 'auto' or host:
         config['build_backend'], config['build_host'] = resolve_backend(backend, host)
     if gpu is not None:
@@ -561,7 +589,7 @@ def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | No
         return 0
     files = deployment_files(out_dir, verification=verify)
     result = _request({'action': 'run', 'config': config, 'verify': verify,
-                       'artifacts': base64.b64encode(pack(files)).decode()}, config)
+                       'artifacts': base64.b64encode(pack(files)).decode(), **example_request}, config)
     report = result['report']
     project.write_atomic(out_dir / 'model-run.json', json.dumps(report, indent=2, allow_nan=False) + '\n')
     _print_report(report, out_dir / 'model-run.json')

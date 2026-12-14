@@ -296,6 +296,7 @@ These options are also accepted by `cnr`.
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
+| `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
 | `--loss MODE` | Discovered / TOML | Override loss function: `mse` or `cross_entropy`. |
 | `--optimizer NAME` | Discovered / TOML | Override optimizer: `sgd`, `adam`, or `adamw`. |
@@ -547,6 +548,7 @@ runner, not a full CUDA toolkit. Modal execution needs the authenticated
 | `--application NAME` | Disabled | Retained compatibility spelling; legacy Inductor bundles reject. Cannot combine with `--kernel`, `--source`, `--spec`, `--from-results`, or `--save-jobs`. |
 | `--app-arg ARG` | Disabled | Retained compatibility spelling; native model input data is passed to its native call API. A supplied list must exactly match the saved argument list; it does not specialize a new shape. Use `--app-arg=--flag` for a token beginning with `-`. |
 | `--verify-application` | Off | Verify a native model replay against its CPU reference, checking outputs, gradients, parameters, workspace guards and profiler ownership. |
+| `--example-batch FILE.npz` | Synthetic inputs | Run a native model with a matching example batch. Repeat for several batches. See the [export and replay example](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
 
 For native models, `--backend auto` reuses the saved transport. Override it with
 `local`, `modal`, `user@host` or `ssh --host HOST`. `--verify-application` checks

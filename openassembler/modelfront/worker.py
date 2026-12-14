@@ -320,12 +320,44 @@ def _adam_zero_grad_step_bound(prev_bound, g_oa, g_ref, m_oa, m_ref, v_oa, v_ref
     return prev * decay + torch.where(zero_grad_mask, step_amp, torch.zeros_like(step_amp))
 
 
-def _run(output: Path, config: dict, verify: bool, source_root: Path | None = None) -> dict:
+def _batch_inputs(batch):
+    import torch
+    return [torch.from_numpy(value.copy()) for value in batch.inputs]
+
+
+def _check_example_targets(batches, plan, config):
+    if not batches or batches[0].target is None:
+        return
+    if config['mode'] != 'training':
+        raise ValueError('example batch targets require training mode')
+    loss_output = plan.get('loss_output') or (plan['outputs'][0] if len(plan['outputs']) == 1 else None)
+    if loss_output is None:
+        raise ValueError('example batch targets need a single loss output; select output_key or output_index')
+    shape = tuple(plan['buffers'][loss_output]['shape'])
+    cross_entropy = plan.get('loss') == 'cross_entropy'
+    if cross_entropy and not shape:
+        raise ValueError('cross-entropy example targets need a model output with a class dimension')
+    expected_shape = shape[:-1] if cross_entropy else shape
+    expected_dtype = 'int64' if cross_entropy else 'float32'
+    for i, batch in enumerate(batches, 1):
+        if batch.target.shape != expected_shape or batch.target.dtype.name != expected_dtype:
+            raise ValueError(f'example batch {i}: target must have dtype {expected_dtype} and shape {expected_shape}')
+        if cross_entropy:
+            labels = batch.target
+            invalid = (labels < 0) | (labels >= shape[-1])
+            if plan.get('ignore_index') is not None:
+                invalid &= labels != plan['ignore_index']
+            if invalid.any():
+                raise ValueError(f'example batch {i}: target contains a class outside [0, {shape[-1]})')
+
+
+def _run(output: Path, config: dict, verify: bool, source_root: Path | None = None, *, batches=()) -> dict:
     import torch
     from openassembler.modelfront.runtime import Runtime
     from .profiling import profile_iterations, kernel_distributions
     sampled = profile_iterations(config['steps'], config.get('profile_iterations', 1)) if verify else []
     plan = json.loads((output / 'plan.json').read_text())
+    _check_example_targets(batches, plan, config)
     reference = None
     numeric_reference = None
     if verify:
@@ -375,8 +407,10 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         for iteration in range(config['steps']):
             if iteration and verify:
                 runtime.poison_workspace()
+            batch = batches[iteration % len(batches)] if batches else None
+            inputs = _batch_inputs(batch) if batch is not None else _examples(config, iteration, plan=plan)
             cpu = [x.requires_grad_(config['mode'] == 'training' and verify and x.dtype == torch.float32)
-                   for x in _examples(config, iteration, plan=plan)]
+                   for x in inputs]
             tensors = {spec['name']: value.to('cuda') for spec, value in zip(plan['inputs'], cpu)}
             if (verify and iteration == 0 and config.get('execution', 'direct') == 'direct'
                     and any(step.get('kernel') == 'custom' for step in plan.get('steps', []))):
@@ -413,13 +447,16 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 if loss_name is None:
                     raise ValueError('training requires a single model output or output_key/output_index selection')
                 shape = plan['buffers'][loss_name]['shape']
-                generator=torch.Generator().manual_seed(config['seed']+997+iteration)
-                if plan.get('loss') == 'cross_entropy':
-                    target = torch.randint(0, shape[-1], tuple(shape[:-1]), generator=generator, dtype=torch.int64)
-                    if plan.get('ignore_index') is not None and target.numel() >= 2:
-                        target.reshape(-1)[-1] = int(plan['ignore_index'])
+                if batch is not None and batch.target is not None:
+                    target = torch.from_numpy(batch.target)
                 else:
-                    target = torch.randn(shape, generator=generator, dtype=torch.float32) * 0.25
+                    generator = torch.Generator().manual_seed(config['seed'] + 997 + iteration)
+                    if plan.get('loss') == 'cross_entropy':
+                        target = torch.randint(0, shape[-1], tuple(shape[:-1]), generator=generator, dtype=torch.int64)
+                        if plan.get('ignore_index') is not None and target.numel() >= 2:
+                            target.reshape(-1)[-1] = int(plan['ignore_index'])
+                    else:
+                        target = torch.randn(shape, generator=generator, dtype=torch.float32) * 0.25
                 gpu_target = target.to('cuda')
                 if config.get('execution', 'direct') == 'cuda_graph':
                     if stable_target is None:
@@ -638,7 +675,10 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 'timing_scope': 'resident input native model dispatch, synchronization included; profiled and profiler-free iterations labeled separately; allocation/index checks may synchronize; no performance comparator',
                 'device': {'name': device.name, 'cc': f'{device.major}.{device.minor}'},
                 'launch_count': len(ledger), 'launch_ledger': ledger,
-                'canaries': guards, 'changed_inputs': config['steps'] > 1,
+                'canaries': guards, 'changed_inputs': config['steps'] > 1 and len(batches) != 1,
+                'input_source': 'example_batches' if batches else 'synthetic',
+                'example_batch_count': len(batches),
+                'example_targets': bool(batches and batches[0].target is not None),
                 'profiler_native_audits': audits,
                 'gpu_codegen_during_replay': 0, 'vendor_compute_launches': 0,
                 **({'notes': notes} if notes else {})}
@@ -652,12 +692,16 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
 def process(request: dict) -> dict:
     try:
         config = request['config']
+        from .example_batches import load_batches
+        batches = load_batches([base64.b64decode(blob, validate=True) for blob in request.get('example_batches', [])])
+        if batches and (batches[0].shapes != config['input_shapes'] or batches[0].dtypes != config['input_dtypes']):
+            raise ValueError('example batch inputs disagree with the model shapes or dtypes')
         if request['action'] == 'preflight':
             from .graph import preflight_model_graph
             source = Path(request['source_root'])
             with _cpu_capture():
                 return preflight_model_graph(
-                    _model(source, config), _examples(config),
+                    _model(source, config), _batch_inputs(batches[0]) if batches else _examples(config),
                     math_mode=config['math'], source_root=source, seed=config['seed'],
                     output_key=config.get('output_key'), output_index=config.get('output_index'),
                     allow_inplace=config['allow_inplace'], dropout=config['dropout'],
@@ -679,7 +723,7 @@ def process(request: dict) -> dict:
                 model = _model(source, config)
                 factory_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
-                examples = _examples(config)
+                examples = _batch_inputs(batches[0]) if batches else _examples(config)
                 examples_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
                 with _cpu_capture():
@@ -702,6 +746,7 @@ def process(request: dict) -> dict:
                 if config.get('label_smoothing',0.0)>0.0:plan['label_smoothing']=float(config['label_smoothing'])
                 if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
                 if config.get('clip_grad_norm') is not None:plan['clip_grad_norm']=float(config['clip_grad_norm'])
+                _check_example_targets(batches, plan, config)
                 from .optimization import optimize_plan
                 started = time.perf_counter()
                 plan = optimize_plan(plan, storage_views=config.get('storage_views', True),
@@ -743,9 +788,11 @@ def process(request: dict) -> dict:
                         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
                 repository_build_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
-                report = _run(output, config, True, source) if request.get('verify') else {
+                report = _run(output, config, True, source, batches=batches) if request.get('verify') else {
                     'passed': True, 'verified': False, 'backend': 'openassembler',
-                    'native_kernels': len(plan['steps']), 'source_native_files': len(native)}
+                    'native_kernels': len(plan['steps']), 'source_native_files': len(native),
+                    'input_source': 'example_batches' if batches else 'synthetic',
+                    'example_batch_count': len(batches)}
                 validation_ms = (time.perf_counter()-started)*1000
                 report['compile_stage_ms'] = {'source_unpack': unpack_ms, 'cpu_factory': factory_ms,
                     'cpu_examples': examples_ms, 'cpu_capture_autodiff': capture_ms,
@@ -763,7 +810,7 @@ def process(request: dict) -> dict:
                 return {'artifacts': base64.b64encode(pack(files)).decode(), 'report': report}
             if request['action'] == 'run':
                 unpack(base64.b64decode(request['artifacts'], validate=True), output)
-                return {'report': _run(output, config, bool(request.get('verify')))}
+                return {'report': _run(output, config, bool(request.get('verify')), batches=batches)}
             raise ValueError('unknown native model request')
     except Exception as exc:
         traceback.print_exc()

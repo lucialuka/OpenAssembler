@@ -284,15 +284,60 @@ still needs a config option or a source change:
 | `if tensor.sum() > 0:` or `while` in `forward` | Blocked by preflight / FX control-flow error | Replace with `torch.where(...)` or fixed-length operations |
 | Call to a compiled CUDA extension / Triton / Numba kernel in `forward` | Not FX-traceable directly | Register the call as a [custom op](#6e-calling-your-kernels-from-the-model) pointing at your `.cu` (auto-isolated) or `@kernel` implementation + CPU PyTorch reference |
 | Unsupported PyTorch op (e.g. `einsum`, `topk`, gather/scatter, `LSTM`) | Build fails naming file and line | Rewrite with supported ops, or register a `custom_op` |
-| Multiple models or ambiguous input shapes in repo | Discovery asks you to disambiguate | Pass `--entrypoint FILE:FACTORY --input-shapes '[[...]]'`, or run `init` and edit `openassembler.toml` |
+| Multiple models or ambiguous input shapes in repo | Discovery asks you to disambiguate | Select the factory with `--entrypoint FILE:FACTORY` and provide `--input-shapes '[[...]]'` or an example batch |
 
 ### E. Input data and what "training" means here
 
-OpenAssembler does not execute your dataset code during CLI runs. `--verify` and `run` generate
-synthetic inputs of the configured shapes, dtypes, and ranges (`input_shapes`, `input_dtypes`,
-`input_ranges`) and compare against a CPU PyTorch reference on the same data. Real datasets are
-fed through the [Python API](MODELS.md#python-api) (`compile_model`, `native_train_step`), which
-is outside the scope of this guide.
+By default, the CLI generates synthetic inputs from the configured shapes,
+dtypes and ranges. Use `--example-batch` to verify the model with inputs from
+your own data loader, including related tensors such as tokens and attention
+masks. Export the batch from your existing data pipeline. The model source
+and its forward signature can stay as they are.
+
+For a model called as `model(features, mask)`, save one NumPy archive per
+batch. Number the inputs in the same order as the positional arguments.
+The optional `target` below is for a training run.
+
+```python
+import numpy as np
+
+np.savez(
+    "batch.npz",
+    input_0=features.detach().cpu().numpy(),
+    input_1=mask.detach().cpu().numpy(),
+    target=labels.detach().cpu().numpy(),
+)
+```
+
+```sh
+openassembler compile my_repo --train --loss cross_entropy --example-batch batch.npz --verify
+openassembler run my_repo --example-batch batch.npz --verify-application
+```
+
+For inference, save just the input arrays and use `--infer` on the compile
+command if you need to override the discovered mode. If several factories
+match, add `--entrypoint FILE:FACTORY`.
+
+The first batch supplies the shapes and dtypes for compilation. Inputs accept
+`float32`, `int64` and Boolean arrays. Cross-entropy targets are `int64` with
+the output shape minus its last (class) dimension. MSE targets are `float32`
+and match the selected output shape. Training generates targets if you omit
+them.
+
+Add `--dry-run` to the compile command to see the selected model and input
+shapes before starting a worker.
+
+Repeat `--example-batch` to verify several batches. Their input shapes and
+dtypes must match because each build has a fixed input signature. Verification
+cycles through the batches in command-line order for the configured step count.
+`cnr` uses the same batch files for both build and replay. A separate `run`
+uses synthetic data by default. Pass the same or another matching archive to
+test real inputs. The batch files are sent to the selected worker for each
+command and stay outside the saved source and deployment bundles. Install NumPy
+where you run the CLI and on a self-managed GPU worker.
+
+Use the [Python API](MODELS.md#python-api) to feed a live data loader into a
+longer training run.
 
 ---
 
@@ -878,7 +923,7 @@ cnr my_repo --verify
 
 | Check | Proves | Does **not** prove |
 |---|---|---|
-| Model `--verify` | for the configured shapes and a few synthetic training steps, outputs, every parameter gradient, updated weights and optimizer state match a CPU PyTorch run within `rtol`/`atol`; each custom kernel matches its own reference on the inputs it received; all GPU code is OpenAssembler's | that your *real* data, a different batch size, or longer training behaves identically; that other shapes compile |
+| Model `--verify` | for the tested synthetic or supplied batches, outputs, parameter gradients, updated weights and optimizer state match a CPU PyTorch run within `rtol`/`atol`; each custom kernel matches its own reference on the inputs it received; all GPU code is OpenAssembler's | behavior on untested data, a different input shape, or longer training |
 | Kernel `compile --verify` | the generated SASS gives the same results as the PTX reference interpreter on random inputs (bit for bit; within a few ulps for approximate instructions) | that the kernel computes what **you intended**; this compares two executions of your own program |
 | `run --spec` with a `reference` | on the A100, the kernels' outputs match your independent reference within the spec's tolerance | other sizes or inputs than the spec's |
 | `run --spec` without a `reference` | the launches complete without a fault and outputs have the requested size; reports timing | numerical correctness |

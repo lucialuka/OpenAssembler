@@ -98,6 +98,7 @@ def _model_compile_opts(a: argparse.Namespace) -> dict:
         raise ModelError('native model workers use --budget as their hard stage watchdog; omit --job-timeout')
     return {'verify': a.verify, 'dry_run': a.dry_run, 'no_sass': a.no_sass,
             'entrypoint': a.entrypoint, 'input_shapes': a.input_shapes,
+            'example_batches': getattr(a, 'example_batch', ()),
             'overrides': _model_overrides(a),
             'backend': a.build_backend or a.backend, 'host': a.build_host or a.host,
             'gpu': a.build_gpu or a.gpu,
@@ -339,7 +340,7 @@ def cmd_compile(a: argparse.Namespace) -> int:
     overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides))
+                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository
         return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a))
@@ -489,6 +490,9 @@ def cmd_run(a: argparse.Namespace) -> int:
 
     from openassembler.modelfront.frontend import resolve_model_output, run_model_repository
     model_output = resolve_model_output(Path(a.outdir) if a.outdir else Path.cwd(), a.out_dir)
+    example_batches = getattr(a, 'example_batch', ())
+    if example_batches and (model_output is None or a.spec or a.kernel or a.source):
+        raise ValueError('--example-batch requires a saved native model and applies to model inputs')
     if model_output is not None and (a.spec or a.kernel or a.source) and \
             (model_output / 'repository-native' / 'manifest.json').is_file():
         # The model build also compiled the repository's kernels; run those.
@@ -514,7 +518,8 @@ def cmd_run(a: argparse.Namespace) -> int:
         if a.kernel or a.source or a.spec or a.from_results or a.save_jobs or a.application or a.app_arg or a.n != 1 << 20 or a.reps != 20 or a.job_timeout is not None:
             raise ValueError('standalone kernel/application selectors and --job-timeout do not apply to native model replay')
         return run_model_repository(model_output, backend=a.backend, host=a.host, gpu=a.gpu,
-                                    budget=a.budget, verify=a.verify_application, dry_run=a.dry_run)
+                                    budget=a.budget, verify=a.verify_application, dry_run=a.dry_run,
+                                    example_batches=example_batches)
     try:
         target = resolve_run(a.outdir, a.out_dir, a.application)
     except (project.ProjectError, OSError) as exc:
@@ -556,7 +561,7 @@ def cmd_cnr(a: argparse.Namespace) -> int:
     overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides))
+                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
         if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
@@ -573,7 +578,8 @@ def cmd_cnr(a: argparse.Namespace) -> int:
             print('skip-verify-replay: model already verified during compile; skipping redundant run replay')
             return 0
         rc = run_model_repository(out, backend=a.backend, host=a.host, gpu=a.gpu,
-                                  budget=a.budget, verify=a.verify, dry_run=False)
+                                  budget=a.budget, verify=a.verify, dry_run=False,
+                                  example_batches=getattr(a, 'example_batch', ()))
         if rc or not a.spec:
             return rc
         if not (out / 'repository-native' / 'manifest.json').is_file():
@@ -581,9 +587,9 @@ def cmd_cnr(a: argparse.Namespace) -> int:
             return 1
         a.run_kernel = None
         if a.backend in (None, 'auto'):           # follow [model] build_backend, as the model run did
+            import json
             import platform as _platform
-            from openassembler.modelfront.frontend import load_config
-            configured = load_config(root)
+            configured = json.loads((out / 'model.json').read_text())['config']
             cfg_backend = configured.get('build_backend', 'auto')
             if cfg_backend == 'ssh':
                 a.backend = configured['build_host']
@@ -851,6 +857,11 @@ only the build location. --dry-run plans both stages without builds or GPU jobs.
 """
 
 
+def _add_example_batch_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument('--example-batch', action='append', type=Path, default=[], metavar='FILE.npz',
+                        help='use this NumPy batch for native model inputs and optional targets (repeatable)')
+
+
 def _add_compile_args(pc: argparse.ArgumentParser) -> None:
     import json
     def shapes_option(text):
@@ -865,6 +876,7 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
+    _add_example_batch_arg(pc)
     pc.add_argument('--train', action='store_true',
                     help='override model mode to training without editing openassembler.toml')
     pc.add_argument('--infer', action='store_true',
@@ -1070,6 +1082,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--application", default=None, help="retired compatibility flag: legacy vendor application bundles are disabled")
     pr.add_argument("--app-arg", action="append", default=[], help="application arguments; must match the bundle")
     pr.add_argument("--verify-application", action="store_true", help="verify eager and compiled application state")
+    _add_example_batch_arg(pr)
     _add_run_args(pr)
     pr.set_defaults(func=cmd_run)
 

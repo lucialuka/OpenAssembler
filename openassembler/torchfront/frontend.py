@@ -72,11 +72,12 @@ def load_config(path: Path) -> dict:
             'budget': app.get('budget', 900), 'job_timeout': app.get('job_timeout', 600)}
 
 
-def project_files(root: Path, output: Path) -> dict[str, bytes]:
+def project_files(root: Path, output: Path, *, exclude: tuple[Path, ...] = ()) -> dict[str, bytes]:
     from openassembler import project
     root, output = Path(root).resolve(), Path(output).resolve()
     files, _ = project.walk(root, output)
-    files = [p for p in files if not project._inside(p.resolve(), output)]
+    excluded = {path.resolve() for path in exclude}
+    files = [p for p in files if p.resolve() not in excluded and not project._inside(p.resolve(), output)]
     entries = {}
     total = 0
     for path in files:

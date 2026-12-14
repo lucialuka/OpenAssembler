@@ -113,3 +113,46 @@ def main():
 """
     )
     _assert_zero_toml_a100_roundtrip(repo, tmp_path / "dl_out")
+
+
+@pytest.mark.parametrize("training", [False, True])
+def test_zero_toml_model_uses_example_batches_on_a100(tmp_path, training):
+    import zipfile
+
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(4, 3)\n"
+        "    def forward(self, x, mask):\n"
+        "        return self.project(x.masked_fill(mask, 0.))\n"
+    )
+    paths = []
+    for i in (0, 1):
+        x = np.arange(8, dtype=np.float32).reshape(2, 4) * 0.125 + i
+        extra = {"target": np.array([1, 0] if i == 0 else [2, 1], dtype=np.int64)} if training else {}
+        path = repo / f"batch{i}.npz"
+        np.savez(path, input_0=x, input_1=x > 0.5, **extra)
+        paths.extend(["--example-batch", str(path)])
+    out = tmp_path / "output"
+    command = [str(repo), "--out-dir", str(out), "--backend", A100_BACKEND]
+    mode = ["--train", "--loss", "cross_entropy"] if training else ["--infer"]
+    assert main(["cnr", *command, *mode, "--verify", *paths]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    with zipfile.ZipFile(out / "model-source.zip") as source:
+        assert source.namelist() == ["model.py"]
+    for name in ("model-build-report", "model-run"):
+        record = json.loads((out / f"{name}.json").read_text())
+        assert record["passed"] and record["verified"]
+        assert record["example_batch_count"] == 2
+        assert record["example_targets"] is training
+        assert record["input_source"] == "example_batches"
+        assert record["vendor_compute_launches"] == 0
+    assert main(["run", *command, "--verify-application", *paths]) == 0
+    assert main(["run", *command, "--verify-application"]) == 0
+    synthetic = json.loads((out / "model-run.json").read_text())
+    assert synthetic["input_source"] == "synthetic"

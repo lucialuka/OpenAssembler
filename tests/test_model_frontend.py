@@ -171,3 +171,59 @@ def test_model_cli_no_sass_preserves_native_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(frontend, 'compile_model_repository', lambda *args, **opts: calls.append(opts) or 0)
     assert main(['compile', str(root), '--no-sass', '--backend', 'modal']) == 0
     assert calls[0]['no_sass'] is True
+
+
+def test_example_batches_discover_inputs_and_stay_out_of_model_source(tmp_path, monkeypatch):
+    import base64
+    import io
+    import zipfile
+    from openassembler.modelfront import frontend
+    from openassembler.modelfront.example_batches import load_batches
+
+    np = pytest.importorskip('numpy')
+    root = tmp_path / 'repo'
+    root.mkdir()
+    (root / 'model.py').write_text(
+        'import torch\nclass Model(torch.nn.Module):\n'
+        '    def forward(self, tokens, mask):\n        return tokens.masked_fill(mask, 0)\n')
+    example = root / 'example.npz'
+    tokens = np.array([[3, 7, 5]], dtype=np.int64)
+    np.savez(example, input_0=tokens, input_1=tokens == 3)
+
+    def capture(request, config):
+        assert config['input_shapes'] == [[1, 3], [1, 3]]
+        assert config['input_dtypes'] == ['i64', 'bool']
+        batches = load_batches([base64.b64decode(raw) for raw in request['example_batches']])
+        np.testing.assert_array_equal(batches[0].inputs[0], tokens)
+        np.testing.assert_array_equal(batches[0].inputs[1], tokens == 3)
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(request['source']))) as source:
+            assert source.namelist() == ['model.py']
+        raise ModelError('test intercepted worker request')
+
+    monkeypatch.setattr(frontend, '_request', capture)
+    assert main(['compile', str(root), '--example-batch', str(example), '--dry-run']) == 0
+    assert not (root / 'output').exists()
+    assert main(['compile', str(root), '--example-batch', str(example)]) == 1
+    assert not (root / 'output' / 'model.json').exists()
+
+
+@pytest.mark.parametrize('invalid', ['missing input', 'object', 'different shape'])
+def test_example_batch_rejects_malformed_or_inconsistent_arrays(invalid):
+    import io
+    from openassembler.modelfront.example_batches import load_batches
+
+    np = pytest.importorskip('numpy')
+
+    def archive(**arrays):
+        stream = io.BytesIO()
+        np.savez_compressed(stream, **arrays)
+        return stream.getvalue()
+
+    valid = archive(input_0=np.ones((2, 3), dtype=np.float32))
+    bad = {
+        'missing input': archive(input_1=np.ones(2, dtype=np.float32)),
+        'object': archive(input_0=np.array(['unsafe-to-unpickle'], dtype=object)),
+        'different shape': archive(input_0=np.ones((3, 2), dtype=np.float32)),
+    }
+    with pytest.raises(ValueError, match='example batch 2'):
+        load_batches([valid, bad[invalid]])

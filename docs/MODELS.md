@@ -62,6 +62,10 @@ recipes, and troubleshooting), see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md).
 - **Overrides without editing files:** pass `--entrypoint`, `--input-shapes`, `--train`/`--infer`,
   `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`,
   `--prepare`, or `--autograd-functions` on `compile` / `cnr`.
+- **Representative inputs:** repeat `--example-batch FILE.npz` on `compile`, `cnr`
+  or `run` to use positional tensors from your own data pipeline. Compilation
+  derives the input shapes and dtypes from the first archive. See the [export
+  and replay example](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here).
 - **Partial or explicit `openassembler.toml`:** optional. A partial TOML (for example only
   `[[model.custom_ops]]` or `[model]\nsteps = 9`) completes missing fields from discovery without
   overwriting explicit keys; a complete TOML naming `entrypoint` and `input_shapes` never injects
@@ -88,7 +92,7 @@ build_backend = "modal"
 | `factory` | `create_model` (or discovered) | Top-level class or function returning a CPU FP32 `nn.Module` |
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
-| `input_shapes` | required (unless discovered) | Exact positive shapes, at most $2^{28}$ elements per input |
+| `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`0 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
 | `math` | `fp32` | Or `f16_rne_f32_accum` (FP16-rounded matrix operands, FP32 accumulation) |
