@@ -1,0 +1,691 @@
+{
+  "schema": 1,
+  "device": "NVIDIA A100-SXM4-40GB",
+  "platform": "Modal",
+  "cuda_toolkit": "12.8.1",
+  "environment": {
+    "python": "3.12.1",
+    "torch": "2.7.1+cu128",
+    "triton": "3.3.1",
+    "openassembler": "0.4.0",
+    "cuda_runtime": "12.8",
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "compute_capability": [
+      8,
+      0
+    ],
+    "gpu_memory_gb": 39.52,
+    "tf32_enabled": false
+  },
+  "samples": 9,
+  "warmups": 3,
+  "parent_compiler_commit": "ddf46e1",
+  "memory_check": {
+    "passed": [
+      [
+        "conv2d",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          3,
+          3
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            2,
+            2
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dx",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          3,
+          3
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            2,
+            2
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          3,
+          3
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            2,
+            2
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw_split",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          3,
+          3
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            2,
+            2
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d",
+        [
+          2,
+          3,
+          9,
+          17
+        ],
+        [
+          6,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 3,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            2,
+            2
+          ],
+          "dilation": [
+            2,
+            2
+          ]
+        }
+      ],
+      [
+        "conv2d_dx",
+        [
+          2,
+          3,
+          9,
+          17
+        ],
+        [
+          6,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 3,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            2,
+            2
+          ],
+          "dilation": [
+            2,
+            2
+          ]
+        }
+      ],
+      [
+        "conv2d_dw",
+        [
+          2,
+          3,
+          9,
+          17
+        ],
+        [
+          6,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 3,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            2,
+            2
+          ],
+          "dilation": [
+            2,
+            2
+          ]
+        }
+      ],
+      [
+        "conv2d_dw_split",
+        [
+          2,
+          3,
+          9,
+          17
+        ],
+        [
+          6,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 3,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            2,
+            2
+          ],
+          "dilation": [
+            2,
+            2
+          ]
+        }
+      ],
+      [
+        "conv2d",
+        [
+          2,
+          48,
+          9,
+          17
+        ],
+        [
+          48,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 48,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dx",
+        [
+          2,
+          48,
+          9,
+          17
+        ],
+        [
+          48,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 48,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw",
+        [
+          2,
+          48,
+          9,
+          17
+        ],
+        [
+          48,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 48,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw_split",
+        [
+          2,
+          48,
+          9,
+          17
+        ],
+        [
+          48,
+          1,
+          3,
+          3
+        ],
+        {
+          "groups": 48,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            1,
+            1
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          1,
+          1
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            0,
+            0
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dx",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          1,
+          1
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            0,
+            0
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          1,
+          1
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            0,
+            0
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "conv2d_dw_split",
+        [
+          2,
+          6,
+          9,
+          17
+        ],
+        [
+          8,
+          3,
+          1,
+          1
+        ],
+        {
+          "groups": 2,
+          "stride": [
+            1,
+            1
+          ],
+          "padding": [
+            0,
+            0
+          ],
+          "dilation": [
+            1,
+            1
+          ]
+        }
+      ],
+      [
+        "sum_to",
+        7,
+        4097
+      ],
+      [
+        "sum_to",
+        64,
+        27648
+      ],
+      [
+        "sum_to_channels",
+        3,
+        7,
+        11,
+        131
+      ],
+      [
+        "sum_to_channels",
+        16,
+        48,
+        48,
+        48
+      ],
+      [
+        "conv2d_tuned_pointwise",
+        [
+          8,
+          33,
+          16,
+          17
+        ],
+        37
+      ],
+      [
+        "conv2d_tuned_pointwise",
+        [
+          16,
+          48,
+          23,
+          27
+        ],
+        96
+      ],
+      [
+        "layernorm_wide_tuned",
+        3,
+        16385
+      ],
+      [
+        "broadcast_affine",
+        [
+          2,
+          5,
+          7,
+          9
+        ]
+      ],
+      [
+        "broadcast_center_affine",
+        [
+          2,
+          5,
+          7,
+          9
+        ]
+      ],
+      [
+        "linear",
+        3,
+        5,
+        16
+      ],
+      [
+        "linear",
+        33,
+        35,
+        32
+      ],
+      [
+        "linear",
+        33,
+        35,
+        33
+      ],
+      [
+        "linear",
+        2048,
+        2048,
+        2048
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        79
+      ]
+    ],
+    "errors": 0
+  },
+  "repository_integration_tests_passed": 8,
+  "training_policy_isolation": {
+    "convonly": {
+      "status": "passed",
+      "checks_passed": 168,
+      "checks_total": 168
+    },
+    "normonly": {
+      "status": "failed",
+      "checks_passed": 161,
+      "checks_total": 168,
+      "error": "AssertionError: OA training correctness failed: [{'name': 'step1.grad.stem.0.weight', 'passed': False, 'elements': 1296, 'mismatches': 6, 'max_abs': 4.435214214026928e-05, 'max_rel': 0.1109324173664627}, {'name': 'step1.opt.stem.0.weight.momentum', 'passed': False, 'elements': 1296, 'mismatches': 6, 'max_abs': 4.43081371486187e-05, 'max_rel': 0.1267488630858538}, {'name': 'step1.grad.stage1.depthwise.weight', 'passed': False, 'elements': 432, 'mismatches': 2, 'max_abs': 5.039246752858162e-05, 'max_rel': 0.7876578387984059}, {'name': 'step1.opt.stage1.depthwise.weight.momentum', 'passed': False, 'elements': 432, 'mismatches': 2, 'max_abs': 5.026394501328468e-05, 'max_rel': 0.07147921350157314}, {'name': 'step2.grad.stem.0.weight', 'passed': False, 'elements': 1296, 'mismatches': 3, 'max_abs': 2.2517982870340347e-05, 'max_rel': 0.11642641938488593}]"
+    }
+  },
+  "results": [
+    {"name":"mobilenet_depthwise-small-inference","config":{"batch":4,"img_size":32,"base_channels":16,"in_channels":3,"num_classes":10},"candidates":{"eager":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":0.0,"timing":{"gpu_us":{"median":640.5888080596924,"raw":[643.4336185455322,635.5967998504639,646.5727806091309,643.4463977813721,640.5888080596924,635.6160163879395,641.8752193450928,636.624002456665,639.2864227294922]},"wall_us":{"median":643.1414000019231,"raw":[646.9294999988051,638.198300001136,649.125499998604,646.0204999996222,643.1414000019231,638.7273999990839,644.3464999989601,639.2513999998073,641.8633999999201]}},"repetitions":10},"inductor":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":8669.643777000005,"timing":{"gpu_us":{"median":453.8559913635254,"raw":[457.366418838501,457.1040153503418,452.94079780578613,451.42078399658203,456.69121742248535,465.8656120300293,446.78077697753906,453.8559913635254,448.576021194458]},"wall_us":{"median":456.4804000011691,"raw":[459.94639999946685,459.6313999996937,455.4664000011144,454.0303999988282,459.3513999992638,468.53160000068783,449.33730000025207,456.4804000011691,451.1033999989422]}},"repetitions":10},"oa":{"status":"passed","checks_passed":3,"checks_total":3,"cold_compile_ms":9055.180106999955,"timing":{"gpu_us":{"median":132.29440450668335,"raw":[132.55679607391357,132.13759660720825,132.13759660720825,132.5152039527893,131.0304045677185,136.9215965270996,137.42079734802246,132.29440450668335,130.97280263900757]},"wall_us":{"median":134.82709999834697,"raw":[135.17120000017258,134.76419999847167,134.67520000176592,135.07320000201162,133.63110000170764,139.49929999910182,140.0003000014749,134.82709999834697,133.5891999985961]}},"repetitions":10}},"sample_orders":[["eager","oa","inductor"],["oa","eager","inductor"],["oa","inductor","eager"],["inductor","eager","oa"],["oa","inductor","eager"],["oa","eager","inductor"],["inductor","oa","eager"],["eager","inductor","oa"],["oa","eager","inductor"]],"speed_ratios":{"inductor_over_oa_gpu":3.430651455410551,"inductor_over_oa_wall":3.3856724650071515},"oa_profile":{"total_launches":57,"unique_kernels":38,"total_kernel_dur_us":136.577,"vendor_compute_launches":0,"audit_passed":true,"top_kernels":[{"kernel":"oa_model_7f2bcf1ce5e1f956a6f0","calls":8,"total_us":14.977,"avg_us":1.872125},{"kernel":"oa_model_de5979b4ec060960e435","calls":6,"total_us":10.88,"avg_us":1.8133333333333335},{"kernel":"oa_wide_rows_7580a8b1873730f7","calls":1,"total_us":6.56,"avg_us":6.56},{"kernel":"oa_model_14f898fd3df0c710c718","calls":2,"total_us":5.312,"avg_us":2.656},{"kernel":"oa_gemm_a6f61622cd3f03f43861","calls":1,"total_us":5.12,"avg_us":5.12},{"kernel":"oa_model_b0d063fb293366199678","calls":1,"total_us":4.64,"avg_us":4.64},{"kernel":"oa_model_1371cf8fb79be967fc6f","calls":2,"total_us":4.5760000000000005,"avg_us":2.2880000000000003},{"kernel":"oa_conv_b45f521c714cf6558330","calls":1,"total_us":4.448,"avg_us":4.448}]}},
+    {"name":"mobilenet_depthwise-standard-inference","config":{"batch":8,"img_size":64,"base_channels":32,"in_channels":3,"num_classes":10},"candidates":{"eager":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":0.0,"timing":{"gpu_us":{"median":664.1536235809326,"raw":[692.1343803405762,675.9039878845215,678.1439781188965,664.1536235809326,664.0511989593506,658.9183807373047,665.990400314331,656.6207885742188,662.828779220581]},"wall_us":{"median":669.310799997902,"raw":[700.7374000011168,681.2590000038199,683.4969999999885,669.310799997902,669.2408000048999,664.1247999993993,671.196799999052,661.7086000005656,668.040799996561]}},"repetitions":5},"inductor":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":9939.021637999986,"timing":{"gpu_us":{"median":537.3248100280762,"raw":[568.339204788208,554.5472145080566,539.961576461792,537.3248100280762,538.5471820831299,533.6512088775635,526.9631862640381,535.7503890991211,532.2175979614258]},"wall_us":{"median":542.5928000022395,"raw":[573.7374000034379,559.7690000001876,545.2810000008412,542.5928000022395,543.8107999964359,538.79260000258,532.1626000011292,540.8247999980631,537.4865999954181]}},"repetitions":5},"oa":{"status":"passed","checks_passed":3,"checks_total":3,"cold_compile_ms":10099.397914999941,"timing":{"gpu_us":{"median":232.45439529418945,"raw":[232.6848030090332,232.85119533538818,236.07680797576904,236.58881187438965,228.3008098602295,232.45439529418945,230.98878860473633,231.9808006286621,228.12159061431885]},"wall_us":{"median":238.00999999821215,"raw":[238.03199999861135,238.00999999821215,241.26380000097924,241.6860000039378,233.64380000430174,239.2078000013953,236.11179999534215,237.05780000113919,233.27179999910186]}},"repetitions":5}},"sample_orders":[["eager","oa","inductor"],["oa","eager","inductor"],["oa","inductor","eager"],["inductor","eager","oa"],["oa","inductor","eager"],["oa","eager","inductor"],["inductor","oa","eager"],["eager","inductor","oa"],["oa","eager","inductor"]],"speed_ratios":{"inductor_over_oa_gpu":2.3115278562405717,"inductor_over_oa_wall":2.27970589473684},"oa_profile":{"total_launches":57,"unique_kernels":38,"total_kernel_dur_us":229.44,"vendor_compute_launches":0,"audit_passed":true,"top_kernels":[{"kernel":"oa_wide_rows_669e6d1737138758","calls":1,"total_us":19.759,"avg_us":19.759},{"kernel":"oa_model_de5979b4ec060960e435","calls":8,"total_us":16.272,"avg_us":2.034},{"kernel":"oa_model_0568e4662ec7a006ddc9","calls":6,"total_us":12.876999999999999,"avg_us":2.1461666666666663},{"kernel":"oa_conv_2df035cdb27be5e03d98","calls":1,"total_us":10.372,"avg_us":10.372},{"kernel":"oa_conv_7c17c7e387e7c1314b4a","calls":1,"total_us":9.991,"avg_us":9.991},{"kernel":"oa_gemm_bfa99a05ffb1eabb230f","calls":1,"total_us":9.99,"avg_us":9.99},{"kernel":"oa_model_b3bd69a4b371c59d52fc","calls":2,"total_us":9.927,"avg_us":4.9635},{"kernel":"oa_wide_rows_b51072bbf3b29de7","calls":1,"total_us":9.356,"avg_us":9.356}]}},
+    {"name":"mobilenet_depthwise-large-inference","config":{"batch":16,"img_size":96,"base_channels":48,"in_channels":3,"num_classes":10},"candidates":{"eager":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":0.0,"timing":{"gpu_us":{"median":697.546641031901,"raw":[719.4026311238607,697.546641031901,696.0319677988688,687.8613630930582,697.6959705352783,679.8186302185059,698.7840334574381,676.3520240783691,724.128007888794]},"wall_us":{"median":706.3850000008642,"raw":[731.6019999924114,706.3850000008642,704.6550000116744,697.2779999993387,706.4016666618045,688.4346666803746,707.5349999846973,685.0280000018453,732.8753333505725]}},"repetitions":3},"inductor":{"status":"passed","checks_passed":1,"checks_total":1,"cold_compile_ms":10886.95719200001,"timing":{"gpu_us":{"median":618.7093257904053,"raw":[647.7546691894531,617.6746686299642,609.386682510376,616.6826486587524,618.7093257904053,620.9280093510946,579.8079967498779,638.0373239517212,672.7786858876547]},"wall_us":{"median":627.4369999914597,"raw":[656.814000005094,626.4869999957531,618.1499999987258,625.5836666658373,627.4369999914597,629.5636666777682,588.3763333258685,646.6973333279687,681.5909999886571]}},"repetitions":3},"oa":{"status":"passed","checks_passed":3,"checks_total":3,"cold_compile_ms":11448.96404999994,"timing":{"gpu_us":{"median":695.0080394744873,"raw":[689.5039876302084,689.4400119781494,695.0080394744873,702.303965886434,685.3760083516439,698.8480091094971,698.8266309102377,699.1039911905924,684.9493185679117]},"wall_us":{"median":703.6246666605924,"raw":[698.4280000021196,698.2546666639186,703.6246666605924,711.0313333479704,694.2246666691668,707.638333324212,707.3116666636755,707.6616666571075,693.8579999958469]}},"repetitions":3}},"sample_orders":[["eager","oa","inductor"],["oa","eager","inductor"],["oa","inductor","eager"],["inductor","eager","oa"],["oa","inductor","eager"],["oa","eager","inductor"],["inductor","oa","eager"],["eager","inductor","oa"],["oa","eager","inductor"]],"speed_ratios":{"inductor_over_oa_gpu":0.8902189480545097,"inductor_over_oa_wall":0.8917211543610034},"oa_profile":{"total_launches":57,"unique_kernels":38,"total_kernel_dur_us":682.016,"vendor_compute_launches":0,"audit_passed":true,"top_kernels":[{"kernel":"oa_wide_rows_761e1bc94a224e87","calls":1,"total_us":82.977,"avg_us":82.977},{"kernel":"oa_conv_cc624f6dc31e4884b5e8","calls":1,"total_us":54.4,"avg_us":54.4},{"kernel":"oa_conv_4f4ea2632c8563b81b1b","calls":1,"total_us":49.696,"avg_us":49.696},{"kernel":"oa_conv_b2a3d2bf76fb80df1a6f","calls":1,"total_us":42.848,"avg_us":42.848},{"kernel":"oa_model_aebf2f0741ee0e281a4b","calls":2,"total_us":37.919,"avg_us":18.9595},{"kernel":"oa_wide_rows_c29d5bfffd415332","calls":1,"total_us":30.304,"avg_us":30.304},{"kernel":"oa_model_180fa8950e528309f2a4","calls":1,"total_us":30.144,"avg_us":30.144},{"kernel":"oa_conv_b706d6cacd5f8d2f123b","calls":1,"total_us":26.753,"avg_us":26.753}]}},
+    {"name":"mobilenet_depthwise-large-training","config":{"batch":16,"img_size":96,"base_channels":48,"in_channels":3,"num_classes":10},"candidates":{"eager":{"status":"passed","checks_passed":111,"checks_total":111,"cold_compile_ms":0.0,"timing":{"gpu_us":{"median":2643.359899520874,"raw":[2671.0081100463867,2643.359899520874,2547.2960472106934,3016.655921936035,2563.0240440368652,3494.960069656372,3262.255907058716,2465.8238887786865,2545.0398921966553]},"wall_us":{"median":2656.938000001219,"raw":[3199.18200000302,2656.938000001219,2559.981500013464,3031.0940000219944,2576.1869999882947,3515.7370000149513,3278.1634999992093,2478.9100000077724,2558.236499993427]}},"repetitions":2},"inductor":{"status":"passed","checks_passed":111,"checks_total":111,"cold_compile_ms":15767.036524999981,"timing":{"gpu_us":{"median":3148.6079692840576,"raw":[3765.5839920043945,3059.6160888671875,3148.6079692840576,2986.543893814087,3328.9918899536133,3578.8960456848145,2967.103958129883,3361.776113510132,3025.2959728240967]},"wall_us":{"median":3161.9364999926347,"raw":[3782.296499991844,3072.525000021642,3161.9364999926347,2999.4090000116103,3342.219499984367,3592.003499989005,2979.803499982836,3374.35500000538,3038.0240000056347]}},"repetitions":2},"oa":{"status":"passed","checks_passed":168,"checks_total":168,"cold_compile_ms":13071.351930000048,"timing":{"gpu_us":{"median":7894.512176513672,"raw":[9428.175926208496,9683.615684509277,8484.864234924316,7779.488086700439,7501.520156860352,7592.527866363525,8096.768379211426,7894.512176513672,7500.271797180176]},"wall_us":{"median":7907.173500001363,"raw":[9441.618500005688,9697.167500007708,8502.523499998915,7792.4765000148,7514.781999987008,7605.863499975385,8109.526999987793,7907.173500001363,7513.452000011966]}},"repetitions":2}},"sample_orders":[["eager","oa","inductor"],["oa","eager","inductor"],["oa","inductor","eager"],["inductor","eager","oa"],["oa","inductor","eager"],["oa","eager","inductor"],["inductor","oa","eager"],["eager","inductor","oa"],["oa","eager","inductor"]],"speed_ratios":{"inductor_over_oa_gpu":0.3988350260135424,"inductor_over_oa_wall":0.3998820185230651},"oa_profile":{"total_launches":219,"unique_kernels":109,"total_kernel_dur_us":7189.443,"vendor_compute_launches":0,"audit_passed":true,"top_kernels":[{"kernel":"oa_conv_5083c52a07b655cae8bd","calls":1,"total_us":1165.436,"avg_us":1165.436},{"kernel":"oa_conv_c8b587b73fe3ea1aef63","calls":1,"total_us":1161.82,"avg_us":1161.82},{"kernel":"oa_conv_e79ead36e973ab1c2dd2","calls":1,"total_us":685.835,"avg_us":685.835},{"kernel":"oa_conv_06757a3185b45d41c41b","calls":1,"total_us":615.245,"avg_us":615.245},{"kernel":"oa_conv_cba6c4e4db9e76b52eda","calls":1,"total_us":567.695,"avg_us":567.695},{"kernel":"oa_block_sum_7e95fdbb8ce457f6","calls":12,"total_us":513.457,"avg_us":42.78808333333333},{"kernel":"oa_wide_rows_5959f60ea714ab46","calls":1,"total_us":232.153,"avg_us":232.153},{"kernel":"oa_block_sum_05248c282d3671f0","calls":2,"total_us":140.86,"avg_us":70.43}]}}
+  ]
+}

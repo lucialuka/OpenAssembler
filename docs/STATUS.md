@@ -6,12 +6,12 @@ cuBLAS fallback in the production route.
 
 | Area | Current state | Evidence |
 |---|---|---|
-| Whole-model speed vs Inductor | Latest MobileNet inference reached 2.95×, 1.83× and 0.60× Inductor speed at small, standard and large scales. Large training reached 0.40×. The historical wider sweep recorded 2 wins across 10 attempted large inference cases. | [Results](#whole-model-results) |
+| Whole-model speed vs Inductor | Latest MobileNet inference reached 3.43×, 2.31× and 0.89× Inductor speed at small, standard and large scales. Large training reached 0.40×. All ten cases in the new large inference sweep passed correctness, with lower medians for Inductor. | [Results](#whole-model-results) |
 | Model coverage | Linear/matmul, Conv1d/Conv2d (grouped, depthwise), pooling, ~20 activations (incl. `inplace=True`), LayerNorm/RMSNorm/GroupNorm/InstanceNorm/BatchNorm (incl. training), masks/`where`/`masked_fill`/`tril`/`triu`, `F.pad`/`stack`/`repeat`/`repeat_interleave`, sin/cos, `nn.MultiheadAttention`, SDPA with GQA (`enable_gqa`), Philox training `dropout = "rng"`, embeddings and dynamic-length ragged bags, MSE and N-D CE with `ignore_index`/`label_smoothing`, tuple/dict outputs, SGD/Adam/AdamW with LR schedules and pure-OA `clip_grad_norm`, **custom kernels called from the model** (incl. multi-output backward); 6/6 zero-TOML arbitrary repos + 5/5 `testcases/` verified on A100 | docs/MODELS.md, testcases/01–05, [reproduction steps](../compiler_exp/repo_adaptation/README.md) |
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The December 14 convolution and reduction work passed 5,691 local tests with CUDA tools. The six GPU-only repository integrations passed on Modal A100. Compute Sanitizer reported zero errors across 36 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The latest changes passed 5,701 local tests with CUDA tools and eight GPU-only repository integrations on Modal A100. Compute Sanitizer reported zero errors across 41 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus three acceptance gaps for generated-kernel safety, repository integration and benchmark reproducibility | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -46,6 +46,11 @@ report passed 257 of 397 shared-process cases, with errors from both compiler
 admission and benchmark infrastructure. Use isolated processes to distinguish
 unsupported forms from errors after a CUDA context fault.
 
+The follow-up large inference run passed all ten OpenAssembler correctness
+gates on Modal A100. All paired Inductor medians were lower. The new trace
+data locates the largest gaps in dense FP32 convolution and matrix products.
+[Large inference timings](../exp/triton_parity/a100_review/README.md#large-inference-suite)
+
 ### December 14 convolution scaling
 
 On Modal A100, native grouped convolution, direct depthwise forward,
@@ -53,10 +58,11 @@ specialized pointwise convolution and fused GroupNorm reduced MobileNet's
 large inference median from 4.74 ms to 1.01 ms. Assigning one CUDA block per
 channel for wide sums cut the large training step from
 13.25 ms to 8.80 ms, compared with 3.55 ms for Inductor in that run.
-Small and standard inference remained faster than Inductor, and large
-inference measured 995 µs versus 600 µs. The largest kernels are wide
-normalization and FP32 convolution in inference, and convolution gradients
-in training. [Measurements and correctness results](../exp/triton_parity/a100_review/README.md#wide-channel-reductions)
+Tile tuning and fused affine operations further reduced large inference
+from 995 µs to 695 µs, with Inductor at 619 µs in the final run. Small and
+standard inference measured 132 µs and 232 µs, and large training measured
+7.89 ms versus 3.15 ms for Inductor. The training trace is dominated by
+convolution gradients. [Measurements and correctness results](../exp/triton_parity/a100_review/README.md#convolution-and-normalization-tuning)
 
 ### Colab A100-40GB / CUDA 13.0 (December 7, 2026)
 
@@ -381,13 +387,13 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models; whole-model fusion | Open |
+| G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers short dense convolution and wide eval normalization, and normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The zero-TOML fixture repositories and selectable A100 backend make the CLI test portable. The gate needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers eight zero-TOML runs, including replay with supplied masks and labels. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles, grouped, depthwise and split-K convolution, wide reductions and ragged gradients. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
-| G53 | Representative input batches for repository compilation | Partial. CLI replay and verification generate correlated tokens and offsets for `EmbeddingBag`. Add a way for engineers to supply CPU examples from their existing data path, including correlated masks and realistic value distributions. |
+| G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
 | G54 | Reproducible performance acceptance | Partial. The [A100 convolution sweep](../exp/triton_parity/a100_review/README.md#convolution-and-normalization-tuning) has runnable timing code and raw samples. Extend this to a broader suite that preserves rejected cases and tracks cold compilation, warm wall time and kernel-only throughput separately. |
 
 ### What needs to close for SM80 repository use
@@ -405,16 +411,16 @@ The original 51-item review is tracked in
    in large ViT training and extend hardware memory checking to more batched
    matrix and layout tails. Keep CUDA faults and tolerance failures visible in
    the performance grid.
-2. **Recover end-to-end inference performance.** Profile wide normalization
-   and FP32 pointwise convolution at large image batches, and measure the
+2. **Recover end-to-end inference performance.** Profile the remaining
+   normalization and convolution work at large image batches. Measure the
    complete step after each change. Extend the same approach to large linear
    projections and materialized attention. Compare vendor libraries on matched
    operations and Inductor/Triton on matched graphs. Include batch-one decode,
    prefill at several context lengths and tail shapes.
-3. **Reduce repo adaptation.** Prioritize representative batches, model BF16/AMP,
-   guarded multi-shape specialization, advanced indexing and BatchNorm
-   running-stat updates. Add each case as a small unchanged PyTorch or CUDA
-   project. Record the exact CLI flags, TOML entries or source edits it needs.
+3. **Reduce repo adaptation.** Use representative batches to exercise
+   unchanged repositories and prioritize model BF16/AMP, guarded multi-shape
+   specialization, advanced indexing and BatchNorm running-stat updates.
+   Record the exact CLI flags, TOML entries or source edits each case needs.
 4. **Finish ragged performance and measure hardware coverage.** Add device
    validation for complete int64 offsets and indices, including empty and
    invalid batches. Verify that a failed training batch cannot update state.

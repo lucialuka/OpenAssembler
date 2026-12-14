@@ -162,6 +162,10 @@ class CPUReference:
                 result = xs[0]+xs[1]
             elif op == "broadcast_mul":
                 result = xs[0]*xs[1]
+            elif op == "broadcast_affine":
+                result = xs[0] * xs[1] + xs[2]
+            elif op == "broadcast_center_affine":
+                result = (xs[0] + xs[3]) * xs[1] + xs[2]
             elif op == "masked_softmax":
                 mask = (torch.ones(xs[0].shape[-2:],dtype=torch.bool).tril() if attrs["causal"] else xs[1] if len(xs)>1 else torch.ones_like(xs[0],dtype=torch.bool))
                 masked=xs[0].masked_fill(~mask,-float("inf"))

@@ -154,6 +154,22 @@ def test_wide_strided_sum_assigns_a_block_to_each_output():
     assert run(kernel, [flat]) == expected
 
 
+@pytest.mark.parametrize("center", [False, True])
+def test_broadcast_affine_preserves_separate_fp32_operations(center):
+    shape, channel_shape = (2, 3, 2, 5), (1, 3, 1, 1)
+    x = [(i - 23) * 0.125 for i in range(math.prod(shape))]
+    scale, bias, shift = [0.25, 0.5, 2], [-1, 2, 0], [1, -2, 4]
+    shapes = [spec(*shape), spec(*channel_shape), spec(*channel_shape)]
+    data = [x, scale, bias]
+    if center:
+        shapes.append(spec(*channel_shape))
+        data.append(shift)
+    kernel = emit_kernel("broadcast_center_affine" if center else "broadcast_affine", shapes, spec(*shape))
+    channels = [(i // 10) % 3 for i in range(len(x))]
+    expected = [(value + (shift[c] if center else 0)) * scale[c] + bias[c] for value, c in zip(x, channels)]
+    assert run(kernel, data) == expected
+
+
 def test_wide_row_sum_uses_independent_blocks_and_reads_only_its_row():
     width = 4097
     kernel = emit_kernel("sum_to", [spec(2, width)], spec(2, 1))

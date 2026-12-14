@@ -97,6 +97,30 @@ def main():
             kernel = emit_kernel('sum_to', [{'shape': list(shape)}], {'shape': [1, shape[1], 1, 1]})
             check(driver, root, kernel, [x], x.sum(dim=(0, 2, 3), keepdim=True))
             cases.append(['sum_to_channels', *shape])
+        for shape, channels, tile in [((8, 33, 16, 17), 37, '32x32'), ((16, 48, 23, 27), 96, '64x64')]:
+            x = torch.randint(-2, 3, shape).float()
+            w = torch.randint(-2, 3, (channels, shape[1], 1, 1)).float()
+            y = torch.nn.functional.conv2d(x, w)
+            attrs = {'stride': [1, 1], 'padding': [0, 0], 'dilation': [1, 1], 'forward_tile': tile}
+            kernel = emit_kernel('conv2d', [{'shape': list(t.shape)} for t in (x, w)], {'shape': list(y.shape)}, attrs)
+            check(driver, root, kernel, [x, w], y)
+            cases.append(['conv2d_tuned_pointwise', list(shape), channels])
+        rows, width = 3, 16385
+        x = torch.randint(-2, 3, (rows, width)).float()
+        spec = {'shape': [rows, width]}
+        kernel = emit_kernel('layernorm', [spec], spec, {'wide_row_threads': 1024})
+        check(driver, root, kernel, [x], torch.nn.functional.layer_norm(x, (width,)))
+        cases.append(['layernorm_wide_tuned', rows, width])
+        shape = (2, 5, 7, 9)
+        x = torch.randint(-2, 3, shape).float()
+        scale, bias, shift = [torch.randint(-2, 3, (1, shape[1], 1, 1)).float() for _ in range(3)]
+        for op, inputs, expected in (
+            ('broadcast_affine', [x, scale, bias], x*scale + bias),
+            ('broadcast_center_affine', [x, scale, bias, shift], (x + shift)*scale + bias),
+        ):
+            kernel = emit_kernel(op, [{'shape': list(t.shape)} for t in inputs], {'shape': list(shape)})
+            check(driver, root, kernel, inputs, expected)
+            cases.append([op, list(shape)])
         for m, n, k in [(3, 5, 16), (33, 35, 32), (33, 35, 33), (2048, 2048, 2048)]:
             x, w = [torch.randint(-2, 3, (rows, k)).float() for rows in (m, n)]
             kernel = emit_kernel('linear', [{'shape': list(t.shape)} for t in (x, w)], {'shape': [m, n]})

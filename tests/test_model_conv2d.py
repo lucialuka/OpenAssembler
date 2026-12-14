@@ -19,6 +19,22 @@ class ConvModel(torch.nn.Module):
         return self.activation(self.conv(x))
 
 
+@pytest.mark.parametrize("batch,tile_width", [(8, 32), (16, 64)])
+def test_short_k_forward_dispatch_uses_measured_tile_width(batch, tile_width):
+    model = torch.nn.Sequential(torch.nn.Conv2d(48, 96, 1, bias=False))
+    plan = capture_model(model, (torch.zeros(batch, 48, 32, 32),))
+    step, = [step for step in plan["steps"] if step["kernel"] == "conv2d"]
+    inputs = [plan["buffers"][name] for name in step["inputs"]]
+    output = plan["buffers"][step["output"]]
+    kernel = emit_kernel("conv2d", inputs, output, step["attrs"])
+    assert kernel.grid == (1024 // tile_width, -(-96 // tile_width), batch)
+    # Plans captured before tile selection was recorded still emit their old geometry.
+    original = {key: value for key, value in step["attrs"].items() if key != "forward_tile"}
+    legacy = emit_kernel("conv2d", inputs, output, original)
+    legacy_tile = 64 if batch == 8 else 128
+    assert legacy.grid == (1024 // legacy_tile, -(-96 // legacy_tile), batch)
+
+
 @pytest.mark.parametrize("shape,stride,padding,dilation", [
     ((1, 2, 5, 6), 1, 1, 1),
     ((2, 2, 7, 8), 2, 1, 1),

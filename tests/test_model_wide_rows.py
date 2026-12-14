@@ -32,6 +32,18 @@ def flat(x):
     return x.flatten().tolist()
 
 
+@pytest.mark.parametrize("training,threads", [(False, 1024), (True, 512)])
+def test_wide_layernorm_capture_preserves_training_reduction_order(training, threads):
+    width = 16384
+    model = torch.nn.Sequential(torch.nn.LayerNorm(width, elementwise_affine=False)).train(training)
+    plan = capture_model(model, (torch.ones(2, width),))
+    spec = {"shape": [2, width]}
+    step, = [step for step in plan["steps"] if step["kernel"] == "layernorm"]
+    backward, = [step for step in plan["backward"]["steps"] if step["kernel"] == "layernorm_backward"]
+    assert emit_kernel("layernorm", [spec], spec, step["attrs"]).threads == threads
+    assert emit_kernel("layernorm_backward", [spec, spec], spec, backward["attrs"]).threads == 512
+
+
 def test_wide_softmax_and_backward():
     spec = {"shape": [ROWS, WIDTH]}
     x, dy = data(ROWS, WIDTH, scale=3), data(ROWS, WIDTH)

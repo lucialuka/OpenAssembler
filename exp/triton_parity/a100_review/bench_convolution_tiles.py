@@ -13,9 +13,15 @@ import tempfile
 REPETITIONS = 40
 SAMPLES = 9
 WARMUPS = 3
+MOBILENET_SHAPES = (("small", 4, 16, 32), ("standard", 8, 32, 64), ("large", 16, 48, 96))
+NEARBY_SHAPES = (
+    ("narrow8", 8, 24, 72), ("wide8", 8, 40, 72), ("width80", 12, 40, 80),
+    ("width80b16", 16, 40, 80), ("width104", 16, 56, 104), ("width96b24", 24, 48, 96),
+    ("width64b16", 16, 64, 64),
+)
 
 
-def benchmark(root: Path) -> dict:
+def benchmark(root: Path, shapes=MOBILENET_SHAPES) -> dict:
     import torch
     from openassembler.build import Options, compile_paths
     from openassembler.gpu.cuda_driver import Driver
@@ -33,7 +39,7 @@ def benchmark(root: Path) -> dict:
     rng = random.Random(11)
     outputs = []
     cases = []
-    for scale, batch, channels, size in (("small", 4, 16, 32), ("standard", 8, 32, 64), ("large", 16, 48, 96)):
+    for scale, batch, channels, size in shapes:
         for stage in range(3):
             spatial = size // (2 if stage < 2 else 4)
             in_ch = (3, channels, 2 * channels)[stage]
@@ -119,9 +125,10 @@ def benchmark(root: Path) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--nearby", action="store_true", help="test additional nearby batch, channel and image sizes")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="oa-convolution-tiles-") as workspace:
-        result = benchmark(Path(workspace))
+        result = benchmark(Path(workspace), NEARBY_SHAPES if args.nearby else MOBILENET_SHAPES)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
 
 

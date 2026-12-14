@@ -162,7 +162,11 @@ def _emit_norm_kernel(op,inputs,output,attrs=None):
         raise ValueError("native normalization needs a last dimension")
     width=shapes[0][-1];rows=math.prod(shapes[0][:-1]);chunks=(width+31)//32;tail=width%32
     if op.startswith("layernorm"):
-        if set(attrs)-{"epsilon"}:raise ValueError("unsupported LayerNorm attributes")
+        if set(attrs) - {"epsilon", "wide_row_threads"}:
+            raise ValueError("unsupported LayerNorm attributes")
+        if ("wide_row_threads" in attrs and (op != "layernorm" or width <= 1024
+                or type(attrs["wide_row_threads"]) is not int or attrs["wide_row_threads"] != 1024)):
+            raise ValueError("1,024-thread LayerNorm requires a wide forward row")
         epsilon=attrs.get("epsilon",1e-5)
         _float(epsilon)
         if epsilon<2**-126:raise ValueError("LayerNorm epsilon must be positive normal FP32")
@@ -181,7 +185,7 @@ def _emit_norm_kernel(op,inputs,output,attrs=None):
         return column_sum(base,rows,width,product=op=="channel_grad")
     if op.startswith("layernorm") and width>1024:
         from .kernels_general import wide_rows
-        return wide_rows(base,epsilon=epsilon)
+        return wide_rows(base, epsilon=epsilon, threads=attrs.get("wide_row_threads", 512))
     name="oa_model_"+hashlib.sha256(canonical({"op":op,"inputs":shapes,"output":out,"attrs":attrs})).hexdigest()[:20]
     params=[f".param .u64 a{i}" for i in range(len(shapes))]+[".param .u64 output"]
     lines=[f".visible .entry {name}({','.join(params)}) {{",

@@ -10,6 +10,13 @@ from .kernels_general import Gather, Strided, _Ptx, _both, _divmod, _in_range
 CONV_OPS = frozenset({"conv2d", "conv2d_dx", "conv2d_dw"})
 
 
+def short_forward_tile(batch, channels, pixels, reduction):
+    """Measured tiles for short dense reductions with enough spatial work."""
+    if batch >= 8 and channels <= 192 and reduction <= 96 and pixels >= 256:
+        return "64x64" if batch * pixels >= 9216 else "32x32"
+    return None
+
+
 def emit_conv_kernel(op, inputs, output, attrs=None):
     from .kernels import KernelSpec, canonical, shape_of
 
@@ -18,12 +25,15 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
     groups = attrs.pop("groups", 1)
     splits = attrs.pop("splits", 1) if op == "conv2d_dw" else 1
+    tile = attrs.pop("forward_tile", None) if op == "conv2d" else None
     if op not in CONV_OPS or set(attrs) != {"stride", "padding", "dilation"}:
         raise ValueError("convolution requires a supported operator and static attributes")
     if type(splits) is not int or splits < 1:
         raise ValueError("conv2d_dw splits must be a positive integer")
     if type(groups) is not int or groups < 1:
         raise ValueError("convolution groups must be a positive integer")
+    if tile is not None and (groups != 1 or tile not in ("32x32", "64x64")):
+        raise ValueError("forward_tile requires dense convolution and a 32x32 or 64x64 tile")
     if any(not isinstance(attrs[key], (tuple, list)) for key in ("stride", "padding", "dilation")):
         raise ValueError("convolution attributes must be integer pairs")
     stride, padding, dilation = (tuple(attrs[key]) for key in ("stride", "padding", "dilation"))
@@ -83,12 +93,14 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
         attrs["splits"] = splits
     if groups > 1:
         attrs["groups"] = groups
+    if tile is not None:
+        attrs["forward_tile"] = tile
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
     name = "oa_conv_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     kernel = KernelSpec(name, op, shapes, out, attrs, (1, 1, 1), 1, "")
     if op == "conv2d" and groups > 1 and channels == groups and kh * kw <= 25:
         return depthwise_forward(kernel)
-    return implicit_gemm(kernel)
+    return implicit_gemm(kernel, tile=tile)
 
 
 def depthwise_forward(kernel):

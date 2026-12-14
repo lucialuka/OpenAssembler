@@ -2,7 +2,7 @@
 import hashlib
 import math
 
-SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad',
+SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'dropout_rng','dropout_rng_backward',
                        'grad_norm_sq','clip_grad_coef','clip_grad_scale',
@@ -43,6 +43,10 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         valid=len(shapes)==1 and types==[out_dtype] and broadcast_shape(shapes[0],out)==out and len(shapes[0])<=len(out) and not attrs
     elif op in ('broadcast_add','broadcast_mul'):
         valid=len(shapes)==2 and types==['f32','f32'] and broadcast_shape(*shapes)==out and not attrs
+    elif op in ('broadcast_affine', 'broadcast_center_affine'):
+        arity = 3 if op == 'broadcast_affine' else 4
+        valid = (len(shapes) == arity and types == ['f32'] * arity and shapes[0] == out
+                 and broadcast_shape(*shapes) == out and not attrs)
     elif op=='sum_to':
         valid=len(shapes)==1 and types==['f32'] and broadcast_shape(shapes[0],out)==shapes[0] and len(out)<=len(shapes[0]) and not attrs
     elif op=='embedding':
@@ -318,6 +322,15 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         elif op in ('broadcast_add','broadcast_mul'):
             for i,s in enumerate(shapes):index('%r2',out,s,'%r3');load(i,'%r3',f'%f{i}')
             lines.append(f'{"add" if op.endswith("add") else "mul"}.rn.f32 %f0,%f0,%f1;')
+        elif op in ('broadcast_affine', 'broadcast_center_affine'):
+            load(0, '%r2', '%f0')
+            for i, shape in enumerate(shapes[1:], 1):
+                if i == 1 or shape != shapes[i-1]:
+                    index('%r2', out, shape, '%r3')
+                load(i, '%r3', f'%f{i}')
+            if len(shapes) == 4:
+                lines.append('add.rn.f32 %f0,%f0,%f3;')
+            lines += ['mul.rn.f32 %f0,%f0,%f1;', 'add.rn.f32 %f0,%f0,%f2;']
         elif op=='sum_to':
             full=shapes[0];padded=(1,)*(len(full)-len(out))+out
             # Base coordinates in full tensor; enumerate only reduced axes.

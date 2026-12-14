@@ -172,7 +172,7 @@ PyTorch CPU reference before timing. The timer used nine randomized samples
 of a CUDA graph containing 40 repeats of the same kernel. These times
 exclude Python launch overhead and use resident inputs.
 
-| Large inference kernel | Current | Fastest tested candidate | Candidate time |
+| Large inference kernel | Baseline | Fastest tested candidate | Candidate time |
 |---|---:|---|---:|
 | Stride-2 stem convolution | 38.27 µs | 64×64 GEMM tile | 21.71 µs |
 | First 1×1 convolution | 59.72 µs | 64×64 GEMM tile | 47.03 µs |
@@ -187,6 +187,76 @@ The standard shapes favored 32×32, and the three large shapes favored 64×64.
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_convolution_tiles.py \
   --out /tmp/oa-convolution-tiles.json
 ```
+
+The compiler selects smaller convolution tiles for short reductions. For
+models captured in eval mode it uses a 1,024-thread block on sufficiently
+wide LayerNorm rows when there are at most 64 rows. A separate sweep varied
+the batch, channel and image sizes. The selected
+convolution policy matched or improved the median on every sampled shape
+where it applied, with gains up to 2.22×. The selected LayerNorm geometry
+improved the five sampled cases where it applied by 1.26–1.62×.
+[Nearby-shape timing samples](nearby-inference-tile-results.json)
+
+Add `--nearby` to run the extra shapes. To compare against the previous
+default, run the same script with the compiler at `ddf46e1` on
+`PYTHONPATH`.
+
+Changing the block size in training changed the FP32 summation order enough
+to fail seven large MobileNet checks in the gradient and momentum state.
+Running with only the convolution tile changes passed all 168 checks.
+Training capture therefore keeps the existing reduction order. New captures
+record the chosen launch geometry in the model plan so older bundles can
+still validate against their original kernels.
+An older bundle with a 1×1 convolution and BatchNorm/GroupNorm validated
+under the updated compiler, including the generated kernel sources, launch
+geometry and cubin inventory.
+
+The same release fuses channel scaling and bias addition for GroupNorm and
+training-mode BatchNorm. Eval BatchNorm also folds centering into that
+elementwise launch. The fused kernels keep separate FP32 arithmetic for each
+operation and use the same broadcast semantics across layouts.
+
+The final compiler was rerun with the same MobileNet cases and timing scope.
+All correctness checks passed. Inference used 57 launches per step, down
+from 65 before tuning and affine fusion.
+
+| MobileNet case | Previous OA | Final OA | Paired Inductor |
+|---|---:|---:|---:|
+| Small inference | 153 µs | 132 µs | 454 µs |
+| Standard inference | 287 µs | 232 µs | 537 µs |
+| Large inference | 995 µs | 695 µs | 619 µs |
+| Large training | 8.80 ms | 7.89 ms | 3.15 ms |
+
+The latest sanitizer run covered 41 kernel cases, including the explicit
+tile choices, the 1,024-thread normalization tail, and both affine kernels.
+It reported zero memory errors. [Samples, profiles and correctness gates](model-inference-dispatch-results.json)
+
+## Large inference suite
+
+The ten large inference cases from the performance worktree all passed the
+OpenAssembler correctness checks on Modal A100 with CUDA 12.8.1 and
+PyTorch 2.7.1+cu128. Each comparison uses nine randomized CUDA-event samples
+with resident FP32 inputs and TF32 disabled. All ten paired Inductor medians
+were lower. The run used the same kernel choices as the release before those
+choices were stored in each newly captured plan.
+
+| Repository | OA (µs) | Inductor (µs) | Inductor / OA |
+|---|---:|---:|---:|
+| Residual regression | 1,536 | 749 | 0.49× |
+| CNN energy | 1,150 | 425 | 0.37× |
+| Gated forecaster | 364 | 208 | 0.57× |
+| Causal decoder | 2,715 | 1,708 | 0.63× |
+| Ragged recommender | 266 | 234 | 0.88× |
+| Geometric attention | 230 | 225 | 0.98× |
+| Llama mini LM | 4,912 | 2,761 | 0.56× |
+| MobileNet depthwise | 694 | 611 | 0.88× |
+| ViT encoder | 3,556 | 2,145 | 0.60× |
+| Custom kernel hybrid | 494 | 268 | 0.54× |
+
+Two FP32 projection kernels took 1.41 ms in the residual regression trace.
+A single dense convolution took 953 µs in the CNN energy trace. Three
+FP32 GEMM signatures accounted for 2.47 ms in Llama mini LM.
+[Timing samples and kernel profiles](large-inference-sweep-results.json)
 
 ## Scalar compile time
 
@@ -233,6 +303,11 @@ After the convolution and reduction changes, the same local environment passed
 Modal A100 with the final compiler changes. The single local warning is
 PyTorch's notice that an even filter with `padding="same"` may require a
 padded copy.
+
+The subsequent tuning, fusion and representative batch changes passed 5,701
+local tests. All eight GPU-only repository integrations passed on A100. The
+public `cnr --backend modal --verify` command also passed 21 checks in both
+compilation and replay with two supplied training batches.
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

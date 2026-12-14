@@ -496,6 +496,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         return buffer(f"_oa_{stem}_{serial}", dims, dtype=dtype)
 
     def emit(kernel, inputs, output, attrs=None):
+        if kernel == "layernorm" and not captured.training:
+            shape = plan["buffers"][output]["shape"]
+            if shape[-1] >= 16384 and math.prod(shape[:-1]) <= 64:
+                attrs = {**(attrs or {}), "wide_row_threads": 1024}
         plan["steps"].append({"kernel": kernel, "inputs": list(inputs), "output": output, "attrs": attrs or {}})
         return output
 
@@ -712,6 +716,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
 
     def affine(y, weight, bias, shape, label):
         ys = plan["buffers"][y]["shape"]
+        if weight is not None and bias is not None:
+            scale = view([weight], fresh(label + "_weight", shape))
+            offset = view([bias], fresh(label + "_bias", shape))
+            return emit("broadcast_affine", [y, scale, offset], fresh(label + "_affine", ys))
         if weight is not None:
             y = emit("broadcast_mul", [y, view([weight], fresh(label + "_weight", shape))], fresh(label + "_scaled", ys))
         if bias is not None:
@@ -798,6 +806,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         attrs = {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)}
         if groups > 1:
             attrs["groups"] = groups
+        else:
+            from .kernels_conv import short_forward_tile
+            tile = short_forward_tile(*output_shape[:2], math.prod(output_shape[2:]), math.prod(wshape[1:]))
+            if tile is not None:
+                attrs["forward_tile"] = tile
         output = name if output_shape == dims else fresh("convolution_output", output_shape)
         emit("conv2d", [x, weight] + ([] if bias is None else [bias]), output, attrs)
         return output if output == name else view([output], name)
@@ -1860,12 +1873,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if weight is not None:
                     inverse = emit("mul", [inverse, as_channel(weight, "bn_weight")], fresh("bn_scale", channel))
                 shift = emit("mul", [as_channel(mean, "bn_mean")], fresh("bn_negative_mean", channel), {"scalar": -1.0})
-                centered = emit("broadcast_add", [x, shift], fresh("bn_centered", xs))
                 if bias is None:
+                    centered = emit("broadcast_add", [x, shift], fresh("bn_centered", xs))
                     emit("broadcast_mul", [centered, inverse], name)
                 else:
-                    scaled = emit("broadcast_mul", [centered, inverse], fresh("bn_scaled", xs))
-                    emit("broadcast_add", [scaled, as_channel(bias, "bn_bias")], name)
+                    emit("broadcast_center_affine", [x, inverse, as_channel(bias, "bn_bias"), shift], name)
             elif op == "adaptive_avg_pool2d":
                 size = module.output_size if module is not None else resolve(get(1, "output_size"))
                 xs = plan["buffers"][x]["shape"]
@@ -2049,6 +2061,7 @@ def _differentiate(plan, trainable):
             accumulate(args[0], emit("bmm_dx", [dy, args[1]], shapes[0]))
             accumulate(args[1], emit("bmm_dw", [dy, args[0]], shapes[1]))
         elif op == "conv2d":
+            attrs = {key: value for key, value in attrs.items() if key != "forward_tile"}
             accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], attrs))
             from .kernels_conv import weight_gradient_splits
             splits = weight_gradient_splits(plan["buffers"][dy]["shape"], shapes[1], attrs.get("groups", 1))
@@ -2118,6 +2131,17 @@ def _differentiate(plan, trainable):
             for index,arg in enumerate(args):
                 g = dy if op == "broadcast_add" else emit("broadcast_mul", [dy,args[1-index]], full)
                 accumulate(arg, emit("sum_to", [g], shapes[index]) if shapes[index] != full else g)
+        elif op in ("broadcast_affine", "broadcast_center_affine"):
+            full = plan["buffers"][out]["shape"]
+            center = args[0]
+            dx = emit("broadcast_mul", [dy, args[1]], full)
+            accumulate(args[0], dx)
+            if len(args) == 4:
+                center = emit("broadcast_add", [center, args[3]], full)
+                accumulate(args[3], emit("sum_to", [dx], shapes[3]) if shapes[3] != full else dx)
+            ds = emit("broadcast_mul", [dy, center], full)
+            accumulate(args[1], emit("sum_to", [ds], shapes[1]) if shapes[1] != full else ds)
+            accumulate(args[2], emit("sum_to", [dy], shapes[2]) if shapes[2] != full else dy)
         elif op in ("softmax", "masked_softmax"):
             accumulate(args[0], emit("softmax_backward", [dy, out], shapes[0]))
         elif op == "gelu":
@@ -2137,7 +2161,8 @@ def _differentiate(plan, trainable):
         elif op == "sigmoid":
             accumulate(args[0], emit("sigmoid_backward", [dy, out], shapes[0]))
         elif op == "layernorm":
-            accumulate(args[0], emit("layernorm_backward", [dy, args[0]], shapes[0], attrs))
+            backward_attrs = {key: value for key, value in attrs.items() if key != "wide_row_threads"}
+            accumulate(args[0], emit("layernorm_backward", [dy, args[0]], shapes[0], backward_attrs))
         elif op == "channel_affine":
             accumulate(args[0], emit("channel_mul", [dy, args[1]], shapes[0]))
             accumulate(args[1], emit("channel_grad", [dy, args[0]], shapes[1]))
