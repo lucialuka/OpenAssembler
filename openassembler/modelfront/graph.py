@@ -1858,10 +1858,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     training = module.training or not module.track_running_stats
                     stats = (module.running_mean, module.running_var)
                     targets = [node.target + "." + n for n in ("running_mean", "running_var")]
-                    affine = [node.target + "." + n if module.affine else None for n in ("weight", "bias")]
+                    affine_targets = [node.target + "." + n if module.affine else None for n in ("weight", "bias")]
                     epsilon = module.eps
                     mean, var = [parameter(t, node) if s is not None else None for t, s in zip(targets, stats)]
-                    weight, bias = [parameter(t, node) if t else None for t in affine]
+                    weight, bias = [parameter(t, node) if t else None for t in affine_targets]
                 else:
                     mean, var = [tensor(get(i, k), node) if get(i, k) is not None else None
                                  for i, k in ((1, "running_mean"), (2, "running_var"))]
@@ -2337,6 +2337,7 @@ def preflight_model_graph(
     autograd_functions="error",
     math_mode="fp32",
     optimizer_name="sgd",
+    source_root=None, seed=7, output_key=None, output_index=None,
 ):
     """Inspect a PyTorch module and return structured compatibility diagnostics without raising on graph issues."""
     import torch
@@ -2373,7 +2374,8 @@ def preflight_model_graph(
         plan = capture_model(
             model,
             example_inputs,
-            math_mode=math_mode,
+            math_mode=math_mode, source_root=source_root, seed=seed,
+            output_key=output_key, output_index=output_index,
             allow_inplace=allow_inplace,
             dropout=dropout,
         )

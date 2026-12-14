@@ -208,3 +208,57 @@ def test_runtime_variable_length_ragged_validation():
     with pytest.raises(ValueError, match='within \\[0, 2\\]'):
         validate_offsets(plan, {'indices': torch.tensor([1, 2]), 'offsets': torch.tensor([0, 2, 3])})
     validate_offsets(plan, {'indices': torch.tensor([1, 2, 3, 4, 5]), 'offsets': torch.tensor([0, 2, 5])})
+
+
+@pytest.mark.parametrize("mode,last", [("sum", False), ("mean", True)])
+@pytest.mark.parametrize("tokens", [[], [3, 33, 3, 1, 0] * 8])
+def test_tiled_gradient_matches_scalar_in_token_order(mode, last, tokens):
+    import struct
+    from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
+    from tests.test_model_kernels import run
+
+    # Exercise row/column tails, empty bags and a bag with more than 32 tokens.
+    offsets = [0, 0, min(36, len(tokens))]
+    if last:
+        offsets.append(len(tokens))
+    def words(values):
+        return list(struct.unpack(f"<{2 * len(values)}f", struct.pack(f"<{len(values)}q", *values)))
+    attrs = {"mode": mode, "include_last_offset": last}
+    shapes = ((17,), (len(offsets),), (3, 35))  # Runtime token count differs from capture.
+    specs = [dict(shape=shape, dtype=dtype) for shape, dtype in zip(shapes, ("i64", "i64", "f32"))]
+    out = (34, 35)
+    data = [words(tokens), words(offsets), [((i * 17) % 13 - 5) * .1 for i in range(105)]]
+    scalar = emit_kernel("embedding_bag_grad", specs, {"shape": out}, attrs)
+    tiled = _tiled_bag_gradient(shapes, out, attrs)
+    assert run(tiled, data) == run(scalar, data)
+
+
+def test_large_capture_selects_tiled_gradient_with_dynamic_count_abi():
+    attrs = {"mode": "mean", "include_last_offset": True}
+    inputs = [{"shape": [4000], "dtype": "i64"}, {"shape": [257], "dtype": "i64"},
+              {"shape": [256, 80], "dtype": "f32"}]
+    kernel = emit_kernel("embedding_bag_grad", inputs, {"shape": [16384, 80]}, attrs)
+    assert kernel.threads == 32
+    assert kernel.grid == (1536, 1, 1)
+    assert ".param .u32 tokens" in kernel.ptx
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_cli_examples_follow_embedding_bag_offset_contract(last):
+    from openassembler.modelfront.kernels_ragged import validate_offsets
+    from openassembler.modelfront.worker import _examples
+
+    model = Bags(last=last)
+    offsets = torch.tensor([0, 1, 8] if last else [0, 1])
+    tokens = torch.zeros(8, dtype=torch.int64)
+    plan = capture_model(model, (tokens, offsets))
+    config = {"input_shapes": [[8], list(offsets.shape)], "input_dtypes": ["i64", "i64"],
+              "input_ranges": [[0, 10], [0, 1]], "seed": 7}
+    for iteration in range(3):
+        ids, offsets = _examples(config, iteration, plan=plan)
+        assert int(ids.max()) < model.emb.num_embeddings
+        assert int(offsets[0]) == 0
+        if last:
+            assert int(offsets[-1]) == ids.numel()
+        validate_offsets(plan, {"indices": ids, "offsets": offsets})
+        assert torch.isfinite(model(ids, offsets)).all()

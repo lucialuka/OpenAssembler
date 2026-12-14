@@ -87,6 +87,11 @@ PTX containing only scalar code uses the scalar backend; PTX with `ldmatrix`,
 `mma.sync` or `cp.async` uses the restricted tensor backend, whose layout and
 synchronization rules are stricter than "contains an MMA".
 
+FP32 `copysign.f32 dst, sign, magnitude` operations copy the sign bit and keep the
+remaining bits of the magnitude operand, including signed zero, subnormals and
+NaN payloads. For example, this covers the sign-copy instruction emitted by
+nvcc in some inline CUDA math functions.
+
 **Supported**: bare, `.visible` and `.weak` entries with launch directives
 (`.reqntid`, `.maxntid` are enforced at launch); scalar and pointer parameters
 including 8/16-bit slots; integer, FP32 and conversion arithmetic, with recorded

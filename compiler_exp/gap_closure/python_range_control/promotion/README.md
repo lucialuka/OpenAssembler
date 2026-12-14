@@ -43,7 +43,7 @@ introduced. Production imports no experiment module.
   initialization, nearest-loop and convergence rejections with original diagnostics.
 - [Toolkit](oracle-probe.json): actual ptxas accepts three original trees / sixty
   kernels, with 22 raw source/cubin/listing/log identities.
-- [A100](candidate-a100-20261124T111006Z.json): **2,400 launches**, three original
+- [A100 audit](candidate-audit.json): **2,400 launches**, three original
   source trees/twenty kernels, emitted PTX controls and four OA levels, two seeds,
   lengths 0/1/259/384 and three 128-thread CTAs. Original graphs/manifests/sources,
   cubins/disassembly and all before/after input/output bytes remain archived.

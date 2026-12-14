@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-from pathlib import Path
 import shlex
 import zipfile
 
@@ -14,14 +13,13 @@ from openassembler.torchfront.archive import unpack
 from openassembler.project import ManifestError, load_manifest
 from openassembler.torchfront.frontend import ApplicationError, load_config
 
-ROOT = Path(__file__).resolve().parent.parent
-EXAMPLE = ROOT / "testcases" / "test_whole_repo"
-
-
-@pytest.mark.skipif(not EXAMPLE.is_dir(), reason="testcases/ is a git-ignored local corpus")
-def test_transformer_repo_dry_run_selects_its_configured_workload(tmp_path, capsys):
+def test_legacy_frontend_dry_run_rejects_configured_workload(tmp_path, capsys):
+    repo = tmp_path / "legacy"
+    repo.mkdir()
+    (repo / "openassembler.toml").write_text('[application]\nfrontend="torch"\nentrypoint="train.py"\n')
+    (repo / "train.py").write_text("pass\n")
     out = tmp_path / "output"
-    assert main(["compile", str(EXAMPLE), "--frontend", "torch", "--out-dir", str(out), "--verify", "--dry-run"]) == 1
+    assert main(["compile", str(repo), "--frontend", "torch", "--out-dir", str(out), "--verify", "--dry-run"]) == 1
     assert 'legacy Inductor application frontend is disabled' in capsys.readouterr().err
     assert not out.exists()
 

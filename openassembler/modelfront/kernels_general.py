@@ -337,12 +337,19 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
       "mov.u32 %r35,0;")
     A.load_tile(None, stage[0])
     B.load_tile(None, stage[1])
-    P("gemm_loop:")
+    if K > BK:
+        P("gemm_loop:")
     for (store, offsets), registers in zip(stores, stage):
         P(*[f"st.shared.f32 [{store}+{offset}],{value};" for offset, value in zip(offsets, registers)])
-    P("bar.sync 0;", f"add.u32 %r35,%r35,{BK};")
-    A.load_tile("%r35", stage[0])
-    B.load_tile("%r35", stage[1])
+    P("bar.sync 0;")
+    if K > BK:
+        # The K offset is uniform across the block. Skip both operands' loads
+        # on the last tile, including gathers used by convolution gradients.
+        P(f"add.u32 %r35,%r35,{BK}; setp.lt.u32 %p1,%r35,{K};",
+          "@!%p1 bra gemm_compute;")
+        A.load_tile("%r35", stage[0])
+        B.load_tile("%r35", stage[1])
+        P("gemm_compute:")
 
     def vec_load(regs, base_reg, offset):
         width = {4: ".v4", 2: ".v2", 1: ""}[len(regs)]
@@ -367,7 +374,8 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
         afr, bfr = current
         P(*[f"fma.rn.f32 {acc[i][j]},{afr[i]},{bfr[j]},{acc[i][j]};" for i in range(TM) for j in range(TN)])
         current = following
-    P("bar.sync 0;", f"setp.lt.u32 %p1,%r35,{K}; @%p1 bra gemm_loop;")
+    if K > BK:
+        P("bar.sync 0;", "@%p1 bra gemm_loop;")
 
     # Epilogue: rows row0 + ty*VM + g*BM/GM + v, cols col0 + tx*VN + g*BN/GN + v.
     # Recompute CTA/thread coordinates here so %r3, %r4, %r6, %r30, %r31 are not

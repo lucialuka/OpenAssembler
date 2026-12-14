@@ -818,9 +818,14 @@ cnr my_repo --verify --dry-run
 
 `inspect --preflight` shows the discovered model/training contract, kernel candidates, PyTorch C++
 extension isolation notes, traps (`ADAM_ZERO_GRAD_BIAS_TRAP`), foreign Triton/Numba warnings,
-hard blockers, and (when `torch` is installed locally) a CPU FX trace check. The dry run prints
-the plan and uploads nothing. If you want an editable config file right away, run `init my_repo`
-(or `init my_repo --dry-run` to preview).
+and hard blockers. With local PyTorch and a complete model contract, preflight uses the same model
+factory, sample input generation and capture options as `compile`. It loads the model in a fresh
+CPU-only Python process, so package imports from one repository cannot interfere with another
+preflight from the interactive shell. A live capture failure prints an `FX error` and exits with
+status 1. For machine-readable details, add `--json` and read `preflight.fx_preflight`.
+
+`compile my_repo --dry-run` prints the planned build without uploading the source. Run
+`init my_repo` to create an editable config, or preview it with `init my_repo --dry-run`.
 
 **Step 1: one build for everything.**
 
@@ -977,8 +982,8 @@ For zero-TOML, unmodified PyTorch / CUDA-extension repositories, see the five co
 [`compiler_exp/repo_adaptation/corpus/`](../compiler_exp/repo_adaptation/corpus/) (`nanogpt_tiny`,
 `resnet_tiny`, `mha_gqa_transformer`, `hf_style_model`, `custom_ext_repo`)—all five plus a
 `DataLoader` + `clip_grad_norm_` trainer pass end-to-end `compile --verify` and
-`run --verify-application` on A100 with zero `openassembler.toml` and zero source edits (results in
-[`compiler_exp/repo_adaptation/RESULTS.md`](../compiler_exp/repo_adaptation/RESULTS.md)).
+`run --verify-application` on A100 with zero `openassembler.toml` and zero source edits.
+[Reproduction steps](../compiler_exp/repo_adaptation/README.md)
 
 ## Part 12: Quick reference
 

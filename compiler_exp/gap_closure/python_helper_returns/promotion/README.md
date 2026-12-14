@@ -45,7 +45,7 @@ candidate edits overlapped that first matrix run. The final harness freezes all
 candidate inputs at entry and rejects any source change before publication.
 This is a harness repair, not numerical or source-identity evidence from that run.
 
-The final [A100 gate](candidate-a100-20261124T055307Z.json) passes **2,400 launches**
+The final [A100 gate](candidate-audit.json) passes **2,400 launches**
 on three original source trees/twenty kernels with emitted PTX controls, four OA
 levels, two seeds and lengths 0/1/259/384. The [production audit](promotion-audit.json)
 checks **16,465,920 complete independent bytes**, **240 exact native word/register/

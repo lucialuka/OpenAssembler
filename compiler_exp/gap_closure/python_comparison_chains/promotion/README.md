@@ -41,7 +41,7 @@ module/package executes. No backend/ISA/resource limit or vendor fallback change
   `ownership-probe.log` independently checks a standalone original chain graph.
 - [Toolkit](oracle-probe.json): three original source trees/sixty kernels accepted
   by actual ptxas, with 22 exact raw source/cubin/listing/log identities.
-- [Final A100](candidate-a100-20261124T113417Z.json): **2,400 launches**, three
+- [Final A100 audit](candidate-audit.json): **2,400 launches**, three
   original source trees/twenty kernels, emitted PTX plus four OA levels, two seeds,
   lengths 0/1/259/384 and three 128-thread CTAs. All original sources/PTX/graphs/
   manifests/cubins/disassembly and complete before/after inputs/outputs/counters

@@ -89,6 +89,17 @@ def test_unordered_comparisons_with_literals(cmp):
     check(f" setp.{cmp}.f32 %p1, %f1, 0f3F800000; selp.u32 %r10, 1, 0, %p1; st.global.u32 [%rd3+20], %r10;")
 
 
+def test_copysign_copies_only_the_sign_bit():
+    check("""
+ copysign.f32 %f10, %f1, %f2; st.global.f32 [%rd3+20], %f10;
+ copysign.f32 %f11, 0f80000000, 0f00000001; st.global.f32 [%rd3+24], %f11;
+ copysign.f32 %f12, 0f00000000, 0fFF812345; st.global.f32 [%rd3+28], %f12;
+ copysign.f32 %f13, 0f80000000, 0f00000000; st.global.f32 [%rd3+32], %f13;
+ setp.ne.u32 %p1, %r1, 0;
+ mov.f32 %f14, 0f7F800000;
+ @%p1 copysign.f32 %f14, %f1, %f14; st.global.f32 [%rd3+36], %f14;""")
+
+
 @pytest.mark.parametrize("op", ["max.s32", "min.s32", "max.u32", "min.u32", "and.b32", "or.b32", "xor.b32"])
 def test_integer_atomics_return_and_reduce(op):
     check(f" atom.global.{op} %r10, [%rd3+20], %r1; st.global.u32 [%rd3+24], %r10;"

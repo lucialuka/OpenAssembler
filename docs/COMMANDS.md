@@ -91,11 +91,14 @@ with skip reasons, warnings, and build system hints.
 | `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set). |
 
 Exit 0 means a configured model, an inferred/scaffolded model contract, or a
-native kernel candidate was found with no preflight blockers; exit 1 means none
-was ready, preflight found blockers, or inspection failed. `model_discovery` in
-JSON includes model candidates, exact shape/constructor evidence, scaffolding
-hints, scope, and unresolved ambiguity. This is discovery and preflight, not
-full proof that every source construct compiles on the GPU.
+native kernel candidate was found and the preflight checks that ran passed.
+Exit 1 indicates that no model or scaffold candidate was found, a static
+blocker or live FX error was detected, or inspection failed. Live FX uses the compile worker in a fresh CPU-only
+process when local PyTorch is available. Models that call registered custom
+CUDA C/C++ kernels also need the local CUDA toolkit to inspect those kernels.
+The result appears under `preflight.fx_preflight` in JSON. The `model_discovery` object includes model
+candidates, constructor and shape evidence, and unresolved ambiguity. Use
+`compile --verify` to test the model and native kernels on the target backend.
 
 ## `init`: scaffold `openassembler.toml` and `@kernel` stubs
 

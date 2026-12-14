@@ -1,0 +1,932 @@
+{
+  "device": "NVIDIA A100-SXM4-40GB",
+  "platform": "Modal",
+  "cuda_toolkit": "12.8.1",
+  "torch": "2.7.1+cu128",
+  "base_commit": "429edc77060d113f9a0f5c5e7c7d9eeb4678320d",
+  "memcheck": {
+    "device": "NVIDIA A100-SXM4-40GB",
+    "passed": [
+      [
+        "linear",
+        3,
+        5,
+        16
+      ],
+      [
+        "linear",
+        33,
+        35,
+        32
+      ],
+      [
+        "linear",
+        33,
+        35,
+        33
+      ],
+      [
+        "linear",
+        2048,
+        2048,
+        2048
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        false,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "sum",
+        true,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        false,
+        79
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        0
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        4
+      ],
+      [
+        "embedding_bag_grad",
+        "mean",
+        true,
+        79
+      ]
+    ],
+    "error_count": 0
+  },
+  "zero_toml": {
+    "passed": 6,
+    "node": "tests/test_arbitrary_repos_modal.py"
+  },
+  "ragged_cli": {
+    "compile_verify_checks": 12,
+    "run_verify_application_checks": 12
+  },
+  "ragged_standard": {
+    "contract": {
+      "bags": 256,
+      "vocab": 16384,
+      "width": 80,
+      "max_length": 31,
+      "repo": "ragged_recommender",
+      "scale": "standard",
+      "loss": "mse",
+      "optimizer": "adamw",
+      "lr": 0.0003
+    },
+    "candidate_status": {
+      "oa": "passed",
+      "eager": "passed",
+      "inductor": "passed"
+    },
+    "training_correctness_checks": {
+      "oa": 69,
+      "eager": 81,
+      "inductor": 81
+    },
+    "inference_timings": {
+      "candidates": {
+        "eager": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 156.61866466204324,
+              "host_enqueue_us": 154.36600000384715,
+              "synchronized_wall_us": 166.3363333364032
+            },
+            {
+              "gpu_interval_us": 152.0960032939911,
+              "host_enqueue_us": 148.1326666616193,
+              "synchronized_wall_us": 160.20599999440796
+            },
+            {
+              "gpu_interval_us": 149.61066842079163,
+              "host_enqueue_us": 141.21266666696405,
+              "synchronized_wall_us": 157.52966666582324
+            },
+            {
+              "gpu_interval_us": 149.5146652062734,
+              "host_enqueue_us": 145.70933333857283,
+              "synchronized_wall_us": 157.549666672215
+            },
+            {
+              "gpu_interval_us": 147.77599771817526,
+              "host_enqueue_us": 143.87933333637193,
+              "synchronized_wall_us": 155.6163333304994
+            },
+            {
+              "gpu_interval_us": 157.8879952430725,
+              "host_enqueue_us": 154.31966666786442,
+              "synchronized_wall_us": 166.03299999928822
+            },
+            {
+              "gpu_interval_us": 153.0239979426066,
+              "host_enqueue_us": 149.13599999507218,
+              "synchronized_wall_us": 161.08299999473275
+            },
+            {
+              "gpu_interval_us": 150.01599987347922,
+              "host_enqueue_us": 146.3593333331422,
+              "synchronized_wall_us": 158.09599999746146
+            },
+            {
+              "gpu_interval_us": 157.81333049138388,
+              "host_enqueue_us": 153.86266666913193,
+              "synchronized_wall_us": 165.88966666593782
+            },
+            {
+              "gpu_interval_us": 153.86666854222617,
+              "host_enqueue_us": 149.97300000156125,
+              "synchronized_wall_us": 161.77633332858932
+            },
+            {
+              "gpu_interval_us": 159.9573294321696,
+              "host_enqueue_us": 156.29266666413363,
+              "synchronized_wall_us": 168.04300000217154
+            },
+            {
+              "gpu_interval_us": 157.29066729545593,
+              "host_enqueue_us": 153.55966667129906,
+              "synchronized_wall_us": 165.4263333345322
+            },
+            {
+              "gpu_interval_us": 144.3839967250824,
+              "host_enqueue_us": 140.96266666759524,
+              "synchronized_wall_us": 152.4863333296859
+            },
+            {
+              "gpu_interval_us": 155.83999951680502,
+              "host_enqueue_us": 152.08266666869955,
+              "synchronized_wall_us": 163.8430000051964
+            },
+            {
+              "gpu_interval_us": 152.19199657440186,
+              "host_enqueue_us": 148.6526666667487,
+              "synchronized_wall_us": 160.41633333922314
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 153.0239979426066,
+            "min": 144.3839967250824,
+            "max": 159.9573294321696,
+            "p10": 148.47146471341452,
+            "p90": 157.85812934239706,
+            "iqr": 7.1413318316141385
+          },
+          "host_enqueue_us": {
+            "median": 149.13599999507218,
+            "min": 140.96266666759524,
+            "max": 156.29266666413363,
+            "p10": 142.2793333347272,
+            "p90": 154.34746666945406,
+            "iqr": 7.67683333435798
+          },
+          "synchronized_wall_us": {
+            "median": 161.08299999473275,
+            "min": 152.4863333296859,
+            "max": 168.04300000217154,
+            "p10": 156.38166666462894,
+            "p90": 166.2150000015572,
+            "iqr": 7.83516666539677
+          }
+        },
+        "inductor": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 239.30666844050089,
+              "host_enqueue_us": 235.52766666057323,
+              "synchronized_wall_us": 247.51799999952104
+            },
+            {
+              "gpu_interval_us": 237.27999130884805,
+              "host_enqueue_us": 233.3276666680225,
+              "synchronized_wall_us": 248.09133334239655
+            },
+            {
+              "gpu_interval_us": 237.18400796254477,
+              "host_enqueue_us": 233.45099999498112,
+              "synchronized_wall_us": 245.2879999926457
+            },
+            {
+              "gpu_interval_us": 245.41866779327393,
+              "host_enqueue_us": 241.66133332907216,
+              "synchronized_wall_us": 253.68499999937436
+            },
+            {
+              "gpu_interval_us": 229.802668094635,
+              "host_enqueue_us": 226.00400000290696,
+              "synchronized_wall_us": 237.8343333380902
+            },
+            {
+              "gpu_interval_us": 228.20266087849936,
+              "host_enqueue_us": 224.29099999499158,
+              "synchronized_wall_us": 236.31766666198928
+            },
+            {
+              "gpu_interval_us": 235.8506719271342,
+              "host_enqueue_us": 232.28433333126,
+              "synchronized_wall_us": 244.1613333322342
+            },
+            {
+              "gpu_interval_us": 233.36533705393472,
+              "host_enqueue_us": 229.4343333251921,
+              "synchronized_wall_us": 241.4913333268487
+            },
+            {
+              "gpu_interval_us": 228.8853327433268,
+              "host_enqueue_us": 225.08099999640763,
+              "synchronized_wall_us": 237.01799999760928
+            },
+            {
+              "gpu_interval_us": 230.0586700439453,
+              "host_enqueue_us": 226.04733333272029,
+              "synchronized_wall_us": 238.11099999685817
+            },
+            {
+              "gpu_interval_us": 227.60534286499023,
+              "host_enqueue_us": 223.70766666313102,
+              "synchronized_wall_us": 238.95133332985097
+            },
+            {
+              "gpu_interval_us": 222.07999229431152,
+              "host_enqueue_us": 218.8806666651999,
+              "synchronized_wall_us": 230.65100000015568
+            },
+            {
+              "gpu_interval_us": 232.7679991722107,
+              "host_enqueue_us": 228.5543333281718,
+              "synchronized_wall_us": 240.71466665986918
+            },
+            {
+              "gpu_interval_us": 228.99200518925986,
+              "host_enqueue_us": 225.27433333152658,
+              "synchronized_wall_us": 237.15100000269254
+            },
+            {
+              "gpu_interval_us": 237.58933941523233,
+              "host_enqueue_us": 233.77766666499156,
+              "synchronized_wall_us": 245.76100000217593
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 232.7679991722107,
+            "min": 222.07999229431152,
+            "max": 245.41866779327393,
+            "p10": 227.8442700703939,
+            "p90": 238.61973683039346,
+            "iqr": 8.293330669403076
+          },
+          "host_enqueue_us": {
+            "median": 228.5543333281718,
+            "min": 218.8806666651999,
+            "max": 241.66133332907216,
+            "p10": 223.94099999587525,
+            "p90": 234.82766666234056,
+            "iqr": 8.2116666675347
+          },
+          "synchronized_wall_us": {
+            "median": 240.71466665986918,
+            "min": 230.65100000015568,
+            "max": 253.68499999937436,
+            "p10": 236.59779999623728,
+            "p90": 247.86200000524636,
+            "iqr": 8.031833327019456
+          }
+        },
+        "oa": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 242.63467391331992,
+              "host_enqueue_us": 239.73433332950358,
+              "synchronized_wall_us": 250.93799999353905
+            },
+            {
+              "gpu_interval_us": 244.63999271392822,
+              "host_enqueue_us": 241.40800000319965,
+              "synchronized_wall_us": 252.80500000235406
+            },
+            {
+              "gpu_interval_us": 240.6933307647705,
+              "host_enqueue_us": 237.39099999412852,
+              "synchronized_wall_us": 248.51799999699628
+            },
+            {
+              "gpu_interval_us": 242.02666680018106,
+              "host_enqueue_us": 239.5580000040809,
+              "synchronized_wall_us": 259.9316666665648
+            },
+            {
+              "gpu_interval_us": 244.0426747004191,
+              "host_enqueue_us": 240.95100000446715,
+              "synchronized_wall_us": 251.92100000026585
+            },
+            {
+              "gpu_interval_us": 238.27199141184488,
+              "host_enqueue_us": 239.32433332637024,
+              "synchronized_wall_us": 250.5279999998796
+            },
+            {
+              "gpu_interval_us": 242.51733223597208,
+              "host_enqueue_us": 239.42800000516704,
+              "synchronized_wall_us": 250.44466666675666
+            },
+            {
+              "gpu_interval_us": 241.4720058441162,
+              "host_enqueue_us": 238.40766666201793,
+              "synchronized_wall_us": 249.34800000172194
+            },
+            {
+              "gpu_interval_us": 240.2026653289795,
+              "host_enqueue_us": 237.44133333517917,
+              "synchronized_wall_us": 248.45466667026508
+            },
+            {
+              "gpu_interval_us": 244.2880074183146,
+              "host_enqueue_us": 241.20100000383596,
+              "synchronized_wall_us": 252.20799999677487
+            },
+            {
+              "gpu_interval_us": 249.5573361714681,
+              "host_enqueue_us": 246.36133333425883,
+              "synchronized_wall_us": 257.4883333276527
+            },
+            {
+              "gpu_interval_us": 245.44000625610352,
+              "host_enqueue_us": 242.38766667394884,
+              "synchronized_wall_us": 253.46800000155176
+            },
+            {
+              "gpu_interval_us": 244.0106670061747,
+              "host_enqueue_us": 240.6113333298284,
+              "synchronized_wall_us": 251.95799999740606
+            },
+            {
+              "gpu_interval_us": 243.96799008051553,
+              "host_enqueue_us": 240.5513333296009,
+              "synchronized_wall_us": 251.7946666671378
+            },
+            {
+              "gpu_interval_us": 239.16800816853842,
+              "host_enqueue_us": 236.16766666615754,
+              "synchronized_wall_us": 247.07099999924745
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 242.63467391331992,
+            "min": 238.27199141184488,
+            "max": 249.5573361714681,
+            "p10": 239.58187103271484,
+            "p90": 245.1200008392334,
+            "iqr": 3.082672754923493
+          },
+          "host_enqueue_us": {
+            "median": 239.73433332950358,
+            "min": 236.16766666615754,
+            "max": 246.36133333425883,
+            "p10": 237.41113333054878,
+            "p90": 241.99580000564916,
+            "iqr": 2.2100000099574686
+          },
+          "synchronized_wall_us": {
+            "median": 251.7946666671378,
+            "min": 247.07099999924745,
+            "max": 259.9316666665648,
+            "p10": 248.48000000095757,
+            "p90": 255.88019999721232,
+            "iqr": 2.610166665325181
+          }
+        }
+      },
+      "orders": [
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "inductor",
+          "eager"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "inductor",
+          "eager"
+        ],
+        [
+          "inductor",
+          "eager",
+          "oa"
+        ],
+        [
+          "eager",
+          "inductor",
+          "oa"
+        ],
+        [
+          "inductor",
+          "oa",
+          "eager"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "eager",
+          "inductor"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "eager",
+          "inductor"
+        ],
+        [
+          "inductor",
+          "oa",
+          "eager"
+        ],
+        [
+          "eager",
+          "inductor",
+          "oa"
+        ],
+        [
+          "inductor",
+          "eager",
+          "oa"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ]
+      ],
+      "repetitions": 3,
+      "units": "microseconds per invocation",
+      "direct_gpu_scope": "CUDA event interval includes GPU idle time while host enqueues; not pure kernel duration"
+    },
+    "training_timings": {
+      "candidates": {
+        "eager": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 1620.2133496602376,
+              "host_enqueue_us": 1617.1666666669655,
+              "synchronized_wall_us": 1630.1670000018476
+            },
+            {
+              "gpu_interval_us": 1527.125358581543,
+              "host_enqueue_us": 1523.0250000020835,
+              "synchronized_wall_us": 1535.5753333399964
+            },
+            {
+              "gpu_interval_us": 1522.4107106526692,
+              "host_enqueue_us": 1518.084666666179,
+              "synchronized_wall_us": 1530.845000000151
+            },
+            {
+              "gpu_interval_us": 1515.6373977661133,
+              "host_enqueue_us": 1511.54799999631,
+              "synchronized_wall_us": 1524.0316666620402
+            },
+            {
+              "gpu_interval_us": 1520.5119450887044,
+              "host_enqueue_us": 1515.878000001673,
+              "synchronized_wall_us": 1528.8983333334727
+            },
+            {
+              "gpu_interval_us": 1542.751948038737,
+              "host_enqueue_us": 1539.0886666750703,
+              "synchronized_wall_us": 1551.4423333418865
+            },
+            {
+              "gpu_interval_us": 1536.7040634155273,
+              "host_enqueue_us": 1532.8553333328425,
+              "synchronized_wall_us": 1545.3853333345553
+            },
+            {
+              "gpu_interval_us": 1522.0692952473958,
+              "host_enqueue_us": 1518.0516666646326,
+              "synchronized_wall_us": 1530.181666671145
+            },
+            {
+              "gpu_interval_us": 1553.4826914469402,
+              "host_enqueue_us": 1549.749000001081,
+              "synchronized_wall_us": 1562.216000005871
+            },
+            {
+              "gpu_interval_us": 1519.701321919759,
+              "host_enqueue_us": 1515.4513333281254,
+              "synchronized_wall_us": 1528.0383333333702
+            },
+            {
+              "gpu_interval_us": 1526.6133944193523,
+              "host_enqueue_us": 1522.5579999954182,
+              "synchronized_wall_us": 1535.0983333348722
+            },
+            {
+              "gpu_interval_us": 1531.8613052368164,
+              "host_enqueue_us": 1528.0453333351336,
+              "synchronized_wall_us": 1540.361999995336
+            },
+            {
+              "gpu_interval_us": 1501.7919540405273,
+              "host_enqueue_us": 1497.7646666617754,
+              "synchronized_wall_us": 1510.204666667884
+            },
+            {
+              "gpu_interval_us": 1521.1200714111328,
+              "host_enqueue_us": 1516.7679999971522,
+              "synchronized_wall_us": 1529.2749999957778
+            },
+            {
+              "gpu_interval_us": 1523.6053466796875,
+              "host_enqueue_us": 1519.841666663524,
+              "synchronized_wall_us": 1532.272000000982
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 1523.6053466796875,
+            "min": 1501.7919540405273,
+            "max": 1620.2133496602376,
+            "p10": 1517.2629674275715,
+            "p90": 1549.190394083659,
+            "iqr": 13.466676076253407
+          },
+          "host_enqueue_us": {
+            "median": 1519.841666663524,
+            "min": 1497.7646666617754,
+            "max": 1617.1666666669655,
+            "p10": 1513.1093333290362,
+            "p90": 1545.4848666706766,
+            "iqr": 14.127333334575496
+          },
+          "synchronized_wall_us": {
+            "median": 1532.272000000982,
+            "min": 1510.204666667884,
+            "max": 1630.1670000018476,
+            "p10": 1525.6343333305722,
+            "p90": 1557.906533340277,
+            "iqr": 13.787000000320404
+          }
+        },
+        "inductor": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 1730.9865951538086,
+              "host_enqueue_us": 1726.9653333376784,
+              "synchronized_wall_us": 1739.6056666711956
+            },
+            {
+              "gpu_interval_us": 1799.5093663533528,
+              "host_enqueue_us": 1795.6066666708164,
+              "synchronized_wall_us": 1808.2803333356878
+            },
+            {
+              "gpu_interval_us": 1752.2239685058594,
+              "host_enqueue_us": 1748.3889999994062,
+              "synchronized_wall_us": 1760.8793333370916
+            },
+            {
+              "gpu_interval_us": 1743.7547047932942,
+              "host_enqueue_us": 1740.025666672788,
+              "synchronized_wall_us": 1752.6090000027732
+            },
+            {
+              "gpu_interval_us": 1730.965296427409,
+              "host_enqueue_us": 1726.6819999974814,
+              "synchronized_wall_us": 1739.4389999954758
+            },
+            {
+              "gpu_interval_us": 1732.6080004374187,
+              "host_enqueue_us": 1728.4123333354273,
+              "synchronized_wall_us": 1740.9556666715769
+            },
+            {
+              "gpu_interval_us": 1739.0079498291016,
+              "host_enqueue_us": 1735.365666670911,
+              "synchronized_wall_us": 1747.885666674165
+            },
+            {
+              "gpu_interval_us": 1744.1280682881672,
+              "host_enqueue_us": 1736.108999997062,
+              "synchronized_wall_us": 1752.6026666701
+            },
+            {
+              "gpu_interval_us": 1727.6372909545898,
+              "host_enqueue_us": 1723.3853333398959,
+              "synchronized_wall_us": 1735.8456666727307
+            },
+            {
+              "gpu_interval_us": 1766.6133244832356,
+              "host_enqueue_us": 1762.8593333351243,
+              "synchronized_wall_us": 1775.3030000070187
+            },
+            {
+              "gpu_interval_us": 1728.5119692484539,
+              "host_enqueue_us": 1724.1920000022521,
+              "synchronized_wall_us": 1736.4790000063597
+            },
+            {
+              "gpu_interval_us": 1713.589350382487,
+              "host_enqueue_us": 1709.3149999993784,
+              "synchronized_wall_us": 1721.6186666644262
+            },
+            {
+              "gpu_interval_us": 1725.1733144124348,
+              "host_enqueue_us": 1720.0353333350904,
+              "synchronized_wall_us": 1733.132333337532
+            },
+            {
+              "gpu_interval_us": 1742.3253059387207,
+              "host_enqueue_us": 1738.6056666642464,
+              "synchronized_wall_us": 1751.0056666670455
+            },
+            {
+              "gpu_interval_us": 2076.0107040405273,
+              "host_enqueue_us": 2068.0483333327024,
+              "synchronized_wall_us": 2085.9553333328527
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 1739.0079498291016,
+            "min": 1713.589350382487,
+            "max": 2076.0107040405273,
+            "p10": 1726.1589050292969,
+            "p90": 1786.350949605306,
+            "iqr": 18.437385559081804
+          },
+          "host_enqueue_us": {
+            "median": 1735.365666670911,
+            "min": 1709.3149999993784,
+            "max": 2068.0483333327024,
+            "p10": 1721.3753333370125,
+            "p90": 1782.5077333365396,
+            "iqr": 18.77033333623058
+          },
+          "synchronized_wall_us": {
+            "median": 1747.885666674165,
+            "min": 1721.6186666644262,
+            "max": 2085.9553333328527,
+            "p10": 1734.2176666716114,
+            "p90": 1795.0894000042201,
+            "iqr": 18.785166669014643
+          }
+        },
+        "oa": {
+          "samples": [],
+          "direct_samples": [
+            {
+              "gpu_interval_us": 2386.1865997314453,
+              "host_enqueue_us": 1744.6456666618815,
+              "synchronized_wall_us": 2394.4609999944078
+            },
+            {
+              "gpu_interval_us": 2381.663958231608,
+              "host_enqueue_us": 1741.9756666659698,
+              "synchronized_wall_us": 2390.0409999934404
+            },
+            {
+              "gpu_interval_us": 2383.082707722982,
+              "host_enqueue_us": 1740.5323333340068,
+              "synchronized_wall_us": 2391.147666666408
+            },
+            {
+              "gpu_interval_us": 2393.162727355957,
+              "host_enqueue_us": 1752.0126666662843,
+              "synchronized_wall_us": 2404.8280000007103
+            },
+            {
+              "gpu_interval_us": 2390.7626469930015,
+              "host_enqueue_us": 1749.4460000004135,
+              "synchronized_wall_us": 2399.7883333303585
+            },
+            {
+              "gpu_interval_us": 2376.3200441996255,
+              "host_enqueue_us": 1744.272666674836,
+              "synchronized_wall_us": 2384.521000000935
+            },
+            {
+              "gpu_interval_us": 2396.7572848002114,
+              "host_enqueue_us": 1752.279333336067,
+              "synchronized_wall_us": 2405.3046666665523
+            },
+            {
+              "gpu_interval_us": 2172.277291615804,
+              "host_enqueue_us": 1596.4396666655982,
+              "synchronized_wall_us": 2180.2306666719082
+            },
+            {
+              "gpu_interval_us": 2195.6480344136558,
+              "host_enqueue_us": 1618.9566666658568,
+              "synchronized_wall_us": 2204.2643333387937
+            },
+            {
+              "gpu_interval_us": 2192.2027269999185,
+              "host_enqueue_us": 1615.787000001016,
+              "synchronized_wall_us": 2200.3410000005865
+            },
+            {
+              "gpu_interval_us": 2180.565357208252,
+              "host_enqueue_us": 1608.0500000062632,
+              "synchronized_wall_us": 2188.837333335414
+            },
+            {
+              "gpu_interval_us": 2191.1466916402183,
+              "host_enqueue_us": 1614.2599999966478,
+              "synchronized_wall_us": 2199.564333333607
+            },
+            {
+              "gpu_interval_us": 2182.5173695882163,
+              "host_enqueue_us": 1607.6496666623068,
+              "synchronized_wall_us": 2191.214000002143
+            },
+            {
+              "gpu_interval_us": 2203.5627365112305,
+              "host_enqueue_us": 1624.6500000060375,
+              "synchronized_wall_us": 2211.664333335269
+            },
+            {
+              "gpu_interval_us": 2158.133347829183,
+              "host_enqueue_us": 1581.4860000015567,
+              "synchronized_wall_us": 2166.49699999986
+            }
+          ],
+          "direct_gpu_interval_us": {
+            "median": 2203.5627365112305,
+            "min": 2158.133347829183,
+            "max": 2396.7572848002114,
+            "p10": 2175.592517852783,
+            "p90": 2392.202695210775,
+            "iqr": 197.80262311299657
+          },
+          "host_enqueue_us": {
+            "median": 1624.6500000060375,
+            "min": 1581.4860000015567,
+            "max": 1752.279333336067,
+            "p10": 1600.9236666642817,
+            "p90": 1750.985999999936,
+            "iqr": 133.30416666690326
+          },
+          "synchronized_wall_us": {
+            "median": 2211.664333335269,
+            "min": 2166.49699999986,
+            "max": 2405.3046666665523,
+            "p10": 2183.6733333373104,
+            "p90": 2402.8121333325694,
+            "iqr": 197.41516666253256
+          }
+        }
+      },
+      "orders": [
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "inductor",
+          "eager"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "inductor",
+          "eager"
+        ],
+        [
+          "inductor",
+          "eager",
+          "oa"
+        ],
+        [
+          "eager",
+          "inductor",
+          "oa"
+        ],
+        [
+          "inductor",
+          "oa",
+          "eager"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "eager",
+          "inductor"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ],
+        [
+          "oa",
+          "eager",
+          "inductor"
+        ],
+        [
+          "inductor",
+          "oa",
+          "eager"
+        ],
+        [
+          "eager",
+          "inductor",
+          "oa"
+        ],
+        [
+          "inductor",
+          "eager",
+          "oa"
+        ],
+        [
+          "eager",
+          "oa",
+          "inductor"
+        ]
+      ],
+      "repetitions": 3,
+      "units": "microseconds per invocation",
+      "direct_gpu_scope": "CUDA event interval includes GPU idle time while host enqueues; not pure kernel duration"
+    }
+  }
+}

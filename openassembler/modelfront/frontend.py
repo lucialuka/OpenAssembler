@@ -368,6 +368,8 @@ def _request(request: dict, config: dict) -> dict:
                 raise ModelError(f'unsupported model transport {kind}')
             env = dict(os.environ)
             env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
+            if request['action'] == 'preflight':
+                env['PYTHONDONTWRITEBYTECODE'] = '1'
             if kind == 'modal' and request.get('source_root'):
                 from .requirements import model_requirements
                 extra = model_requirements(Path(request['source_root']), config['entrypoint'],
@@ -380,7 +382,8 @@ def _request(request: dict, config: dict) -> dict:
                                       stderr=subprocess.STDOUT, timeout=budget + 300)
             except subprocess.TimeoutExpired:
                 raise ModelError(f'native model {request["action"]} exceeded its {budget:g}s budget') from None
-            print(done.stdout, end='')
+            if request['action'] != 'preflight':
+                print(done.stdout, end='')
             if done.returncode and not res.is_file():
                 raise ModelError(f'native model worker failed (exit {done.returncode})')
         if not res.is_file():

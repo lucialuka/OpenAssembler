@@ -20,6 +20,31 @@ NVIDIA tools play strictly bounded roles: `nvcc` parses CUDA C/C++ into PTX, `pt
 - **`openassembler/compilation_database.py`**: Statically parses `compile_commands.json` (including `@response` / `-optf` files), extracts `-I` / `-D` flags and `-M` header dependencies without executing arbitrary build scripts, and enforces SM80 targets.
 - **`openassembler/diagnostics.py`**: Powers `inspect --preflight` (static AST + optional local CPU FX preflight) and writes structured `compile-error.json` failure reports.
 
+For a complete model contract, `inspect --preflight` starts the same worker
+that imports the model for compilation. The worker is a fresh local Python
+process and runs capture on the CPU using the configured factory, input
+dtypes, shapes and graph options. This lets package-based model factories and
+their dataclass configurations resolve imports consistently across inspection
+and builds. [CLI reference](COMMANDS.md#inspect-static-repository-coverage-and-preflight)
+
+### Extending repository compatibility
+
+Keep the repository side of the model frontend centered on the callable and its
+example inputs. Repository discovery identifies a factory and a training or
+inference contract. Capture converts that contract to the operations, buffers,
+and launch arguments expected by the model plan. Add new repository adapters
+at this boundary so changes in data loaders or package layout stay outside
+instruction selection and CUDA execution.
+
+The next input adapter should accept representative CPU batches supplied by
+the repository. Use those batches for capture and verification, preserve
+argument names, and retain the settings needed to reproduce the build. One
+compiled plan can describe each supported shape and dtype profile. A runtime
+dispatcher can validate inputs against those profiles and select a compiled
+plan. Operators and Python constructs that need further compiler support should
+keep source diagnostics that point back to the user's model.
+[Coverage gates](STATUS.md#what-needs-to-close-for-sm80-repository-use)
+
 ### Kernel frontends (`pyfront/`, `cppfront.py`, `ptx/`)
 - **`openassembler/pyfront/`** (`compile.py`, `modules.py`, `buffers.py`, `intrinsics.py`, `primitives.py`, `extras.py`, `helpers.py`, `return_flow.py`, `static_values.py`, `types.py`): Statically compiles top-level `@kernel` and pure `@device` functions from Python ASTs without importing or executing user modules. `SourceGraph` resolves cross-file local helpers (capped at `64` files/modules, `8 MiB`, import depth `32`). Enforces typed scalars (`i32`, `u32`, `i64`, `u64`, `f32`, `bool`), checked multi-D `Buffer` views, `Array(...)` storage (`f16`, `bf16`, `i8`, `u8`, `i16`, `u16`, `bool`, `f32`, etc.), static `syncthreads()` divergence checks (`_BarrierCheck`), Python floor `//`/`%`, and lowers directly to PTX.
 - **`openassembler/cppfront.py`**: Invokes `nvcc --ptx -x cu -arch=sm_80 -DOPENASSEMBLER=1`. When a `.cu` file uses PyTorch C++ extensions (`torch/extension.h`, `ATen/`, `c10/`, `pybind11/`, `AT_DISPATCH_*`, `TORCH_CHECK`, `<<<...>>>`, `PYBIND11_MODULE`), `cppfront` injects `14` `PYTORCH_STUB_HEADERS` and wraps host-only blocks in `#if 0 ... #endif` with `#line` directives preserved so device diagnostics stay on exact user lines. Refuses `vprintf` in emitted PTX.

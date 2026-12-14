@@ -38,7 +38,7 @@ constructs actual ctypes scalars of those widths. Wrong-width bindings reject.
   samples and four lengths through PTX/normal/poisoned engines. All byte slots,
   signed extremes, neighboring fields, guards, inactive tails, alias snapshots,
   predicate reloads, loops and larger-slot subword accesses are checked.
-- [Layout properties](layout-properties.json): 4,096 deterministic independently
+- [Layout property verification](validation.json): 4,096 deterministic independently
   packed mixed scalar layouts / 407,972 valid byte/halfword extraction controls,
   seed 78319. This is CPU layout/algebra evidence, without a new GPU claim.
 - [Negative controls](negative-controls.json): fourteen genuine original ABI,
@@ -46,7 +46,7 @@ constructs actual ctypes scalars of those widths. Wrong-width bindings reject.
 - All 171 [candidate regressions](candidate-tests.log) pass, including both legacy
   entry points, generic verification, exact runner bindings and native custody.
 
-The [actual A100 gate](candidate-a100-20261125T011357Z.json) passes 14,400 original
+The [A100 gate](candidate-audit.json) passes 14,400 original
 PTX launches and 240 actual explicit-run launches. The independent
 [production audit](promotion-audit.json) checks **67,461,120 complete bytes** and
 240 exact native word/register/frame outputs. All 49 measured policy binaries and

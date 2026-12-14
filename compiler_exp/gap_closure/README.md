@@ -9,7 +9,7 @@ is the original task material, not a current support claim.
 | Work | Evidence | Boundary |
 |---|---|---|
 | G01 exact division and G51 seeds | [Verification](verification/), [dossier](../../docs/KERNELS.md) | Exact retained counterexample repaired; general FCHK truth remains partial |
-| G02 cross-stage contracts / G12 observations | [1,023-row ledger](contracts/ledger.json), [audit](contracts/audit.json), [dossier](../../docs/KERNELS.md) | 426 declared forms, representative operand domains; numerical/toolkit/GPU coverage explicitly not-run |
+| G02 cross-stage contracts / G12 observations | 1,023-row generated ledger (`contracts/ledger.json`), [audit](contracts/audit.json), [dossier](../../docs/KERNELS.md) | 426 declared forms, representative operand domains; numerical/toolkit/GPU coverage explicitly not-run |
 | G04 device helper reuse | [Python candidate/replay](python/), [dossier](../../docs/KERNELS.md) | Same-file typed straight-line scalar helpers; no general Python/library or device-call ABI |
 | G25 batch-broadcast matmul / G51 diagnostics | [Model candidate/CPU/A100](model/), [dossier](../../docs/MODELS.md) | New rank2..4 contiguous broadcast route; existing equal-batch higher ranks retained |
 | G47 compile attribution | [Source/cache probes](measurement/), [dossier](../../docs/MODELS.md) | Nested worker-local phases; remote startup/transport and per-pass tensor attribution remain open |

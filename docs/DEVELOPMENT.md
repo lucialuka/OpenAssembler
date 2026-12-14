@@ -19,19 +19,30 @@ PyTorch 2.7.1 with CUDA 12.8). Windows is not supported.
 ## Checks
 
 ```sh
-.venv/bin/python -m pytest -q          # 5,677 passed, 6 skipped on A100 CUDA 13.0 (4,945 collected without torch/toolkit)
+.venv/bin/python -m pytest -q
 .venv/bin/python tools/check_docs.py   # links, anchors, STATUS headline table, every CLI flag in COMMANDS.md
 .venv/bin/python -m openassembler status
 ```
 
-Model kernel tests (`tests/test_model_kernels.py`) run every generated kernel
-three ways (PTX interpreter, OA SASS emulator, and SASS with poisoned
-workspaces) and require identical bits. Hardware runs go through Modal:
-`exp/triton_parity/run_modal.py` runs the whole-model comparison on an A100 (see
-[its results](../exp/triton_parity/RESULTS.md)).
+Model kernel tests run PTX and OA SASS through independent emulators and repeat
+SASS execution with poisoned registers. Some tests need CUDA tools or generated
+probe fixtures. Generate SM80 probes with `python tools/build_corpus.py sm_80`
+in a scratch checkout. The generator also rewrites the tracked encoding corpus.
+Generate the factorization fixture with `python tools/fastmm_import.py` in an
+environment with NumPy.
 
-The doc checker reports links into Git-ignored artifact directories (raw run
-outputs, large evidence bundles) as missing in a fresh clone; those are expected.
+Run the zero-TOML fixture tests on a Linux A100 with CUDA tools and PyTorch
+installed. Set the same variable to `modal` or an SSH backend alias to run the
+tests remotely.
+
+```sh
+OPENASSEMBLER_TEST_A100_BACKEND=local .venv/bin/python -m pytest -q tests/test_arbitrary_repos_modal.py
+```
+
+Record the test count and skipped fixtures alongside the toolkit and device.
+Some historical campaigns keep raw results in Git-ignored directories. Their
+documentation links to tracked audits when available. The benchmark review includes the whole-model comparison command and
+the generated-kernel memory check. [A100 benchmark review](../exp/triton_parity/a100_review/README.md)
 
 ## Rules for compiler changes
 
@@ -75,7 +86,7 @@ outputs, large evidence bundles) as missing in a fresh clone; those are expected
 | `docs/ML_REPO_GUIDE.md`, `docs/ML_REPO_AGENT_PROMPT.md` | Practical workflow for compiling/adapting ML repos and AI-agent adaptation prompts |
 | `docs/MODELS.md`, `docs/KERNELS.md` | Authoritative contracts for PyTorch models and standalone kernel languages/generators |
 | `docs/COMMANDS.md` | Every CLI command, flag, and launch spec (checked against the parser by `tools/check_docs.py`) |
-| `docs/STATUS.md` | Headline table (printed by `openassembler status`), current results, known gaps (`G01`–`G51`) |
+| `docs/STATUS.md` | Headline table (printed by `openassembler status`), current results, known gaps and acceptance criteria |
 | `docs/ARCHITECTURE.md`, `docs/SM80_NOTES.md` | Compiler/runtime internals and A100 encoding/microarchitectural hardware facts |
 | `docs/RESEARCH.md` | Synthesis of experimental campaigns and 82-idea outcome ledger with evidence links |
 | `docs/DEVELOPMENT.md` | Contributor setup, automated checks, compiler/claim rules, and Homebrew release automation |

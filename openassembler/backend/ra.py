@@ -702,6 +702,14 @@ class Selector:
         key = ".".join((op, *m))
         if key in library() and not (op in ("div", "rem") and t in ("s32", "u32") and isinstance(a[2], ImmI) and 2 <= a[2].value < 2**31):
             return self.fragment(ins, key)
+        if op == "copysign":
+            # PTX takes the sign first and the magnitude second. Copy bits
+            # directly so subnormals, signed zero and NaN payloads survive.
+            dst = self.new()
+            self.emit("LOP3.LUT {d0}, {s0}, 0x80000000, {s1}, 0xe2, !PT",
+                      [dst], [self.reg32(a[1]), self.reg32(a[2])])
+            self.bind(a[0].name, dst)
+            return
         if t == "f32" and op in ("add", "sub", "mul", "fma", "mad", "min", "max", "neg", "abs"):
             return self.f32(ins)
         if t in ("u32", "s32", "b32"):

@@ -353,3 +353,49 @@ def test_cnr_skip_verify_replay_and_auto_backend_parity(tmp_path, monkeypatch, c
     assert main(["run", str(out_model), "--spec", str(spec_path)]) == 0
     assert main(["cnr", str(repo), "--out-dir", str(out_model), "--spec", str(spec_path)]) == 0
     assert seen_backends == [expected_backend, expected_backend]
+
+
+def test_preflight_uses_compiler_factory_and_isolates_repository_imports(tmp_path, capsys):
+    pytest.importorskip("torch")
+    for width in (4, 7):
+        repo = tmp_path / str(width)
+        write(repo, "src/network/__init__.py", "")
+        write(repo, "src/network/defaults.py", f"WIDTH = {width}\n")
+        write(repo, "src/network/config.py", """from __future__ import annotations
+from dataclasses import dataclass
+from .defaults import WIDTH
+@dataclass
+class Config:
+    width: int = WIDTH
+""")
+        write(repo, "src/network/model.py", """import torch
+from .config import Config
+class Net(torch.nn.Module):
+    def __init__(self, *, settings):
+        super().__init__()
+        assert isinstance(settings, Config)
+        self.layer = torch.nn.Linear(settings.width, 3)
+    def forward(self, x):
+        return self.layer(x)
+""")
+        write(repo, "openassembler.toml", f"""[model]
+entrypoint = "src/network/model.py"
+factory = "Net"
+input_shapes = [[2, {width}]]
+factory_config = {{ module = "network.config", class = "Config", as_kwarg = "settings" }}
+""")
+        assert main(["inspect", str(repo), "--preflight", "--json"]) == 0
+        fx = json.loads(capsys.readouterr().out)["preflight"]["fx_preflight"]
+        assert fx["status"] == "ok" and fx["ok"]
+
+
+def test_preflight_reports_live_capture_error_to_engineer(tmp_path, capsys):
+    pytest.importorskip("torch")
+    write(tmp_path, "model.py", """import torch
+class Net(torch.nn.Module):
+    def forward(self, x):
+        return torch.linalg.inv(x)
+example_input = torch.randn(3, 3)
+""")
+    assert main(["inspect", str(tmp_path), "--preflight"]) == 1
+    assert "inv" in capsys.readouterr().out.split("FX error:")[-1]

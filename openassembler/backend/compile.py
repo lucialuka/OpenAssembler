@@ -648,36 +648,8 @@ def _dc_replace(c, **kw):
     return dataclasses.replace(c, **kw)
 
 
-_MODEL = None
-
-
-def _load_model():
-    global _MODEL
-    if _MODEL is None:
-        import json
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent.parent
-        m = json.loads((root / "corpus" / "sm_80" / "machine_model.json").read_text())
-        lat = {c: v["fixed_min"] for c, v in m["classes"].items() if v["fixed_min"] is not None}
-        _MODEL = (lat, m["pairs"])
-    return _MODEL
-
-
 def _mined_stalls(code: list[Out], sched, join_at) -> list:
-    """Replace the fixed stall-6 with distance-to-next-dependent-consumer, using the
-    mined minimum latency of each producer class (and per-pair when known).
-    Conservative where the model has no data: falls back to 6."""
-    import sys
-    from pathlib import Path
-
-    from openassembler.emu.program import parse_insn
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
-    from mine_latency import op_class
-
-    lat, pairs = _load_model()
-    cls = [op_class(parse_insn(0, o.text, 0)) for o in code]
+    """Set fixed stalls from producer/consumer distances using the SM80 pipe latencies."""
     issue = [0]
     for i in range(1, len(code)):
         t = issue[i - 1] + 1

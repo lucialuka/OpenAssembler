@@ -121,11 +121,11 @@ and lowered to OA-generated kernels. NVIDIA tools parse CUDA C/C++ and supply th
 cubin container; every executed instruction is OpenAssembler's. See
 [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-On an A100, compiled PyTorch models train and run inference faster than
-TorchInductor/Triton in 19 of 20 measured cases (1.3–5.0×; one case is 0.95×).
-At the single-kernel level, same-source ptxas still produces faster tensor GEMMs.
-See [STATUS.md](docs/STATUS.md) and the
-[whole-model results](exp/triton_parity/RESULTS.md).
+On an A100, OpenAssembler was faster than Inductor/Triton in 23 of 24 small
+and standard model measurements from the December 7 sweep. The broader
+benchmark branch reached parity on 2 of 10 attempted large inference cases.
+Same-source ptxas remains faster on measured tensor GEMMs. [Performance results
+and open gaps](docs/STATUS.md)
 
 ## Documentation
 

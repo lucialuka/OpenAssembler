@@ -182,7 +182,7 @@ passes all 15 method/input and five graph checks. OA takes 11.01 µs versus
 14.85 µs, but matched tile64 ptxas is 8.45 µs and cuBLAS is 7.68 µs.
 A kernel-geometry win is therefore not a backend superiority claim.
 
-The [32-case role/shape sweep](a100-role-gemm_20261109T113850.802215Z.json)
+The 32-case role/shape sweep (`a100-role-gemm_20261109T113850.802215Z.json`)
 passes all 1,296 method/input and 432 graph checks. Tile64 improves 18 cases
 and regresses 14; the large-role regressions reach about 49%. The
 [independent frozen replay](a100-role-gemm_20261109T113154.637725Z.json) of the
@@ -204,7 +204,7 @@ Likewise the `mid_gqa_style` audit label does not implement GQA semantics.
 
 ## Raw-evidence inventory
 
-[`evidence-ledger.json`](evidence-ledger.json) inventories raw run hashes,
+The locally generated `evidence-ledger.json` inventories raw run hashes,
 device cohorts, actual method/input counts, recorded gates, policy/source scope
 and counter completeness. It flags the invalid pointer labels even though
 those numerical checks passed. It does not infer winners or promotions from

@@ -3,6 +3,9 @@ import hashlib
 import math
 
 RAGGED_OPS = frozenset({'embedding_bag', 'embedding_bag_grad'})
+# Keep the scalar scan for small model plans. Estimate its work from capture
+# shapes so a bundle has one stable kernel inventory for variable-length input.
+TILED_GRAD_SCAN_THRESHOLD = 1 << 30
 
 
 def ragged_domains(plan, specs):
@@ -36,6 +39,66 @@ def validate_offsets(plan, values):
             raise ValueError(f"{domain['offsets']}: EmbeddingBag offsets must start at zero, be nondecreasing within [0, {count}] and end at the token count when include_last_offset=True")
 
 
+def _tiled_bag_gradient(shapes, out, attrs):
+    """One warp owns 32 vocabulary rows and 32 columns of the dense gradient.
+
+    Lanes read the same token and update adjacent columns of its row. Each
+    column has one owner. Walking the bags and tokens in input order preserves
+    the scalar kernel's FP32 addition order, including duplicate indices.
+    """
+    from .kernels import KernelSpec, canonical
+
+    vocab, width = out
+    bags = shapes[2][0]
+    column_tiles = (width + 31) // 32
+    name = 'oa_bag_grad_' + hashlib.sha256(canonical([shapes, out, attrs])).hexdigest()[:20]
+    lines = [
+        f'.visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,'
+        '.param .u64 output,.param .u32 tokens) {',
+        '.reg .u32 %r<32>; .reg .b64 %d<12>; .reg .f32 %f<4>; .reg .pred %p<8>;',
+        '.shared .align 4 .b8 accum[4096];',
+        'ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[a2];',
+        'ld.param.u64 %d3,[output]; ld.param.u32 %r14,[tokens];',
+        'mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;',
+        f'div.u32 %r2,%r1,{column_tiles}; shl.b32 %r2,%r2,5;',  # first vocabulary row
+        f'rem.u32 %r3,%r1,{column_tiles}; mad.lo.u32 %r3,%r3,32,%r0;',  # column
+        f'setp.lt.u32 %p0,%r3,{width};',
+        'mov.u32 %r4,accum; mad.lo.u32 %r4,%r0,4,%r4;',  # lane's first shared slot
+        'mov.u32 %r5,0; mov.f32 %f0,0f00000000;',
+        'clear_rows:', 'mad.lo.u32 %r6,%r5,128,%r4; st.shared.f32 [%r6],%f0;',
+        'add.u32 %r5,%r5,1; setp.lt.u32 %p1,%r5,32; @%p1 bra clear_rows;',
+        'mov.u32 %r7,0; mov.u32 %r8,0;',  # bag and its validated start offset
+        'bags:', 'mul.wide.u32 %d4,%r7,8; add.u64 %d5,%d1,%d4;',
+    ]
+    if not attrs['include_last_offset']:
+        lines += [f'setp.eq.u32 %p1,%r7,{bags-1}; mov.u32 %r9,%r14; @%p1 bra have_end;']
+    lines += [
+        'ld.global.u64 %d6,[%d5+8]; cvt.u32.u64 %r9,%d6;',
+        'have_end:', 'setp.eq.u32 %p1,%r8,%r9; @%p1 bra next_bag;',
+        f'mad.lo.u32 %r10,%r7,{width},%r3; mul.wide.u32 %d4,%r10,4; add.u64 %d5,%d2,%d4;',
+        'mov.f32 %f0,0f00000000; @%p0 ld.global.f32 %f0,[%d5];',
+    ]
+    if attrs['mode'] == 'mean':
+        lines += ['sub.u32 %r10,%r9,%r8; cvt.rn.f32.u32 %f1,%r10; div.rn.f32 %f0,%f0,%f1;']
+    lines += [
+        'tokens_loop:', 'mul.wide.u32 %d4,%r8,8; add.u64 %d5,%d0,%d4;',
+        'ld.global.u64 %d6,[%d5]; cvt.u32.u64 %r12,%d6; sub.u32 %r12,%r12,%r2;',
+        'setp.ge.u32 %p2,%r12,32; @%p2 bra advance;',
+        'mad.lo.u32 %r6,%r12,128,%r4; ld.shared.f32 %f2,[%r6];',
+        'add.rn.f32 %f2,%f2,%f0; st.shared.f32 [%r6],%f2;',
+        'advance:', 'add.u32 %r8,%r8,1; setp.lt.u32 %p1,%r8,%r9; @%p1 bra tokens_loop;',
+        'next_bag:', f'add.u32 %r7,%r7,1; setp.lt.u32 %p1,%r7,{bags}; @%p1 bra bags;',
+        '@!%p0 bra done; mov.u32 %r5,0;',
+        'write_rows:', f'add.u32 %r18,%r2,%r5; setp.ge.u32 %p1,%r18,{vocab}; @%p1 bra done;',
+        'mad.lo.u32 %r6,%r5,128,%r4; ld.shared.f32 %f2,[%r6];',
+        f'mad.lo.u32 %r19,%r18,{width},%r3; mul.wide.u32 %d4,%r19,4; add.u64 %d5,%d3,%d4;',
+        'st.global.f32 [%d5],%f2; add.u32 %r5,%r5,1; setp.lt.u32 %p1,%r5,32; @%p1 bra write_rows;',
+        'done:', 'ret;', '}',
+    ]
+    grid = ((vocab + 31) // 32 * column_tiles, 1, 1)
+    return KernelSpec(name, 'embedding_bag_grad', shapes, out, attrs, grid, 32, '\n'.join(lines) + '\n')
+
+
 def emit_ragged_kernel(op, inputs, output, attrs=None):
     from .kernels import KernelSpec, canonical, shape_of
     attrs = dict(attrs or {})
@@ -52,6 +115,8 @@ def emit_ragged_kernel(op, inputs, output, attrs=None):
                              else shapes[2] == (bags, out[1]))
     if not valid:
         raise ValueError(f'invalid {op} shapes, dtypes or attributes')
+    if op == 'embedding_bag_grad' and math.prod(out) * shapes[0][0] >= TILED_GRAD_SCAN_THRESHOLD:
+        return _tiled_bag_gradient(shapes, out, attrs)
     width = out[1]
     name = 'oa_model_' + hashlib.sha256(canonical({'op': op, 'inputs': shapes, 'output': out, 'attrs': attrs, 'dynamic_tokens': True})).hexdigest()[:20]
     lines = [f'.visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,.param .u64 output,.param .u32 tokens) {{',

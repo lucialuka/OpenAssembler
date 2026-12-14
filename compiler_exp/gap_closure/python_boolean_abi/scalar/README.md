@@ -44,7 +44,7 @@ build metadata, deep value/native ownership and public Boolean argument binding.
 Production imports no experiments; physical byte layout and native selection are
 unchanged.
 
-The [original A100 gate](candidate-a100-20261125T074133Z.json) passes **9,600 original
+The [original A100 gate](candidate-audit.json) passes **9,600 original
 source launches** plus **960 actual public Boolean run-spec launches**. The
 independent [production audit](promotion-audit.json) checks **69,746,688 complete
 bytes** and **240 exact native word/register/frame outputs**, including every

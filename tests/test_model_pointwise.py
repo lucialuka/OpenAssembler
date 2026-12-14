@@ -110,7 +110,10 @@ class Pooled(torch.nn.Module):
         return self.head(y.flatten(1)) + bias
 
 
-@pytest.mark.parametrize("model,shape", [(Activations(), (5, 6)), (Pooled().eval(), (2, 3, 5, 6))])
+@pytest.mark.parametrize("model,shape", [
+    (Activations(), (5, 6)), (Pooled().eval(), (2, 3, 5, 6)),
+    (torch.nn.Sequential(torch.nn.BatchNorm2d(4), torch.nn.GroupNorm(2, 4)).eval(), (2, 4, 3, 3)),
+])
 def test_captured_models_match_pytorch_forward_and_autograd(model, shape):
     torch.manual_seed(3)
     x = torch.randn(shape)

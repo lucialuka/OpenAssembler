@@ -53,10 +53,12 @@ recipes, and troubleshooting), see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md).
   source repository.
 - **Preflight and scaffolding:** `inspect REPO --preflight` checks discovered contracts, traps
   (`ADAM_ZERO_GRAD_BIAS_TRAP`), unregistered `autograd.Function`s, `Dropout(p>0)`, `inplace=True`,
-  PyTorch C++ extension `.cu` files, foreign Triton/Numba kernels, hard blockers, and (when
-  `torch` is installed locally) a CPU FX trace. `init REPO [--backend modal]` writes a minimal
-  editable `openassembler.toml` (add `--scaffold-kernels` to create starter `@kernel` stubs for
-  Triton/Numba kernels).
+  PyTorch C++ extension `.cu` files, foreign Triton/Numba kernels and hard blockers. When
+  local PyTorch is available and the model contract is complete, a separate CPU process
+  traces the same factory, inputs and capture settings used by `compile`. A failing trace
+  returns an error and names the unsupported node when source information is available.
+  `init REPO [--backend modal]` writes a minimal editable `openassembler.toml`.
+  Add `--scaffold-kernels` to create starter `@kernel` stubs for Triton/Numba kernels.
 - **Overrides without editing files:** pass `--entrypoint`, `--input-shapes`, `--train`/`--infer`,
   `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`,
   `--prepare`, or `--autograd-functions` on `compile` / `cnr`.
@@ -88,7 +90,7 @@ build_backend = "modal"
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
-| `input_ranges` | `[0, 1]` each | Half-open integer range `[lo, hi)` (`0 <= lo < hi <= 2^31`) used to generate `i64` verification inputs |
+| `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`0 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
 | `math` | `fp32` | Or `f16_rne_f32_accum` (FP16-rounded matrix operands, FP32 accumulation) |
 | `mode` | `inference` | Or `training` |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
@@ -227,6 +229,14 @@ it differs from PyTorch autocast. In this mode the default `separate` packing
 needs full-tile GEMM shapes; `tensor_packing = "dual"` pads linear dimensions up
 to 512 and reuses both operand layouts per step. FP16 `bmm` supports equal
 batches through 32 and dimensions through 512.
+
+For dense `EmbeddingBag` in sum or mean mode, large gradient shapes use a
+tiled kernel selected from the shapes captured in the plan. It preserves
+the order of FP32 additions for duplicate indices. CLI verification and replay
+generate an int64 token tensor within the embedding range and sorted bag offsets
+from the saved plan. The forward pass still validates these values on the host,
+so its wall time includes synchronization. Rebuild existing bundles to adopt changed
+kernel source contracts, including the FP32 GEMM final-tile fix.
 
 Index and label checks are exact: an out-of-range embedding index or class label
 produces NaN for that row (never an out-of-bounds read) and the runtime raises

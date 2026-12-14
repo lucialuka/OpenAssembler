@@ -13,6 +13,9 @@ python exp/triton_parity/summarize.py exp/triton_parity/runs/<run>
 check per case; `OA_COVERAGE_SMOKE=1` runs `coverage_smoke.py` (new operators trained on the GPU and
 compared with the CPU reference).
 
+The wider benchmark review adds large shapes and separates branch results from
+follow-up A100 measurements. [Benchmark review](a100_review/README.md)
+
 ## Genuine A100-40GB / CUDA 13.0 (`stage3`, 2026-12-07)
 
 Colab `NVIDIA A100-SXM4-40GB` (driver `580.82.07`, CUDA `13.0.88`, PyTorch `2.14.1+cu130`, Triton `3.8.0`).

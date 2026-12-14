@@ -364,104 +364,22 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
     }
 
 
-def _optional_fx_preflight(source: Path, toml_model: dict | None, scaffolding: dict) -> dict:
-    """Run live CPU-meta FX preflight when torch and modelfront.graph.preflight_model_graph exist."""
-    try:
-        import torch  # noqa: F401
-    except ImportError:
+def _optional_fx_preflight(source, out_dir, ready):
+    """Use the compile worker in a fresh process for the CPU-only model check."""
+    from importlib.util import find_spec
+    from .modelfront.frontend import _request, load_config
+
+    if not ready:
+        return {"status": "skipped", "reason": "no complete model contract for live FX trace"}
+    if find_spec("torch") is None:
         return {"status": "skipped", "reason": "torch not installed in active Python environment"}
     try:
-        from openassembler.modelfront import graph as graph_mod
-    except Exception as exc:
-        return {"status": "skipped", "reason": f"modelfront.graph unavailable: {exc}"}
-    preflight_fn = getattr(graph_mod, "preflight_model_graph", None)
-    if not callable(preflight_fn):
-        return {"status": "skipped", "reason": "preflight_model_graph not available"}
-    cfg = dict(toml_model or {})
-    if not cfg.get("entrypoint") and scaffolding.get("entrypoint"):
-        cfg["entrypoint"] = scaffolding["entrypoint"]
-    if not cfg.get("factory") and scaffolding.get("factory"):
-        cfg["factory"] = scaffolding["factory"]
-    if not cfg.get("input_shapes") and scaffolding.get("input_shapes"):
-        cfg["input_shapes"] = scaffolding["input_shapes"]
-    if not (cfg.get("entrypoint") and cfg.get("factory") and cfg.get("input_shapes")):
-        return {"status": "skipped", "reason": "no complete entrypoint/factory/input_shapes for live FX trace"}
-    try:
-        import importlib
-        import inspect as py_inspect
-        import types
-        from openassembler.modelfront import worker
-        cfg.setdefault("seed", 7)
-        cfg.setdefault("mode", scaffolding.get("mode", "inference"))
-        cfg.setdefault("factory_args", scaffolding.get("factory_args", []))
-        cfg.setdefault("factory_kwargs", scaffolding.get("factory_kwargs", {}))
-        if not cfg.get("factory_config") and scaffolding.get("factory_config"):
-            cfg["factory_config"] = scaffolding["factory_config"]
-        sig = py_inspect.signature(preflight_fn)
-        params = list(sig.parameters)
-        if params and params[0] in ("root", "source", "repo", "path"):
-            res = preflight_fn(source, cfg)
-            return {"status": "ok", **(res if isinstance(res, dict) else {"result": res})}
-        if cfg.get("factory_config") and not cfg.get("factory_args") and not cfg.get("factory_kwargs"):
-            import hashlib
-            import importlib.util
-            fc = cfg["factory_config"]
-            fc_cls = fc.get("class")
-            fc_kw = dict(fc.get("kwargs") or {})
-            fc_mod = fc.get("module")
-            if fc_cls == "SimpleNamespace" or fc_mod == "types":
-                obj = types.SimpleNamespace(**fc_kw)
-            else:
-                ep = source / cfg["entrypoint"]
-                mod_name = fc_mod or ep.stem
-                rel_candidates = [
-                    source / f"{mod_name.replace('.', '/')}.py",
-                    source / "src" / f"{mod_name.replace('.', '/')}.py",
-                    ep.parent / f"{mod_name.rsplit('.', 1)[-1]}.py",
-                ]
-                mod_file = next((p for p in rel_candidates if p.is_file()), None)
-                if mod_file is not None:
-                    unique_name = "_oa_preflight_cfg_" + hashlib.sha256(str(mod_file.resolve()).encode()).hexdigest()[:12]
-                    spec = importlib.util.spec_from_file_location(unique_name, mod_file)
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                else:
-                    mod = importlib.import_module(mod_name)
-                cls = getattr(mod, fc_cls)
-                obj = cls(**fc_kw)
-            cfg["factory_args"] = [obj]
-            cfg["factory_config"] = None
-        model = worker._model(source, cfg)
-        dtypes = cfg.get("input_dtypes") or scaffolding.get("input_dtypes") or ["f32"] * len(cfg["input_shapes"])
-        ranges = cfg.get("input_ranges") or scaffolding.get("input_ranges") or [[0, 1]] * len(cfg["input_shapes"])
-        example_inputs = []
-        for shp, dt, rng in zip(cfg["input_shapes"], dtypes, ranges):
-            if dt == "i64":
-                example_inputs.append(torch.randint(int(rng[0]), int(rng[1]), shp, dtype=torch.long))
-            elif dt == "bool":
-                example_inputs.append(torch.ones(shp, dtype=torch.bool))
-            else:
-                example_inputs.append(torch.randn(shp, dtype=torch.float32))
-        call_kw = {}
-        has_varkw = any(p.kind == py_inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-        if "config" in sig.parameters or has_varkw:
-            call_kw["config"] = cfg
-        else:
-            if "allow_inplace" in sig.parameters:
-                val = cfg.get("allow_inplace")
-                call_kw["allow_inplace"] = bool(val if val is not None else scaffolding.get("allow_inplace", False))
-            if "dropout" in sig.parameters:
-                call_kw["dropout"] = cfg.get("dropout") or scaffolding.get("dropout") or "error"
-            if "autograd_functions" in sig.parameters:
-                call_kw["autograd_functions"] = cfg.get("autograd_functions") or scaffolding.get("autograd_functions") or "error"
-            if "math_mode" in sig.parameters:
-                call_kw["math_mode"] = cfg.get("math") or "fp32"
-            if "optimizer_name" in sig.parameters:
-                call_kw["optimizer_name"] = cfg.get("optimizer") or scaffolding.get("optimizer") or "sgd"
-        res = preflight_fn(model, tuple(example_inputs), **call_kw)
-        return {"status": "ok", **(res if isinstance(res, dict) else {"result": res})}
-    except Exception as exc:
-        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        config = load_config(source, out_dir=out_dir)
+        result = _request({"action": "preflight", "source_root": str(source), "config": config},
+                          {**config, "build_backend": "local", "build_host": None})
+        return {"status": "ok" if result["ok"] else "error", **result}
+    except (ValueError, OSError) as exc:
+        return {"status": "error", "error": str(exc)}
 
 
 def preflight_source(source: Path, out_dir: Path | None = None) -> dict:
@@ -489,7 +407,8 @@ def preflight_source(source: Path, out_dir: Path | None = None) -> dict:
 
     preflight = _static_ast_preflight(source, files, toml_model, scaffolding)
     if source.is_dir():
-        preflight["fx_preflight"] = _optional_fx_preflight(source, toml_model, scaffolding)
+        ready = report["frontend"] == "model" and report["ready_for_capture_or_compilation"]
+        preflight["fx_preflight"] = _optional_fx_preflight(source, out_dir, ready)
     else:
         preflight["fx_preflight"] = {"status": "skipped", "reason": "single-file preflight"}
     preflight["scaffolding"] = scaffolding

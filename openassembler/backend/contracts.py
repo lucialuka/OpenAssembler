@@ -54,6 +54,7 @@ def scalar_forms():
     for op in ('neg','abs','min','max'):
         for ftz in ('','ftz.'):
             add(op,ftz+'f32',2 if op in ('neg','abs') else 3)
+    add('copysign','f32',3)
     for t in ('s32','u32','b32'):
         for cmp in ('eq','ne','lt','le','gt','ge','lo','ls','hi','hs'): add('setp',cmp+'.'+t,3)
     for t in ('s64','u64'):
@@ -161,6 +162,10 @@ def validate_scalar(ins):
                 raise ContractError(f'{name}: requires a vector of {width} registers')
         elif isinstance(value,Vec):
             raise ContractError(f'{name}: scalar memory operation cannot use a vector')
+    elif ins.op == 'copysign':
+        if not isinstance(a[0], Var) or any(
+                not isinstance(x, Var) and not (isinstance(x, ImmF) and x.width == 32) for x in a[1:]):
+            raise ContractError(f'{name}: requires an FP32 result register and FP32 sources')
     elif ins.op not in ('bar','shfl'):
         if not isinstance(a[0],(Var,Vec)):
             raise ContractError(f'{name}: destination must be a register')

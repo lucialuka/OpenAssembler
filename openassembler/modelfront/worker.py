@@ -89,11 +89,14 @@ def _model(root: Path, config: dict):
                 rel_pkg = root / mod_name.replace('.', '/') / '__init__.py'
                 local_file = rel_py if rel_py.is_file() else (rel_pkg if rel_pkg.is_file() else None)
                 if local_file is not None and local_file.resolve().is_relative_to(root.resolve()):
-                    cfg_mod_name = '_oa_cfg_' + hashlib.sha256(str(local_file).encode()).hexdigest()[:12]
-                    cfg_spec = importlib.util.spec_from_file_location(cfg_mod_name, local_file)
-                    cfg_mod = importlib.util.module_from_spec(cfg_spec)
-                    sys.modules[cfg_mod_name] = cfg_mod
-                    cfg_spec.loader.exec_module(cfg_mod)
+                    # Use the same package and class identity as the model's
+                    # import. Loading a config file under a synthetic name also
+                    # breaks its relative imports.
+                    if local_file.is_relative_to(root / 'src') and mod_name.startswith('src.'):
+                        mod_name = mod_name[4:]
+                    cfg_mod = importlib.import_module(mod_name)
+                    if Path(cfg_mod.__file__).resolve() != local_file.resolve():
+                        raise ValueError(f'model configuration module {mod_name} resolved outside the requested source')
                 else:
                     cfg_mod = importlib.import_module(mod_name)
                 cfg_cls = getattr(cfg_mod, fc['class'])
@@ -187,7 +190,7 @@ def _check_training_contract(plan: dict, config: dict) -> None:
                          'derivative of its forward')
 
 
-def _examples(config: dict, iteration: int = 0):
+def _examples(config: dict, iteration: int = 0, *, plan=None):
     import torch
     generator = torch.Generator(device='cpu').manual_seed(config['seed'] + 103 * iteration)
     result=[]
@@ -196,7 +199,56 @@ def _examples(config: dict, iteration: int = 0):
         elif dtype=='i64':value=torch.randint(bounds[0],bounds[1],shape,generator=generator,dtype=torch.int64)
         else:value=torch.randint(0,2,shape,generator=generator,dtype=torch.int64).bool()
         result.append(value)
+    if plan and plan.get('ragged_domains'):
+        _ragged_examples(result, config, plan, generator)
     return result
+
+
+def _ragged_examples(examples, config, plan, generator):
+    """Generate correlated EmbeddingBag inputs for the saved model plan."""
+    import torch
+    from .kernels_ragged import validate_offsets
+
+    positions = {spec['name']: i for i, spec in enumerate(plan['inputs'])}
+    offset_groups = {}
+    bag_indices = set()
+    for domain in plan['ragged_domains']:
+        name = domain['indices']
+        bag_indices.add(name)
+        offset_groups.setdefault(domain['offsets'], []).append(
+            (examples[positions[name]].numel(), domain['include_last_offset']))
+    ranges = config.get('input_ranges', [[0, 1]] * len(examples))
+    for name in sorted(bag_indices):
+        i = positions[name]
+        lower, upper = ranges[i]
+        for domain in plan['index_domains']:
+            if domain['name'] == name:
+                lower, upper = max(lower, domain['lower']), min(upper, domain['upper'])
+        if lower >= upper:
+            raise ValueError(f"{name}: input range has no valid embedding indices")
+        examples[i] = torch.randint(lower, upper, examples[i].shape, generator=generator, dtype=torch.int64)
+    for name, domains in offset_groups.items():
+        i = positions[name]
+        count = min(tokens for tokens, _ in domains)
+        endpoints = {tokens for tokens, last in domains if last}
+        if endpoints and endpoints != {count}:
+            raise ValueError(f"{name}: shared EmbeddingBag offsets have incompatible token counts")
+        offsets = examples[i]
+        offsets[0] = 0
+        end = offsets.numel() - int(bool(endpoints))
+        offsets[1:end] = torch.randint(0, count + 1, (end - 1,), generator=generator).sort().values
+        if endpoints:
+            offsets[-1] = count
+    values = {name: examples[i] for name, i in positions.items()}
+    validate_offsets(plan, values)
+    # An input can serve multiple operators, including an offset buffer used
+    # as an index tensor elsewhere. Check its final values after both writes.
+    for domain in plan['index_domains']:
+        name = domain['name']
+        if name in offset_groups:
+            indices = values[name]
+            if bool(((indices < domain['lower']) | (indices >= domain['upper'])).any()):
+                raise ValueError(f"{name}: generated EmbeddingBag offsets violate the shared embedding index range")
 
 
 def _check(got, expected, label: str, config: dict, *, extra_atol=None) -> dict:
@@ -323,7 +375,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
         for iteration in range(config['steps']):
             if iteration and verify:
                 runtime.poison_workspace()
-            cpu = [x.requires_grad_(config['mode'] == 'training' and verify and x.dtype == torch.float32) for x in _examples(config, iteration)]
+            cpu = [x.requires_grad_(config['mode'] == 'training' and verify and x.dtype == torch.float32)
+                   for x in _examples(config, iteration, plan=plan)]
             tensors = {spec['name']: value.to('cuda') for spec, value in zip(plan['inputs'], cpu)}
             if (verify and iteration == 0 and config.get('execution', 'direct') == 'direct'
                     and any(step.get('kernel') == 'custom' for step in plan.get('steps', []))):
@@ -599,6 +652,18 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
 def process(request: dict) -> dict:
     try:
         config = request['config']
+        if request['action'] == 'preflight':
+            from .graph import preflight_model_graph
+            source = Path(request['source_root'])
+            with _cpu_capture():
+                return preflight_model_graph(
+                    _model(source, config), _examples(config),
+                    math_mode=config['math'], source_root=source, seed=config['seed'],
+                    output_key=config.get('output_key'), output_index=config.get('output_index'),
+                    allow_inplace=config['allow_inplace'], dropout=config['dropout'],
+                    autograd_functions=config.get('autograd_functions', 'error'),
+                    optimizer_name=config['optimizer_policy']['name'],
+                )
         with tempfile.TemporaryDirectory(prefix='oa-native-model-worker-') as d:
             root = Path(d)
             output = root / 'output'
@@ -711,9 +776,10 @@ def main():
     parser.add_argument('--result', type=Path, required=True)
     args = parser.parse_args()
     wrapper = Path(__file__).resolve().parents[2] / 'env/cuda.sh'
-    if wrapper.is_file():
+    request = json.loads(args.request.read_text())
+    if request['action'] != 'preflight' and wrapper.is_file():
         wrapper.chmod(wrapper.stat().st_mode | 0o100)
-    args.result.write_text(json.dumps(process(json.loads(args.request.read_text())), allow_nan=False))
+    args.result.write_text(json.dumps(process(request), allow_nan=False))
 
 
 if __name__ == '__main__':

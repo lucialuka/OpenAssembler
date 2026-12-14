@@ -188,10 +188,12 @@ def cmd_inspect(a: argparse.Namespace) -> int:
                 print(f"  blocker: {blocker}")
             fx_res = preflight.get('fx_preflight') or {}
             print(f"  fx_preflight: {fx_res.get('status', 'skipped')}" + (f" ({fx_res['reason']})" if fx_res.get('reason') else ""))
+            for error in fx_res.get('errors', []) or ([fx_res['error']] if 'error' in fx_res else []):
+                print(f"  FX error: {error}")
         print('next: ' + report['next_step'])
     if use_preflight:
         pf = report.get('preflight', {})
-        if pf.get('blockers'):
+        if pf.get('blockers') or (pf.get('fx_preflight') or {}).get('status') == 'error':
             return 1
         return 0 if (report['ready_for_capture_or_compilation'] or bool((pf.get('scaffolding') or {}).get('entrypoint'))) else 1
     return 0 if report['ready_for_capture_or_compilation'] else 1

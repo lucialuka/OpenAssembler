@@ -30,7 +30,7 @@ No backend/encoding template, vendor fallback or source execution is introduced.
   target/resource/helper-return/convergence rejection controls.
 - [Toolkit gate](oracle-probe.json): three original trees / sixty kernels accepted
   by actual ptxas; **22 raw source/cubin/listing/log identities**.
-- [A100 gate](candidate-a100-20261124T051600Z.json): **2,400 launches**, original
+- [A100 gate audit](candidate-audit.json): **2,400 launches**, original
   emitted PTX controls and four OA levels, two seeds, lengths 0/1/259/384, three
   128-thread CTAs. Exact original files/PTX/graphs/manifests/cubins/disassembly and
   full inputs/outputs remain in the hashed archive.

@@ -18,6 +18,14 @@ def spec(*shape):
     return {"shape": list(shape), "dtype": "f32"}
 
 
+class InitializedMemory(Memory):
+    """Reject global reads outside the initialized buffers in either emulator."""
+
+    def read(self, addr, n):
+        assert all(addr + offset in self.data for offset in range(n)), f"uninitialized global read at {addr:#x}"
+        return super().read(addr, n)
+
+
 def run(specification, data, *, scalar_rate=0.125, statuses=None):
     text = ".version 8.7\n.target sm_80\n.address_size 64\n" + specification.ptx
     module = parse_module(text)
@@ -31,10 +39,14 @@ def run(specification, data, *, scalar_rate=0.125, statuses=None):
     if specification.op == "sgd":
         addresses["rate"] = struct.unpack("<I", struct.pack("<f", scalar_rate))[0]
         params += struct.pack("<f", scalar_rate)
+    if specification.op in ("embedding_bag", "embedding_bag_grad"):
+        # The helper represents buffers as 32-bit words, including i64 indices.
+        addresses["tokens"] = len(data[0]) // 2
+        params += struct.pack("<I", addresses["tokens"])
     n = math.prod(specification.output)
     results = []
     for mode in ("ptx", "sass", "poisoned"):
-        memory = Memory()
+        memory = InitializedMemory()
         for i, values in enumerate(data):
             memory.write_bytes(addresses[f"a{i}"], struct.pack("<"+"f"*len(values), *values))
         memory.write_bytes(addresses["output"], b"\xa5"*(4*n+16))
@@ -93,6 +105,12 @@ def test_linear_forward_dx_dw_and_bias_gradient():
     assert run(emit_kernel("linear_dx",[spec(m,n),spec(n,k)],spec(m,k)),[gy,w])==dx
     assert run(emit_kernel("linear_dw",[spec(m,n),spec(m,k)],spec(n,k)),[gy,x])==dw
     assert run(emit_kernel("bias_grad",[spec(m,n)],spec(n)),[gy])==db
+
+
+@pytest.mark.parametrize("k", [16, 32, 33])
+def test_linear_final_k_tile_reads_only_allocated_inputs(k):
+    kernel = emit_kernel("linear", [spec(2, k), spec(3, k)], spec(2, 3))
+    assert run(kernel, [[1.0] * (2*k), [2.0] * (3*k)]) == [2.0*k] * 6
 
 
 @pytest.mark.parametrize('size', [1, 33, 112, 513, 4099])

@@ -28,9 +28,8 @@ OpenAssembler compiles PyTorch model graphs and bounded GPU kernels (typed Pytho
 | High-level mental model, verification levels, and documentation boundaries | [WIKI.md](WIKI.md) |
 | Detailed compiler architecture: frontends, IR, RA, spilling, scheduling, SM80 ISA, ELF splicing, emulator, and model runtime | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | A100 (SM80) 128-bit encoding, latencies, `HMMA` numerics, `ncu` profiles, and hardware hazards | [SM80_NOTES.md](SM80_NOTES.md) |
-| Current measured results, gap register (`G01`–`G51`), and priorities | [STATUS.md](STATUS.md) |
+| Current measured results, gap register, and priorities | [STATUS.md](STATUS.md) |
 | Experimental synthesis (Dec 7 CUDA 13.0 parity, GEMM audit, 3-task audit) and 82-idea outcome ledger | [RESEARCH.md](RESEARCH.md) |
-| Technical paper source (arXiv manuscript draft) | [paper/main.tex](paper/main.tex) |
 
 ### Contributors
 
