@@ -105,10 +105,10 @@ class CPUReference:
             elif op == "conv2d":
                 result = torch.nn.functional.conv2d(xs[0], xs[1], xs[2] if len(xs) == 3 else None,
                                                     stride=attrs["stride"], padding=attrs["padding"],
-                                                    dilation=attrs["dilation"], groups=1)
+                                                    dilation=attrs["dilation"], groups=attrs.get("groups", 1))
             elif op == "conv2d_dx":
                 result = torch.nn.grad.conv2d_input(dims, xs[1], xs[0], stride=attrs["stride"],
-                                                    padding=attrs["padding"], dilation=attrs["dilation"], groups=1)
+                                                    padding=attrs["padding"], dilation=attrs["dilation"], groups=attrs.get("groups", 1))
             elif op == "conv2d_dw" and attrs.get("splits", 1) > 1:
                 # Partial z sums the reduction terms (n, oh, ow) in chunk z.
                 splits, kh, kw = attrs["splits"], dims[-2], dims[-1]
@@ -116,12 +116,19 @@ class CPUReference:
                                                      padding=attrs["padding"], stride=attrs["stride"])
                 columns = columns.permute(1, 0, 2).reshape(columns.shape[1], -1)
                 gradient = xs[0].permute(1, 0, 2, 3).reshape(xs[0].shape[1], -1)
-                chunk = -(-gradient.shape[1] // splits)
-                result = torch.stack([self._matrix(gradient[:, z*chunk:(z+1)*chunk], columns[:, z*chunk:(z+1)*chunk].t())
-                                      for z in range(splits)]).reshape(dims)
+                terms = gradient.shape[1]
+                groups = attrs.get("groups", 1)
+                columns = columns.reshape(groups, -1, terms)
+                gradient = gradient.reshape(groups, -1, terms)
+                chunk = -(-terms // splits)
+                result = torch.stack([
+                    self._matrix(gradient[..., z*chunk:(z+1)*chunk],
+                                 columns[..., z*chunk:(z+1)*chunk].transpose(-2, -1))
+                    for z in range(splits)
+                ]).reshape(dims)
             elif op == "conv2d_dw":
                 result = torch.nn.grad.conv2d_weight(xs[1], dims, xs[0], stride=attrs["stride"],
-                                                     padding=attrs["padding"], dilation=attrs["dilation"], groups=1)
+                                                     padding=attrs["padding"], dilation=attrs["dilation"], groups=attrs.get("groups", 1))
             elif op == "bias_grad":
                 result = xs[0].sum(dim=0)
             elif op == "relu":

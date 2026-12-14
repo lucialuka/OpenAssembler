@@ -38,6 +38,46 @@ def check(driver, directory, kernel, cpu_inputs, expected, *, tokens=None):
         driver.unload(module)
 
 
+def check_grouped_convolution(driver, root):
+    cases = []
+    for channels, outputs, groups, taps, stride, padding, dilation in (
+            (6, 8, 2, 3, 2, 1, 1), (3, 6, 3, 3, 1, 2, 2), (48, 48, 48, 3, 1, 1, 1),
+            (6, 8, 2, 1, 1, 0, 1)):
+        x = torch.randint(-2, 3, (2, channels, 9, 17)).float().requires_grad_()
+        weight = torch.randint(-2, 3, (outputs, channels // groups, taps, taps)).float().requires_grad_()
+        bias = torch.arange(outputs, dtype=torch.float32)
+        attrs = {"groups": groups, "stride": (stride, stride), "padding": (padding, padding),
+                 "dilation": (dilation, dilation)}
+        y = torch.nn.functional.conv2d(x, weight, bias, **attrs)
+        dy = torch.randint(-2, 3, y.shape).float()
+        dx, dw = torch.autograd.grad(y, (x, weight), dy)
+        for op, inputs, expected in (("conv2d", (x, weight, bias), y), ("conv2d_dx", (dy, weight), dx),
+                                     ("conv2d_dw", (dy, x), dw)):
+            kernel = emit_kernel(op, [{"shape": list(t.shape)} for t in inputs],
+                                 {"shape": list(expected.shape)}, attrs)
+            check(driver, root, kernel, inputs, expected)
+            cases.append([op, list(x.shape), list(weight.shape), attrs])
+
+        # Each split owns a contiguous part of the N*OH*OW reduction.
+        splits = 3
+        columns = torch.nn.functional.unfold(x, weight.shape[-2:], dilation=dilation,
+                                              padding=padding, stride=stride)
+        terms = x.shape[0] * columns.shape[-1]
+        columns = columns.permute(1, 0, 2).reshape(groups, -1, terms)
+        grad = dy.permute(1, 0, 2, 3).reshape(groups, -1, terms)
+        partials = []
+        for z in range(splits):
+            chunk = -(-terms // splits)
+            sub = slice(z * chunk, (z + 1) * chunk)
+            partials.append((grad[..., sub] @ columns[..., sub].transpose(-2, -1)).reshape(weight.shape))
+        expected = torch.stack(partials)
+        kernel = emit_kernel("conv2d_dw", [{"shape": list(t.shape)} for t in (dy, x)],
+                             {"shape": list(expected.shape)}, {**attrs, "splits": splits})
+        check(driver, root, kernel, (dy, x), expected)
+        cases.append(["conv2d_dw_split", list(x.shape), list(weight.shape), attrs])
+    return cases
+
+
 def main():
     torch.manual_seed(19)
     torch.cuda.init()
@@ -46,6 +86,12 @@ def main():
     cases = []
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
+        cases.extend(check_grouped_convolution(driver, root))
+        for rows, width in [(7, 4097), (64, 27648)]:
+            x = torch.randint(-2, 3, (rows, width)).float()
+            kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})
+            check(driver, root, kernel, [x], x.sum(dim=1, keepdim=True))
+            cases.append(['sum_to', rows, width])
         for m, n, k in [(3, 5, 16), (33, 35, 32), (33, 35, 33), (2048, 2048, 2048)]:
             x, w = [torch.randint(-2, 3, (rows, k)).float() for rows in (m, n)]
             kernel = emit_kernel('linear', [{'shape': list(t.shape)} for t in (x, w)], {'shape': [m, n]})

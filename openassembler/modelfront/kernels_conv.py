@@ -5,7 +5,7 @@ from dataclasses import replace
 import hashlib
 import math
 
-from .kernels_general import Gather, Strided, _both, _divmod, _in_range
+from .kernels_general import Gather, Strided, _Ptx, _both, _divmod, _in_range
 
 CONV_OPS = frozenset({"conv2d", "conv2d_dx", "conv2d_dw"})
 
@@ -16,11 +16,14 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
     shapes = tuple(shape_of(spec) for spec in inputs)
     out = shape_of(output)
     attrs = dict(attrs or {})
+    groups = attrs.pop("groups", 1)
     splits = attrs.pop("splits", 1) if op == "conv2d_dw" else 1
     if op not in CONV_OPS or set(attrs) != {"stride", "padding", "dilation"}:
         raise ValueError("convolution requires a supported operator and static attributes")
     if type(splits) is not int or splits < 1:
         raise ValueError("conv2d_dw splits must be a positive integer")
+    if type(groups) is not int or groups < 1:
+        raise ValueError("convolution groups must be a positive integer")
     if any(not isinstance(attrs[key], (tuple, list)) for key in ("stride", "padding", "dilation")):
         raise ValueError("convolution attributes must be integer pairs")
     stride, padding, dilation = (tuple(attrs[key]) for key in ("stride", "padding", "dilation"))
@@ -35,7 +38,7 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
             raise ValueError("conv2d requires NCHW input and OIHW weights")
         batch, channels, height, width = shapes[0]
         output_channels, weight_channels, kh, kw = shapes[1]
-        if channels != weight_channels:
+        if channels != weight_channels * groups or output_channels % groups:
             raise ValueError("conv2d input and weight channel counts disagree")
         oh = (height + 2 * padding[0] - dilation[0] * (kh - 1) - 1) // stride[0] + 1
         ow = (width + 2 * padding[1] - dilation[1] * (kw - 1) - 1) // stride[1] + 1
@@ -47,9 +50,10 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
         if len(shapes) != 2 or len(shapes[0]) != 4 or len(shapes[1]) != 4 or len(out) != 4:
             raise ValueError("conv2d_dx requires rank-four gradient and weight tensors")
         batch, output_channels, oh, ow = shapes[0]
-        weight_outputs, channels, kh, kw = shapes[1]
+        weight_outputs, weight_channels, kh, kw = shapes[1]
+        channels = weight_channels * groups
         height, width = out[-2:]
-        if weight_outputs != output_channels or out[:2] != (batch, channels):
+        if weight_outputs != output_channels or output_channels % groups or out[:2] != (batch, channels):
             raise ValueError("conv2d_dx tensor channels disagree")
         expected = ((height + 2 * padding[0] - dilation[0] * (kh - 1) - 1) // stride[0] + 1,
                     (width + 2 * padding[1] - dilation[1] * (kw - 1) - 1) // stride[1] + 1)
@@ -64,7 +68,8 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
         weight_outputs, weight_channels, kh, kw = out[-4:]
         expected = ((height + 2 * padding[0] - dilation[0] * (kh - 1) - 1) // stride[0] + 1,
                     (width + 2 * padding[1] - dilation[1] * (kw - 1) - 1) // stride[1] + 1)
-        if (batch, output_channels, oh, ow) != (input_batch, weight_outputs, *expected) or channels != weight_channels:
+        if ((batch, output_channels, oh, ow) != (input_batch, weight_outputs, *expected)
+                or channels != weight_channels * groups or output_channels % groups):
             raise ValueError("conv2d_dw tensor shapes disagree")
 
     # Spatial arithmetic uses signed int32 coordinates before the bounds checks.
@@ -76,10 +81,71 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
 
     if splits > 1:
         attrs["splits"] = splits
+    if groups > 1:
+        attrs["groups"] = groups
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
     name = "oa_conv_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     kernel = KernelSpec(name, op, shapes, out, attrs, (1, 1, 1), 1, "")
+    if op == "conv2d" and groups > 1 and channels == groups and kh * kw <= 25:
+        return depthwise_forward(kernel)
     return implicit_gemm(kernel)
+
+
+def depthwise_forward(kernel):
+    """Map contiguous output pixels to lanes, with no shared-memory staging."""
+    g = geometry(kernel)
+    input_pixels = g["H"] * g["W"]
+    output_pixels = g["OH"] * g["OW"]
+    taps = g["KH"] * g["KW"]
+    groups = g["groups"]
+    multiplier = g["O"]
+    channels = groups * multiplier
+    elements = math.prod(kernel.output)
+    threads = 128
+    bias = len(kernel.inputs) == 3
+    params = [f".param .u64 a{i}" for i in range(len(kernel.inputs))] + [".param .u64 output"]
+    P = _Ptx()
+    P(f".visible .entry {kernel.name}({','.join(params)}) {{",
+      ".reg .b32 %r<256>; .reg .b64 %rd<256>; .reg .f32 %f<4>; .reg .pred %p<128>;",
+      "ld.param.u64 %rd0,[a0]; ld.param.u64 %rd1,[a1]; ld.param.u64 %rd2,[output];",
+      "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
+      f"mad.lo.u32 %r2,%r1,{threads},%r0;",
+      f"setp.ge.u32 %p0,%r2,{elements}; @%p0 bra done;")
+    plane, pixel = _divmod(P, "%r2", output_pixels)
+    _, channel = _divmod(P, plane, channels)
+    input_plane = plane if multiplier == 1 else _divmod(P, plane, multiplier)[0]
+    P(f"mul.lo.u32 %r3,{input_plane},{input_pixels}; mul.wide.u32 %rd3,%r3,4;",
+      f"mul.wide.u32 %rd4,{channel},{taps*4}; add.u64 %rd4,%rd4,%rd1;",
+      "add.u64 %rd3,%rd3,%rd0; mov.f32 %f0,0f00000000;")
+    out_y, out_x = _divmod(P, pixel or "0", g["OW"])
+    P(f"mul.lo.u32 %r4,{out_y},{g['sh']}; sub.s32 %r4,%r4,{g['ph']};",
+      f"mul.lo.u32 %r5,{out_x or '0'},{g['sw']}; sub.s32 %r5,%r5,{g['pw']};")
+    columns = []
+    for tap_x in range(g["KW"]):
+        coordinate = P.fresh("r")
+        P(f"add.u32 {coordinate},%r5,{tap_x*g['dw']};")
+        valid = _in_range(P, coordinate, g["W"]) if g["pw"] else None
+        columns.append((coordinate, valid))
+    for tap_y in range(g["KH"]):
+        y = P.fresh("r")
+        P(f"add.u32 {y},%r4,{tap_y*g['dh']};")
+        valid_y = _in_range(P, y, g["H"]) if g["ph"] else None
+        for tap_x, (x, valid_x) in enumerate(columns):
+            P(f"mad.lo.u32 %r6,{y},{g['W']},{x}; mul.wide.u32 %rd5,%r6,4; add.u64 %rd5,%rd5,%rd3;",
+              f"ld.global.f32 %f1,[%rd4+{(tap_y*g['KW']+tap_x)*4}];")
+            predicate = _both(P, valid_y, valid_x) if valid_x is not None else valid_y
+            if predicate is None:
+                P("ld.global.f32 %f2,[%rd5];")
+            else:
+                P(f"mov.f32 %f2,0f00000000; @{predicate} ld.global.f32 %f2,[%rd5];")
+            P("fma.rn.f32 %f0,%f2,%f1,%f0;")
+    if bias:
+        P(f"ld.param.u64 %rd6,[a2]; mul.wide.u32 %rd7,{channel},4; add.u64 %rd7,%rd7,%rd6;",
+          "ld.global.f32 %f1,[%rd7]; add.rn.f32 %f0,%f0,%f1;")
+    P("mul.wide.u32 %rd5,%r2,4; add.u64 %rd5,%rd5,%rd2; st.global.f32 [%rd5],%f0;",
+      "done: ret;", "}")
+    return replace(kernel, ptx="\n".join(P.lines) + "\n",
+                   grid=(-(-elements // threads), 1, 1), threads=threads)
 
 
 class _ConvInput(Gather):
@@ -209,7 +275,7 @@ class _GradOutputRows(Gather):
         g = self.g
         n, p = _divmod(P, k, g["OH"] * g["OW"])
         offset = P.fresh("r")
-        P(f"mad.lo.u32 {offset},{n},{g['O'] * g['OH'] * g['OW']},{p or '0'};")
+        P(f"mad.lo.u32 {offset},{n},{g['groups'] * g['O'] * g['OH'] * g['OW']},{p or '0'};")
         return offset
 
     address = _ConvWeightT.address
@@ -239,7 +305,7 @@ class _InputColumns(Gather):
         n, p = _divmod(P, k, g["OH"] * g["OW"])
         y, x = _divmod(P, p if p is not None else "0", g["OW"]) if g["OH"] * g["OW"] > 1 else ("0", "0")
         image = P.fresh("r")
-        P(f"mul.lo.u32 {image},{n},{g['C'] * g['H'] * g['W']};")
+        P(f"mul.lo.u32 {image},{n},{g['groups'] * g['C'] * g['H'] * g['W']};")
         return image, y, x or "0"
 
     def address(self, P, row, kstate):
@@ -254,13 +320,14 @@ class _InputColumns(Gather):
         return offset, valid
 
 
-def weight_gradient_splits(gradient_shape, weight_shape):
+def weight_gradient_splits(gradient_shape, weight_shape, groups=1):
     """Split-K factor that gives conv2d_dw about two CTAs per SM."""
     from .kernels_general import GEMM_TILES, SM_COUNT, choose_tile
     n, o, oh, ow = gradient_shape
     columns = math.prod(weight_shape[1:])
-    bm, bn = GEMM_TILES[choose_tile(1, o, columns)][:2]
-    tiles = math.ceil(o / bm) * math.ceil(columns / bn)
+    outputs = o // groups
+    bm, bn = GEMM_TILES[choose_tile(groups, outputs, columns)][:2]
+    tiles = groups * math.ceil(outputs / bm) * math.ceil(columns / bn)
     terms = n * oh * ow
     return max(1, min(math.ceil(2 * SM_COUNT / tiles), terms // 256))
 
@@ -270,13 +337,15 @@ def geometry(kernel):
         (n, c, h, w), (o, _, kh, kw) = kernel.inputs[:2]
         oh, ow = kernel.output[-2:]
     elif kernel.op == "conv2d_dx":
-        (n, o, oh, ow), (_, c, kh, kw) = kernel.inputs
-        h, w = kernel.output[-2:]
+        (n, o, oh, ow), (_, _, kh, kw) = kernel.inputs
+        _, c, h, w = kernel.output
     else:
         (n, o, oh, ow), (_, c, h, w) = kernel.inputs
         kh, kw = kernel.output[-2:]
     a = kernel.attrs
-    return {"N": n, "C": c, "H": h, "W": w, "O": o, "OH": oh, "OW": ow, "KH": kh, "KW": kw,
+    groups = a.get("groups", 1)
+    return {"N": n, "C": c // groups, "H": h, "W": w, "O": o // groups,
+            "OH": oh, "OW": ow, "KH": kh, "KW": kw, "groups": groups,
             "sh": a["stride"][0], "sw": a["stride"][1], "ph": a["padding"][0], "pw": a["padding"][1],
             "dh": a["dilation"][0], "dw": a["dilation"][1]}
 
@@ -291,26 +360,45 @@ def implicit_gemm(kernel, tile=None):
     """
     from .kernels_general import choose_tile, tiled_gemm
     g = geometry(kernel)
+    groups = g["groups"]
+    weight_size = g["C"] * g["O"] * g["KH"] * g["KW"]
+    pointwise = (g["KH"], g["KW"], g["sh"], g["sw"], g["ph"], g["pw"]) == (1, 1, 1, 1, 0, 0)
     if kernel.op == "conv2d":
-        batch, M, N, K = g["N"], g["O"], g["OH"] * g["OW"], g["C"] * g["KH"] * g["KW"]
-        A, B = Strided("a1", K, 1, 0, M), _ConvInput("a0", g)
+        batch, M, N, K = g["N"] * groups, g["O"], g["OH"] * g["OW"], g["C"] * g["KH"] * g["KW"]
+        A = Strided("a1", K, 1, weight_size if groups > 1 else 0, M)
+        B = Strided("a0", 1, N, K*N, N) if pointwise else _ConvInput("a0", g)
         bias = ("a2", "row") if len(kernel.inputs) == 3 else None
     elif kernel.op == "conv2d_dx":
-        batch, M, N, K = g["N"], g["C"], g["H"] * g["W"], g["O"] * g["KH"] * g["KW"]
-        A, B, bias = _ConvWeightT("a1", g), _ConvGradOutput("a0", g), None
+        batch, M, N, K = g["N"] * groups, g["C"], g["H"] * g["W"], g["O"] * g["KH"] * g["KW"]
+        group_stride = weight_size if groups > 1 else 0
+        if pointwise:
+            A, B = Strided("a1", 1, M, group_stride, M), Strided("a0", 1, N, K*N, N)
+        else:
+            A, B = _ConvWeightT("a1", g), _ConvGradOutput("a0", g)
+            A.batch_stride = group_stride
+        bias = None
     else:
         # Split-K: chunk z of the N*OH*OW reduction writes partial z of a
         # [splits, O, C, KH, KW] tensor; a following sum_to adds them in order.
         splits = kernel.attrs.get("splits", 1)
         total = g["N"] * g["OH"] * g["OW"]
-        batch, M, N, K = splits, g["O"], g["C"] * g["KH"] * g["KW"], math.ceil(total / splits)
+        batch, M, N, K = splits * groups, g["O"], g["C"] * g["KH"] * g["KW"], math.ceil(total / splits)
         A, B, bias = _GradOutputRows("a0", g), _InputColumns("a1", g), None
+        if pointwise:
+            B = _GradOutputRows("a1", {**g, "O": g["C"]})
+        if groups > 1:
+            A.batch_stride = g["O"] * g["OH"] * g["OW"]
+            B.batch_stride = g["C"] * g["H"] * g["W"]
+            B.batch_period = groups
         if splits > 1:
-            A.k_chunk = B.k_chunk = (K, total)
-            tile = tile or choose_tile(1, M, N)
+            A.k_chunk = B.k_chunk = (K, total, splits)
+            tile = tile or choose_tile(groups, M, N)
+    if groups > 1:
+        A.batch_period = groups
     for value in (batch * M * N, M * K, N * K, g["N"] * g["C"] * g["H"] * g["W"], g["N"] * g["O"] * g["OH"] * g["OW"]):
         if value >= 2**31:
             raise ValueError("convolution exceeds the 32-bit index domain of the implicit GEMM")
     params = [f"a{i}" for i in range(len(kernel.inputs))] + ["output"]
-    ptx, grid, threads = tiled_gemm(kernel.name, batch, M, N, K, A, B, tile=tile, params=params, bias=bias)
+    ptx, grid, threads = tiled_gemm(kernel.name, batch, M, N, K, A, B, tile=tile, params=params,
+                                    bias=bias, bias_groups=groups)
     return replace(kernel, ptx=ptx, grid=grid, threads=threads)

@@ -141,7 +141,7 @@ up to $2^{28}$ elements per tensor.
 | Family | Coverage |
 |---|---|
 | Matrix products | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches). One register-tiled FP32 GEMM serves every shape. |
-| Convolution | `Conv2d`: NCHW, any static stride/padding/dilation, optional bias; implicit GEMM with split-K weight gradients. Grouped and depthwise `Conv2d` run as one dense convolution per group (correct, slow for many groups). `Conv1d` via a height-1 `Conv2d` (`padding="same"` when symmetric). |
+| Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch. Small depthwise filters use a direct spatial kernel. Backward includes split-K weight gradients. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
 | Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |

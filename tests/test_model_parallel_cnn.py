@@ -107,3 +107,44 @@ def test_every_nchw_reduction_geometry_uses_a_parallel_reduction(shape, out):
     kernel = emit_kernel('sum_to', [{'shape': shape}], {'shape': out})
     assert kernel.name.split('_')[1] in ('column', 'warp', 'block')
     assert kernel.output == tuple(out) and kernel.attrs == {}
+
+
+@pytest.mark.parametrize("channels,outputs,groups,taps,geometry", [
+    (6, 8, 2, 3, attrs(stride=2)),
+    (3, 6, 3, 3, attrs(padding=2, dilation=2)),
+    (3, 3, 3, 3, attrs(padding=0)),
+    (6, 8, 2, 1, attrs(padding=0)),
+])
+def test_grouped_convolution_launches_and_gradients(channels, outputs, groups, taps, geometry):
+    torch = pytest.importorskip("torch")
+    generator = torch.Generator().manual_seed(17)
+    x = torch.randint(-3, 4, (2, channels, 5, 8), generator=generator).double().requires_grad_()
+    weight = torch.randint(-3, 4, (outputs, channels // groups, taps, taps),
+                           generator=generator).double().requires_grad_()
+    bias = torch.arange(outputs, dtype=torch.float64).requires_grad_()
+    config = {**geometry, "groups": groups}
+    y = torch.nn.functional.conv2d(x, weight, bias, **config)
+    dy = torch.randint(-2, 3, y.shape, generator=generator).double()
+    dx, dw = torch.autograd.grad(y, (x, weight), dy)
+    phases = [
+        ("conv2d", [x, weight, bias], y),
+        ("conv2d_dx", [dy, weight], dx),
+        ("conv2d_dw", [dy, x], dw),
+    ]
+    for op, inputs, expected in phases:
+        kernel = emit_kernel(op, [{"shape": list(t.shape)} for t in inputs],
+                             {"shape": list(expected.shape)}, config)
+        assert run(kernel, [t.flatten().tolist() for t in inputs]) == expected.flatten().tolist(), op
+
+    # A nondivisible split checks both the group index and the final K tail.
+    kernel = emit_kernel("conv2d_dw", [{"shape": list(t.shape)} for t in (dy, x)],
+                         {"shape": [3, *weight.shape]}, {**config, "splits": 3})
+    partials = run(kernel, [t.flatten().tolist() for t in (dy, x)])
+    assert torch.tensor(partials, dtype=torch.float64).reshape(3, *weight.shape).sum(0).equal(dw)
+
+
+def test_grouped_grid_flattens_beyond_cuda_z_limit():
+    kernel = emit_kernel("conv2d", [{"shape": [32768, 4, 1, 1]}, {"shape": [4, 2, 1, 1]}],
+                         {"shape": [32768, 4, 1, 1]}, {**attrs(padding=0), "groups": 2})
+    assert kernel.grid == (65536, 1, 1)
+    assert "%ctaid.z" not in kernel.ptx

@@ -91,6 +91,7 @@ class Strided:
     """Operand element (row, k) at ``param + (b*sb + row*rs + k*ks) * 4``."""
 
     gathers = False
+    batch_period = None
 
     def __init__(self, param, rs, ks, sb, extent):
         self.param, self.rs, self.ks, self.sb, self.extent = param, rs, ks, sb, extent
@@ -102,6 +103,8 @@ class Strided:
         base = P.fresh("rd")
         P(f"ld.param.u64 {base},[{self.param}];")
         if batch is not None and self.sb:
+            if self.batch_period is not None:
+                _, batch = _divmod(P, batch, self.batch_period)
             wide, moved = P.fresh("rd"), P.fresh("rd")
             P(f"mul.wide.u32 {wide},{batch},{self.sb*4}; add.u64 {moved},{base},{wide};")
             base = moved
@@ -194,12 +197,15 @@ class Gather:
     """
 
     gathers = True
-    k_chunk = None  # (chunk, total): split-K chunk ctaid.z covers [z*chunk, z*chunk + chunk)
+    batch_period = None
+    k_chunk = None  # (chunk, total, splits), with split index taken from the logical batch
 
     def bind(self, P, batch, ridx, kidx, origin, slots, K, BK):
         self.P, self.K, self.BK, self.kidx, self.slots, self.batch = P, K, BK, kidx, slots, batch
         base = P.fresh("rd")
         P(f"ld.param.u64 {base},[{self.param}];")
+        if batch is not None and self.batch_period is not None:
+            self.batch, batch = _divmod(P, batch, self.batch_period)
         if batch is not None and self.batch_stride:
             wide, moved = P.fresh("rd"), P.fresh("rd")
             P(f"mul.wide.u32 {wide},{batch},{self.batch_stride*4}; add.u64 {moved},{base},{wide};")
@@ -236,11 +242,11 @@ class Gather:
                     inside = P.fresh("p")
                     P(f"setp.lt.u32 {inside},{k},{K};")
                 if self.k_chunk is not None:
-                    chunk, total = self.k_chunk
+                    chunk, total, splits = self.k_chunk
                     absolute = P.fresh("r")
                     P(f"mad.lo.u32 {absolute},{self.batch},{chunk},{k};")
                     k = absolute
-                    if chunk * math.ceil(total / chunk) != total or K % BK:
+                    if chunk * splits != total or K % BK:
                         inside = _both(P, inside, _in_range(P, k, total))
                 ks[dk] = (self.k_state(P, k), inside)
             state, inside = ks[dk]
@@ -274,7 +280,7 @@ def _both(P, a, b):
     return both
 
 
-def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
+def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias_groups=1):
     """Register-tiled FP32 GEMM ``C[b] = A[b] (M x K) * B[b]^T (N x K)``.
 
     ``A`` and ``B`` gather operand tiles (row = M or N index, k = K index);
@@ -292,16 +298,32 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
     GM, GN = TM // VM, TN // VN
     LDA, LDB = BM + PAD, BN + PAD
     a_bytes, b_bytes = BK * LDA * 4, BK * LDB * 4
+    grid_x, grid_y = math.ceil(N / BN), math.ceil(M / BM)
+    flatten_batch = batch > 65535 and any(
+        getattr(operand, "batch_period", None) is not None for operand in (A, B))
     P = _Ptx()
+
+    def unpack_block_x(col, row):
+        block, tile_index = P.fresh("r"), P.fresh("r")
+        P(f"mov.u32 {block},%ctaid.x; div.u32 %r6,{block},{grid_x*grid_y};",
+          f"rem.u32 {tile_index},{block},{grid_x*grid_y};",
+          f"div.u32 {row},{tile_index},{grid_x}; rem.u32 {col},{tile_index},{grid_x};")
+
     P(f".visible .entry {name}({','.join(f'.param .u64 {x}' for x in params)}) {{",
       ".reg .b32 %r<1024>; .reg .b64 %rd<512>; .reg .f32 %f<2560>; .reg .pred %p<256>;",
-      f".shared .align 16 .b8 smem[{a_bytes + b_bytes}];",
-      "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mov.u32 %r2,%ctaid.y;",
+      f".shared .align 16 .b8 smem[{a_bytes + b_bytes}];")
+    if flatten_batch:
+        P("mov.u32 %r0,%tid.x;")
+        unpack_block_x("%r1", "%r2")
+    else:
+        P("mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mov.u32 %r2,%ctaid.y;")
+    P(
       f"mul.lo.u32 %r3,%r2,{BM}; mul.lo.u32 %r4,%r1,{BN};",  # row0, col0
       "mov.u32 %r5,smem;")
     batch_reg = None
     if batch > 1:
-        P("mov.u32 %r6,%ctaid.z;")
+        if not flatten_batch:
+            P("mov.u32 %r6,%ctaid.z;")
         batch_reg = "%r6"
 
     # Each operand tile is R x BK (R = BM or BN), stored transposed in shared
@@ -382,13 +404,18 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
     # live across gemm_loop, keeping 128x128 FP32 GEMM within 128 registers (2 CTAs/SM).
     tid, bx, by = P.fresh("r"), P.fresh("r"), P.fresh("r")
     row0, col0, tx, ty = P.fresh("r"), P.fresh("r"), P.fresh("r"), P.fresh("r")
-    P(f"mov.u32 {tid},%tid.x; mov.u32 {bx},%ctaid.x; mov.u32 {by},%ctaid.y;",
+    if flatten_batch:
+        P(f"mov.u32 {tid},%tid.x;")
+        unpack_block_x(bx, by)
+    else:
+        P(f"mov.u32 {tid},%tid.x; mov.u32 {bx},%ctaid.x; mov.u32 {by},%ctaid.y;")
+    P(
       f"mul.lo.u32 {row0},{by},{BM}; mul.lo.u32 {col0},{bx},{BN};",
       f"and.b32 {tx},{tid},{TX-1}; shr.u32 {ty},{tid},{int(math.log2(TX))};")
     output = "%rd3"
     P("ld.param.u64 %rd3,[output];")
     if batch > 1:
-        breg = "%r6" if (getattr(A, "k_chunk", None) or getattr(B, "k_chunk", None)) else P.fresh("r")
+        breg = "%r6" if (flatten_batch or getattr(A, "k_chunk", None) or getattr(B, "k_chunk", None)) else P.fresh("r")
         if breg != "%r6":
             P(f"mov.u32 {breg},%ctaid.z;")
         P(f"mul.wide.u32 %rd8,{breg},{M*N*4}; add.u64 %rd9,%rd3,%rd8;")
@@ -407,6 +434,10 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
     if bias is not None:
         param, axis = bias
         P(f"ld.param.u64 %rd2,[{param}];")
+        if bias_groups > 1:
+            _, group = _divmod(P, breg, bias_groups)
+            base = P.fresh("rd")
+            P(f"mul.wide.u32 {base},{group},{M*4}; add.u64 %rd2,%rd2,{base};")
         index, offsets, extent, full = (("%r37", col_offsets, N, full_n) if axis == "col" else
                                         ("%r36", row_offsets, M, full_m))
         P(f"mul.wide.u32 %rd5,{index},4; add.u64 %rd49,%rd5,%rd2;")
@@ -436,7 +467,7 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None):
                     P("and.pred %p2,%p2,%p3;")
                 P(f"@%p2 st.global.f32 {address},{value};")
     P("ret;", "}")
-    grid = (math.ceil(N / BN), math.ceil(M / BM), batch)
+    grid = (grid_x * grid_y * batch, 1, 1) if flatten_batch else (grid_x, grid_y, batch)
     if grid[1] > 65535 or grid[2] > 65535:
         raise ValueError("matrix product exceeds CUDA grid-y/z limits")
     return "\n".join(P.lines) + "\n", grid, T
@@ -472,8 +503,8 @@ def _warp_tree(L, reg, tmp):
         L.append(f"shfl.sync.bfly.b32 {tmp},{reg},{delta},31,0xffffffff; add.rn.f32 {reg},{reg},{tmp};")
 
 
-def block_sum(base, count, term="x", scale=1.0, threads=None):
-    """One CTA reduces ``count`` terms to a scalar; term is x or (x-y)^2.
+def block_sum(base, count, term="x", scale=1.0, threads=None, *, rows=1):
+    """One CTA reduces each row of ``count`` terms. The term is x or (x-y)^2.
 
     The CTA is sized to about four terms per thread (32..1024 threads).
     """
@@ -487,6 +518,9 @@ def block_sum(base, count, term="x", scale=1.0, threads=None):
          ".reg .b32 %r<12>; .reg .b64 %rd<8>; .reg .f32 %f<8>; .reg .pred %p<4>;",
          f".shared .align 4 .b8 partials[{warps*4}];"]
     L += [f"ld.param.u64 %rd{i},[a{i}];" for i in range(nin)]
+    if rows > 1:
+        L += ["mov.u32 %r6,%ctaid.x;", f"mul.wide.u32 %rd7,%r6,{count*4};"]
+        L += [f"add.u64 %rd{i},%rd{i},%rd7;" for i in range(nin)]
     L += ["ld.param.u64 %rd3,[output];", "mov.u32 %r0,%tid.x; mov.u32 %r1,%r0; mov.f32 %f0,0f00000000;",
           "sum_loop:", f"setp.ge.u32 %p0,%r1,{count}; @%p0 bra sum_done;",
           "mul.wide.u32 %rd4,%r1,4; add.u64 %rd5,%rd0,%rd4; ld.global.f32 %f1,[%rd5];"]
@@ -503,8 +537,10 @@ def block_sum(base, count, term="x", scale=1.0, threads=None):
     _warp_tree(L, "%f0", "%f1")
     if scale != 1.0:
         L.append(f"mul.rn.f32 %f0,%f0,{_f(scale)};")
+    if rows > 1:
+        L += ["mov.u32 %r6,%ctaid.x; mul.wide.u32 %rd7,%r6,4; add.u64 %rd3,%rd3,%rd7;"]
     L += ["setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%rd3],%f0;", "done:", "ret;", "}"]
-    return replace(base, name=name, ptx="\n".join(L) + "\n", grid=(1, 1, 1), threads=threads)
+    return replace(base, name=name, ptx="\n".join(L) + "\n", grid=(rows, 1, 1), threads=threads)
 
 
 def column_sum(base, rows, cols, warps=8, product=False):
@@ -598,6 +634,8 @@ def sum_to(base):
     kdims, kstr = [full[a] for a in kept], [strides[a] for a in kept]
     rdims, rstr = [full[a] for a in reduced], [strides[a] for a in reduced]
     if min(reduced) > max(kept):
+        if terms >= 4096:
+            return block_sum(base, terms, threads=256, rows=outputs)
         def offset(L, o, t, dst):
             L.append(f"mad.lo.u32 {dst},{o},{terms},{t};")
     else:

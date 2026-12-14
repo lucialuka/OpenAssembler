@@ -143,6 +143,13 @@ def test_sum_to_selects_a_parallel_reduction_for_every_layout(shape, out):
     assert run(kernel, [data]) == pytest.approx(expected, rel=1e-6, abs=1e-6)
 
 
+def test_wide_row_sum_uses_independent_blocks_and_reads_only_its_row():
+    width = 4097
+    kernel = emit_kernel("sum_to", [spec(2, width)], spec(2, 1))
+    assert kernel.name.startswith("oa_block_sum_") and kernel.grid == (2, 1, 1)
+    assert run(kernel, [[1.0] * width + [-2.0] * width]) == [4097.0, -8194.0]
+
+
 @pytest.mark.parametrize('bad', [[], [3, 11]])
 def test_embedding_checks_indices_on_device_without_out_of_bounds_reads(bad):
     tokens, vocab, width = 13, 9, 5

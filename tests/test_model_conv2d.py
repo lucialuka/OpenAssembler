@@ -70,7 +70,7 @@ def test_conv2d_functional_route_and_shape_contract():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"padding_mode": "reflect"}, {"padding": "same"},
+    {"padding_mode": "reflect"}, {"padding_mode": "replicate"},
 ])
 def test_unsupported_conv2d_modes_fail_during_capture(kwargs):
     class Unsupported(torch.nn.Module):
@@ -85,13 +85,40 @@ def test_unsupported_conv2d_modes_fail_during_capture(kwargs):
         capture_model(Unsupported(), (torch.ones(1, 2, 5, 5),))
 
 
+@pytest.mark.parametrize("rank,shape,kernel,padding,uses_pad", [
+    (1, (4, 13), 4, "same", True),
+    (1, (2, 4, 13), 3, "valid", False),
+    (2, (4, 6, 7), (2, 3), "same", True),
+    (2, (2, 4, 6, 7), (3, 3), "same", False),
+])
+def test_convolution_accepts_pytorch_padding_strings_and_optional_batch(rank, shape, kernel, padding, uses_pad):
+    conv = torch.nn.Conv1d if rank == 1 else torch.nn.Conv2d
+    model = torch.nn.Sequential(conv(4, 6, kernel, groups=2, padding=padding))
+    x = torch.randn(shape, requires_grad=True)
+    plan = optimize_plan(capture_model(model, (x,)))
+    assert any(step["kernel"] == "pad" for step in plan["steps"]) is uses_pad
+    assert sum(step["kernel"] == "conv2d" for step in plan["steps"]) == 1
+    prepare(plan)
+    ref = CPUReference(plan, extract_weights(model, plan))
+    y = model(x)
+    out, = plan["outputs"]
+    torch.testing.assert_close(ref.forward((x,))[out], y)
+    seed = torch.randn_like(y)
+    y.backward(seed)
+    grads = ref.backward({out: seed})
+    torch.testing.assert_close(grads["inputs"][plan["inputs"][0]["name"]], x.grad)
+    for spec in plan["parameters"]:
+        torch.testing.assert_close(grads["parameters"][spec["name"]], model.get_parameter(spec["target"]).grad)
+
+
 @pytest.mark.parametrize("attrs", [
     {"stride": 1, "padding": [0, 0], "dilation": [1, 1]},
     {"stride": [True, 1], "padding": [0, 0], "dilation": [1, 1]},
     {"stride": [0, 1], "padding": [0, 0], "dilation": [1, 1]},
     {"stride": [1, 1], "padding": [-1, 0], "dilation": [1, 1]},
     {"stride": [1, 1], "padding": [0, 0], "dilation": [0, 1]},
-    {"stride": [1, 1], "padding": [0, 0], "dilation": [1, 1], "groups": 1},
+    {"stride": [1, 1], "padding": [0, 0], "dilation": [1, 1], "groups": True},
+    {"stride": [1, 1], "padding": [0, 0], "dilation": [1, 1], "groups": 2},
 ])
 def test_conv2d_malformed_kernel_contract_rejects(attrs):
     with pytest.raises(ValueError):

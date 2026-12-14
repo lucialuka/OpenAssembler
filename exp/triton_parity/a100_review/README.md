@@ -84,9 +84,8 @@ workspace poisoning.
 
 The performance branch's repository harness was rerun on a Modal
 A100-SXM4-40GB with CUDA 12.8.1 and PyTorch 2.7.1+cu128. All three MobileNet
-inference shapes passed after the BatchNorm capture fix. The median timings
-show a growing gap as the model widens. The current grouped-convolution lowering
-builds and launches separate work for every group.
+inference shapes passed after the BatchNorm capture fix. This baseline still
+expanded grouped convolution into separate work for every group.
 
 | MobileNet case | OpenAssembler | Inductor | Inductor / OA |
 |---|---:|---:|---:|
@@ -102,6 +101,53 @@ has no Inductor timing comparison. Large ViT training passed 396 of 414 OA
 checks. The first reported differences are in AdamW-updated parameters in step
 one, with absolute differences up to 8.65e-5 among the first five failures.
 The numerical gate remains open. [Model regression results](model-regression-results.json)
+
+## Grouped convolution and wide reductions
+
+The same MobileNet fixture ran on Modal A100-SXM4-40GB with CUDA 12.8.1,
+PyTorch 2.7.1+cu128 and Triton 3.3.1. Each configuration used FP32 with TF32
+disabled, three warmups and nine samples in randomized candidate order.
+Times are median CUDA-event durations per resident-input step. Inductor's
+times in this table come from the same invocation as the final OA column.
+
+| MobileNet case | Baseline OA | Grouped and depthwise OA | Final OA | Inductor | Inductor / final OA |
+|---|---:|---:|---:|---:|---:|
+| Small inference | 551 µs | 234 µs | 151 µs | 467 µs | 3.10× |
+| Standard inference | 1,544 µs | 766 µs | 291 µs | 563 µs | 1.94× |
+| Large inference | 4,739 µs | 2,995 µs | 1,006 µs | 610 µs | 0.61× |
+| Large training | 32.60 ms | 17.30 ms | 13.25 ms | 2.99 ms | 0.23× |
+
+The compiler lowers groups together and uses a direct spatial kernel for
+small depthwise filters. The first hardware profile still showed 1.96 ms in
+two GroupNorm reduction kernels in large inference. The final implementation
+fuses the normalization within each row, uses a whole block for wide
+contiguous sums, and specializes unit-stride zero-pad 1×1 convolution. Large
+inference fell from 83 launches in the grouped-only run to 65. Its largest
+single kernel was a 126 µs wide-row normalization. Several convolution
+kernels still account for much of the remaining GPU time. The largest
+remaining training reduction accounted for 4.46 ms across 12 launches.
+
+All four cases passed their correctness checks, including 168 OA checks on
+large training, and the OA trace audit reported zero vendor compute launches.
+Compute Sanitizer passed 34 cases with zero errors. This includes 16
+convolution cases spanning grouped, depthwise, pointwise and split-K
+gradients, plus two wide sums. All six zero-TOML repository integrations
+passed. An unchanged unbatched grouped Conv2d with asymmetric
+`padding="same"` also passed public CLI preflight, compilation and replay.
+[Timing samples, checks and profiles](convolution-scaling-results.json)
+
+To rerun the table, use the original performance worktree's local
+`exp/full_ml_benchmark/` sources. Run from a directory outside both worktrees
+with the compiler revision under test first on `PYTHONPATH`.
+
+```sh
+PYTHONPATH="$OA_CHECKOUT:$BENCHMARK_CHECKOUT" \
+  python -m exp.full_ml_benchmark.repos.bench_repos \
+  --repos mobilenet_depthwise --scales small standard large --modes inference \
+  --samples 9 --warmups 3 --out-dir /tmp/oa-mobilenet-inference
+```
+
+For training, use `--scales large --modes training` and a separate output path.
 
 ## Scalar compile time
 
@@ -136,12 +182,17 @@ through the public CLI with CUDA 12.8.61. The preflight and kernel regressions
 also ran locally with CPU PyTorch. CUDA hardware tests and emulation exercise
 different failure modes.
 
-The final December 14 suite ran 5,685 tests. The local Python 3.13 run used
+The baseline December 14 suite ran 5,685 tests. The local Python 3.13 run used
 CUDA 12.8.61 tools in Colima and restored the generated SM80 probes and
 historical replay fixtures. It passed 5,679 tests and skipped the six tests
 that require an explicitly selected GPU backend. Those six tests passed
 separately on Modal A100. The distribution wheel built and ran its installed
 `status` command.
+
+After the convolution and reduction changes, the same local environment passed
+5,690 tests and skipped the six GPU-only integrations. All six passed on
+Modal A100. The single local warning is PyTorch's notice that an even filter
+with `padding="same"` may require a padded copy.
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

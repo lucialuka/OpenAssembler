@@ -274,7 +274,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   output_key=None, output_index=None):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
-    Supported operations include Linear, FP32 Conv2d with groups=1, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
+    Supported operations include Linear, FP32 convolutions, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
     affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
     rank-two through rank-four permutation and concatenation, broadcast arithmetic,
     dense int64 embeddings and Boolean/causal SDPA. Linear accepts
@@ -718,31 +718,89 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             y = emit("broadcast_add", [y, view([bias], fresh(label + "_bias", shape))], fresh(label + "_shifted", ys))
         return y
 
-    def conv2d_groups(x, weight, bias, stride, padding, dilation, groups, out, node):
-        """Grouped/depthwise convolution as one dense convolution per group."""
-        from .kernels_coverage import normalize_index
-        xs, ws = plan["buffers"][x]["shape"], plan["buffers"][weight]["shape"]
-        if xs[1] % groups or ws[0] % groups or ws[1] * groups != xs[1]:
-            fail(node, "grouped Conv2d channels must divide by groups")
-        cin, cout = xs[1] // groups, ws[0] // groups
-        if groups > 64:
-            plan.setdefault("notes", []).append(
-                f"{node.name}: grouped convolution with {groups} groups runs as {groups} separate convolutions (slow)")
-        def piece(source, axis, start, length, label):
-            full = plan["buffers"][source]["shape"]
-            key = tuple(slice(start, start + length) if i == axis else slice(None) for i in range(len(full)))
-            selected, index = normalize_index(full, key)
-            return emit("basic_slice", [source], fresh(label, selected), {"index": index})
-        outs = []
-        out_shape = plan["buffers"][out]["shape"] if out in plan["buffers"] else None
-        for g in range(groups):
-            parts = [piece(x, 1, g * cin, cin, "group_input"), piece(weight, 0, g * cout, cout, "group_weight")]
-            if bias is not None:
-                parts.append(piece(bias, 0, g * cout, cout, "group_bias"))
-            shape = [xs[0], cout, *out_shape[2:]]
-            outs.append(emit("conv2d", parts, fresh("group_output", shape),
-                             {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)}))
-        return emit("concat", outs, out, {"axis": 1})
+    def lower_convolution(op, node, module, dims, name):
+        rank = 1 if op == "conv1d" else 2
+
+        def arg(index, key, default=None):
+            return node.args[index] if len(node.args) > index else node.kwargs.get(key, default)
+
+        def spatial(value, label, minimum):
+            value = resolve(value)
+            if type(value) is int:
+                value = (value,) * rank
+            if (not isinstance(value, (tuple, list)) or len(value) != rank
+                    or any(type(i) is not int or i < minimum for i in value)):
+                fail(node, f"{op} {label} needs {rank} static integers >= {minimum}")
+            return tuple(value)
+
+        x = tensor(arg(0, "input"), node)
+        if module is None:
+            weight = tensor(arg(1, "weight"), node)
+            bias_arg = arg(2, "bias")
+            bias = tensor(bias_arg, node) if bias_arg is not None else None
+            stride, padding, dilation = arg(3, "stride", 1), arg(4, "padding", 0), arg(5, "dilation", 1)
+            groups = resolve(arg(6, "groups", 1))
+        else:
+            if module.padding_mode != "zeros":
+                fail(node, f"{op} needs zero padding mode")
+            weight = parameter(node.target + ".weight", node)
+            bias = parameter(node.target + ".bias", node) if module.bias is not None else None
+            stride, padding, dilation, groups = module.stride, module.padding, module.dilation, module.groups
+
+        inputs = [x, weight] + ([] if bias is None else [bias])
+        xshape, wshape = [plan["buffers"][v]["shape"] for v in inputs[:2]]
+        if (len(xshape) not in (rank + 1, rank + 2) or len(wshape) != rank + 2
+                or any(plan["buffers"][v]["dtype"] != "f32" for v in inputs)):
+            fail(node, f"{op} requires contiguous FP32 input and weights")
+        unbatched = len(xshape) == rank + 1
+        if unbatched:
+            xshape = [1, *xshape]
+        if type(groups) is not int or groups < 1 or xshape[1] != wshape[1] * groups or wshape[0] % groups:
+            fail(node, f"{op} channels must divide by groups")
+        if bias is not None and plan["buffers"][bias]["shape"] != [wshape[0]]:
+            fail(node, f"{op} bias must have one value per output channel")
+        stride, dilation = spatial(stride, "stride", 1), spatial(dilation, "dilation", 1)
+        padding = resolve(padding)
+        if padding == "same":
+            if any(step != 1 for step in stride):
+                fail(node, f"{op} padding='same' requires unit stride")
+            # Put only the unmatched right-hand element in a pad kernel. The
+            # convolution emitter handles the remaining symmetric padding.
+            total = [spacing * (size - 1) for size, spacing in zip(wshape[2:], dilation)]
+            extra = [value % 2 for value in total]
+            padding = tuple(value // 2 for value in total)
+        else:
+            extra = [0] * rank
+            padding = (0,) * rank if padding == "valid" else spatial(padding, "padding", 0)
+        spatial_output = [
+            (length + right + 2 * pad - spacing * (size - 1) - 1) // step + 1
+            for length, right, pad, spacing, size, step in zip(xshape[2:], extra, padding, dilation, wshape[2:], stride)
+        ]
+        expected = [xshape[0], wshape[0], *spatial_output]
+        if min(spatial_output) <= 0 or dims != expected[int(unbatched):]:
+            fail(node, f"{op} output shape disagrees with static stride, padding and dilation")
+
+        if any(extra):
+            source_shape = plan["buffers"][x]["shape"]
+            pad_attrs = [[0, 0]] * (len(source_shape) - rank) + [[0, right] for right in extra]
+            padded = [size + right for size, (_, right) in zip(source_shape, pad_attrs)]
+            x = emit("pad", [x], fresh("convolution_padding", padded), {"padding": pad_attrs, "value": 0.0})
+            xshape = [1, *padded] if unbatched else padded
+        output_shape = expected
+        if rank == 1:
+            x = view([x], fresh("conv1d_input", [*xshape[:2], 1, xshape[2]]))
+            weight = view([weight], fresh("conv1d_weight", [*wshape[:2], 1, wshape[2]]))
+            output_shape = [*expected[:2], 1, expected[2]]
+            stride, padding, dilation = (1, *stride), (0, *padding), (1, *dilation)
+        elif unbatched:
+            x = view([x], fresh("conv2d_input", xshape))
+
+        attrs = {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)}
+        if groups > 1:
+            attrs["groups"] = groups
+        output = name if output_shape == dims else fresh("convolution_output", output_shape)
+        emit("conv2d", [x, weight] + ([] if bias is None else [bias]), output, attrs)
+        return output if output == name else view([output], name)
 
     def lower_layer(op, node, module, dims, name):
         get = lambda index, key, default=None: (node.args[index] if len(node.args) > index  # noqa: E731
@@ -785,8 +843,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 eps = module.eps if module is not None else resolve(get(7, "eps", 1e-5))
             if type(groups) is not int or groups <= 0 or xs[1] % groups:
                 fail(node, "GroupNorm groups must divide the channels")
-            grouped = view([x], fresh("grouped", [xs[0], groups, math.prod(xs[1:]) // groups]))
-            y = normalized(grouped, [xs[0], groups, 1], eps, op)
+            grouped_shape = [xs[0], groups, math.prod(xs[1:]) // groups]
+            grouped = view([x], fresh("grouped", grouped_shape))
+            if 0 < eps < float("inf"):
+                # Both norms reduce a contiguous row per batch/group. Reuse
+                # the forward/backward row kernel, then apply channel affine.
+                y = emit("layernorm", [grouped], fresh("group_normalized", grouped_shape),
+                         {"epsilon": float(eps)})
+            else:
+                y = normalized(grouped, [xs[0], groups, 1], eps, op)
             y = view([y], fresh(op + "_restored", xs))
             y = affine(y, weight, bias, [1, xs[1]] + [1] * (len(xs) - 2), op)
         elif op == "batch_norm":
@@ -800,44 +865,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 "are not updated by the compiled step")
             kept = [1, xs[1]] + [1] * (len(xs) - 2)
             y = affine(normalized(x, kept, eps, "bn"), weight, bias, kept, "bn")
-        else:                                                   # conv1d, grouped conv2d
-            if module is not None:
-                weight, bias = state("weight"), state("bias")
-                stride, padding, dilation, groups = module.stride, module.padding, module.dilation, module.groups
-                if module.padding_mode != "zeros":
-                    fail(node, "convolution needs zero padding mode")
-            else:
-                weight = tensor(get(1, "weight"), node)
-                bias = tensor(get(2, "bias"), node) if get(2, "bias") is not None else None
-                stride, padding, dilation, groups = (resolve(get(3, "stride", 1)), resolve(get(4, "padding", 0)),
-                                                     resolve(get(5, "dilation", 1)), resolve(get(6, "groups", 1)))
-            if op == "conv1d":
-                one = lambda v: v[0] if isinstance(v, (tuple, list)) else v  # noqa: E731
-                kernel = plan["buffers"][weight]["shape"][2]
-                if padding == "valid":
-                    padding = 0
-                elif padding == "same":
-                    total = one(dilation) * (kernel - 1)
-                    if total % 2:
-                        fail(node, "Conv1d padding='same' with an even receptive field needs asymmetric padding")
-                    padding = total // 2
-                x4 = view([x], fresh("conv1d_input", [xs[0], xs[1], 1, xs[2]]))
-                ws = plan["buffers"][weight]["shape"]
-                w4 = view([weight], fresh("conv1d_weight", [ws[0], ws[1], 1, ws[2]]))
-                out4 = fresh("conv1d_output", [dims[0], dims[1], 1, dims[2]])
-                stride, padding, dilation = (1, one(stride)), (0, one(padding)), (1, one(dilation))
-                if groups == 1:
-                    emit("conv2d", [x4, w4] + ([] if bias is None else [bias]), out4,
-                         {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)})
-                else:
-                    conv2d_groups(x4, w4, bias, stride, padding, dilation, groups, out4, node)
-                y = out4
-            else:
-                pair = lambda v: list(v) if isinstance(v, (tuple, list)) else [v, v]  # noqa: E731
-                if isinstance(padding, str):
-                    fail(node, "grouped Conv2d needs numeric padding")
-                y = conv2d_groups(x, weight, bias, pair(stride), pair(padding), pair(dilation), groups,
-                                  fresh("grouped_conv", dims), node)
         if plan["buffers"][y]["shape"] != list(dims):
             return view([y], name)
         emit("copy", [y], name)
@@ -1332,11 +1359,12 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if op in _MASK_OPS:
             values[node] = lower_mask(op, node, dims, name)
             continue
-        if op in ("rms_norm", "group_norm", "instance_norm", "conv1d") or (
+        if op in ("conv1d", "conv2d"):
+            values[node] = lower_convolution(op, node, module, dims, name)
+            continue
+        if op in ("rms_norm", "group_norm", "instance_norm") or (
                 op == "batch_norm" and (module.training if module is not None
-                                        else resolve(node.args[5] if len(node.args) > 5 else node.kwargs.get("training", False)))) or (
-                op == "conv2d" and (module.groups if module is not None
-                                    else resolve(node.args[6] if len(node.args) > 6 else node.kwargs.get("groups", 1))) != 1):
+                                        else resolve(node.args[5] if len(node.args) > 5 else node.kwargs.get("training", False)))):
             values[node] = lower_layer(op, node, module, dims, name)
             continue
         if op in ("neg", "square", "sqrt", "rsqrt", "silu"):
@@ -1379,52 +1407,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             else:
                 expanded = [emit("broadcast_to",[value],fresh("divide_operand",dims)) if plan["buffers"][value]["shape"]!=dims else value for value in (left,right)]
                 emit("divide",expanded,name)
-            values[node] = name
-            continue
-        if op == "conv2d":
-            get_arg = lambda index, key, default=None: node.args[index] if len(node.args) > index else node.kwargs.get(key, default)
-            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
-            if module is not None:
-                weight = parameter(node.target + ".weight", node)
-                bias = parameter(node.target + ".bias", node) if module.bias is not None else None
-                raw_stride, raw_padding, raw_dilation = module.stride, module.padding, module.dilation
-                groups, padding_mode = module.groups, module.padding_mode
-            else:
-                weight = tensor(get_arg(1, "weight"), node)
-                raw_bias = get_arg(2, "bias")
-                bias = tensor(raw_bias, node) if raw_bias is not None else None
-                raw_stride = resolve(get_arg(3, "stride", 1))
-                raw_padding = resolve(get_arg(4, "padding", 0))
-                raw_dilation = resolve(get_arg(5, "dilation", 1))
-                groups = resolve(get_arg(6, "groups", 1))
-                padding_mode = "zeros"
-            def pair(value, label, allow_zero=False):
-                if type(value) is int:
-                    value = (value, value)
-                if (not isinstance(value, (tuple, list)) or len(value) != 2
-                        or any(type(part) is not int or part < (0 if allow_zero else 1) for part in value)):
-                    fail(node, f"Conv2d {label} must be a static pair of supported integers")
-                return tuple(value)
-            stride = pair(resolve(raw_stride), "stride")
-            padding = pair(resolve(raw_padding), "padding", allow_zero=True)
-            dilation = pair(resolve(raw_dilation), "dilation")
-            if type(groups) is not int or groups != 1 or padding_mode != "zeros":
-                fail(node, "native Conv2d requires groups=1 and zero padding mode")
-            xshape, wshape = plan["buffers"][x]["shape"], plan["buffers"][weight]["shape"]
-            if len(xshape) != 4 or len(wshape) != 4 or any(
-                    plan["buffers"][value]["dtype"] != "f32" for value in (x, weight, *([] if bias is None else [bias]))):
-                fail(node, "native Conv2d requires contiguous FP32 NCHW/OIHW tensors")
-            if xshape[1] != wshape[1]:
-                fail(node, "native Conv2d input and weight channels disagree")
-            expected = (xshape[0], wshape[0],
-                        (xshape[2] + 2 * padding[0] - dilation[0] * (wshape[2] - 1) - 1) // stride[0] + 1,
-                        (xshape[3] + 2 * padding[1] - dilation[1] * (wshape[3] - 1) - 1) // stride[1] + 1)
-            if min(expected[-2:]) <= 0 or dims != list(expected):
-                fail(node, "native Conv2d output shape disagrees with static stride, padding and dilation")
-            if bias is not None and plan["buffers"][bias]["shape"] != [wshape[0]]:
-                fail(node, "native Conv2d bias must have one value per output channel")
-            emit("conv2d", [x, weight] + ([] if bias is None else [bias]), name,
-                 {"stride": list(stride), "padding": list(padding), "dilation": list(dilation)})
             values[node] = name
             continue
         if op in ("sum", "mean"):
@@ -2069,7 +2051,7 @@ def _differentiate(plan, trainable):
         elif op == "conv2d":
             accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], attrs))
             from .kernels_conv import weight_gradient_splits
-            splits = weight_gradient_splits(plan["buffers"][dy]["shape"], shapes[1])
+            splits = weight_gradient_splits(plan["buffers"][dy]["shape"], shapes[1], attrs.get("groups", 1))
             if splits > 1:
                 partials = emit("conv2d_dw", [dy, args[0]], [splits, *shapes[1]], {**attrs, "splits": splits})
                 accumulate(args[1], emit("sum_to", [partials], shapes[1]))

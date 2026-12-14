@@ -57,6 +57,10 @@ def test_norm_layers_and_convolutions():
 
     plan = check(Net().train(), torch.randn(2, 3, 16))
     assert any("BatchNorm" in note for note in plan["notes"])
+    assert [step["attrs"].get("groups") for step in plan["steps"] if step["kernel"] == "conv2d"] == [None, 8, 2]
+    assert [step["attrs"]["groups"] for step in plan["backward"]["steps"]
+            if step["kernel"] == "conv2d_dw" and "groups" in step["attrs"]] == [2, 8]
+    assert sum(step["kernel"] == "layernorm" for step in plan["steps"]) == 2
 
 
 def test_functional_forms():
