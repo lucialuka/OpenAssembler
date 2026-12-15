@@ -6,14 +6,14 @@ import pytest
 from openassembler.build import generate
 from openassembler.emu.machine import Launch, Machine, Memory
 from openassembler.emu.program import load_listing
-from openassembler.modelfront.kernels_tensor_bf16 import pack
+from openassembler.modelfront.kernels_tensor_bf16 import pack, transpose_pack
 from openassembler.modelfront.precision import BF16_MATH
 from openassembler.ptx.parse import parse_module
 from tests.backend_harness import listing
 
 
-@pytest.mark.parametrize("transpose", [False, True])
-def test_bf16_pack_rounding_and_zero_padding(transpose):
+@pytest.mark.parametrize("transpose,tiled", [(False, False), (True, False), (True, True)])
+def test_bf16_pack_rounding_and_zero_padding(transpose, tiled):
     # Includes both tie directions, BF16 subnormals, signed zeros and NaNs.
     matrix = [[0x00000000, 0x80000000, 0x00008000, 0x00008001, 0x00018000],
               [0x3f808000, 0x3f818000, 0xbf808001, 0x7f7f7fff, 0x7f7f8000],
@@ -23,19 +23,22 @@ def test_bf16_pack_rounding_and_zero_padding(transpose):
                [0x7fc0, 0xffc0, 0x7f80, 0xff80, 0x0002]]
     expected = list(zip(*rounded)) if transpose else rounded
     source, output = 0x100000, 0x200000
-    stage = pack((3, 5), (7, 8), transpose, "input", "output")
+    height, width = (32, 32) if tiled else (7, 8)
+    stage = (transpose_pack((3, 5), (height, width), "input", "output") if tiled else
+             pack((3, 5), (height, width), transpose, "input", "output"))
     code, labels, *_ = generate(parse_module(stage.ptx).kernels[stage.name], "sm_80", "opt")
     memory = Memory()
     memory.write_bytes(source, struct.pack("<15I", *(value for row in matrix for value in row)))
-    memory.write_bytes(output - 8, b"\xa5" * 128)
+    output_bytes = height * width * 2
+    memory.write_bytes(output - 8, b"\xa5" * (output_bytes + 16))
     Machine(load_listing(listing(code, labels)),
-            Launch(block=(128, 1, 1), grid=tuple(stage.launch["grid"]),
+            Launch(block=(stage.launch["threads"], 1, 1), grid=tuple(stage.launch["grid"]),
                    params=struct.pack("<QQ", source, output), poison=0xDEADBEEF), memory).run()
-    for i in range(7):
-        for j in range(8):
+    for i in range(height):
+        for j in range(width):
             want = expected[i][j] if i < len(expected) and j < len(expected[i]) else 0
-            assert memory.read(output + (i * 8 + j) * 2, 2) == want
-    assert memory.read(output - 8, 8) == memory.read(output + 112, 8) == 0xa5a5a5a5a5a5a5a5
+            assert memory.read(output + (i * width + j) * 2, 2) == want
+    assert memory.read(output - 8, 8) == memory.read(output + output_bytes, 8) == 0xa5a5a5a5a5a5a5a5
 
 
 def test_bf16_odd_batched_products_and_gradients_use_rounded_operands():
@@ -55,7 +58,11 @@ def test_bf16_odd_batched_products_and_gradients_use_rounded_operands():
     plan = capture_model(Matmul(), (a, b), math_mode=BF16_MATH)
     prepare(plan)
     assert plan["contract"]["matrix_operand_dtype"] == "bf16"
-    for recipe in tensor_recipes(plan).values():
+    recipes = tensor_recipes(plan)
+    assert any("tile" in stage.signature for recipe in recipes.values() for stage in recipe.stages)
+    legacy = tensor_recipes({key: value for key, value in plan.items() if key != "bf16_kernel_policy"})
+    assert not any("tile" in stage.signature for recipe in legacy.values() for stage in recipe.stages)
+    for recipe in recipes.values():
         stage, = (stage for stage in recipe.stages if stage.gemm_plan is not None)
         assert stage.gemm_plan.dtype == "bf16" and stage.launch["grid"][2] == 35
     ref = CPUReference(plan, {})

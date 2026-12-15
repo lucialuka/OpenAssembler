@@ -6,6 +6,61 @@ import pytest
 
 from openassembler.cli import main
 from openassembler.modelfront.frontend import ModelError, load_config, resolve_model_output
+
+
+@pytest.mark.parametrize(
+    'suggestion, error',
+    [
+        ({'input_dtypes': ['bool']}, None),
+        ({'entrypoint': '../Outside.py'}, 'outside the inspected Python files'),
+        ({'factory': 'missing'}, 'factory is missing'),
+        ({'build_backend': 'ssh'}, 'unsupported fields'),
+        ({'input_shapes': [[5, 0]]}, 'positive integer shapes'),
+    ],
+)
+def test_nemotron_assists_incomplete_discovery(tmp_path, monkeypatch, suggestion, error):
+    from openassembler.modelfront import discovery_assistant, frontend
+
+    (tmp_path / 'model.py').write_text(
+        'import torch\nclass Model(torch.nn.Module):\n    def forward(self, x):\n        return x\n'
+    )
+    (tmp_path / '.env').write_text('SECRET=not-in-request\n')
+    (tmp_path / 'dataset.csv').write_text('private,data\n')
+    with pytest.raises(ModelError, match='cannot infer'):
+        load_config(tmp_path)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def read(self, limit):
+            proposal = {'entrypoint': 'model.py', 'factory': 'Model', 'input_shapes': [[5, 8]], **suggestion}
+            return json.dumps({'choices': [{'message': {'content': json.dumps(proposal)}}]}).encode()
+
+    def respond(request, timeout):
+        assert request.full_url == discovery_assistant.ENDPOINT
+        evidence = json.loads(json.loads(request.data)['messages'][1]['content'])
+        assert set(evidence['python_excerpts']) == {'model.py'}
+        return Response()
+
+    monkeypatch.setenv('NVIDIA_API_KEY', 'test-key')
+    monkeypatch.setattr(discovery_assistant, 'urlopen', respond)
+    if error:
+        with pytest.raises(ModelError, match=error):
+            frontend._load_config(tmp_path, discovery_assistant='nemotron')
+    else:
+        stages = []
+        config, report = frontend._load_config(tmp_path, discovery_assistant='nemotron', progress=stages.append)
+        assert config['input_shapes'] == [[5, 8]] and config['input_dtypes'] == ['bool']
+        assert report['assistance']['provider'] == 'nvidia'
+        assert stages[1].startswith('Connecting to NVIDIA Nemotron')
+        assert stages[-1].startswith('Validating input shapes')
+        with pytest.raises(ModelError, match='cannot infer'):
+            frontend.compile_model_repository(tmp_path, tmp_path / 'out', dry_run=True,
+                                              discovery_assistant='nemotron')
 from openassembler.repository import select_frontend
 
 

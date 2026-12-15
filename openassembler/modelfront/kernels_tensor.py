@@ -98,13 +98,16 @@ def emit_tensor_recipe(op, inputs, output, attrs=None):
     packing = attrs.pop('packing', 'separate')
     if packing not in ('separate','dual'):
         raise ValueError('tensor packing must be separate or dual')
+    bf16_policy = attrs.pop('bf16_kernel_policy', None) if mode == BF16_MATH else None
     if attrs:
         raise ValueError(f"unsupported tensor recipe attributes: {sorted(attrs)}")
     if mode == BF16_MATH:
         from .kernels_tensor_bf16 import emit_bf16_recipe
         if packing != 'separate':
             raise ValueError('BF16 matrix recipes require separate operand packing')
-        return emit_bf16_recipe(op, inputs, output)
+        if bf16_policy not in (None, 'tiled'):
+            raise ValueError("unsupported BF16 kernel policy")
+        return emit_bf16_recipe(op, inputs, output, tiled=bf16_policy == 'tiled')
     if op in ('bmm', 'bmm_dx', 'bmm_dw'):
         from .kernels_tensor_batched import emit_batched_recipe
         return emit_batched_recipe(op, inputs, output)

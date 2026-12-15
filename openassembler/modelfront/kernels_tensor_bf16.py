@@ -4,7 +4,7 @@ from dataclasses import asdict
 import hashlib
 import math
 
-from openassembler.gemm_dispatch import select_plan
+from openassembler.gemm_dispatch import policy_plan, select_plan
 from openassembler.kernels.gemm import GemmPlan, generate
 
 from .kernels import MAX_ELEMENTS, canonical, emit_kernel, shape_of
@@ -70,6 +70,62 @@ def pack(shape, padded, transpose, inp, out):
     return _conversion_stage(signature, "pack_bf16_rne", inp, out, pr * pairs, lines)
 
 
+def transpose_pack(shape, padded, inp, out):
+    """Transpose a 32×32 tile with contiguous global loads and paired stores."""
+    rows, cols = shape
+    pr, pc = padded
+    if pr < cols or pc < rows or pr % 32 or pc % 32:
+        raise ValueError("tiled BF16 transpose needs padded dimensions divisible by 32")
+    signature = {"op": "pack_bf16_rne", "shape": list(shape), "padded": list(padded),
+                 "transpose": True, "input_dtype": "f32", "output_dtype": "bf16", "tile": [32, 32, 33]}
+    name = "oa_bf16_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
+    # A warp loads adjacent FP32 columns. Rounded words occupy a shared
+    # tile with a spare column to avoid collisions when lanes read rows.
+    lines = [".version 8.7\n.target sm_80\n.address_size 64",
+             f".visible .entry {name}(.param .u64 input,.param .u64 output) {{",
+             ".reg .b32 %r<40>; .reg .b64 %d<12>; .reg .pred %p<5>;",
+             ".shared .align 4 .b8 tile[4224];",
+             "ld.param.u64 %d0,[input]; ld.param.u64 %d1,[output];",
+             "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mov.u32 %r2,%ctaid.y;",
+             "shl.b32 %r26,%r1,5; shl.b32 %r27,%r2,5; mov.u32 %r28,tile;",
+             "and.b32 %r3,%r0,31; shr.u32 %r4,%r0,5; add.u32 %r5,%r26,%r3;",
+             f"add.u32 %r6,%r27,%r4; mad.lo.u32 %r8,%r6,{cols},%r5;",
+             "mul.wide.u32 %d2,%r8,4; add.u64 %d3,%d0,%d2;",
+             "mad.lo.u32 %r9,%r4,33,%r3; mad.lo.u32 %r10,%r9,4,%r28;"]
+    if cols != pr:
+        lines.append(f"setp.lt.u32 %p0,%r5,{cols};")
+    for offset in (0, 8, 16, 24):
+        predicates = []
+        if rows != pc:
+            lines += [f"add.u32 %r11,%r6,{offset}; setp.lt.u32 %p1,%r11,{rows};"]
+            predicates.append("%p1")
+        if cols != pr:
+            predicates.append("%p0")
+        if len(predicates) == 2:
+            lines.append("and.pred %p2,%p0,%p1;")
+            predicates = ["%p2"]
+        address = f"[%d3+{offset*cols*4}]"
+        if predicates:
+            lines += ["mov.u32 %r7,0;", f"@{predicates[0]} ld.global.b32 %r7,{address};"]
+        else:
+            lines.append(f"ld.global.b32 %r7,{address};")
+        lines += [*_rne_bits("%r7", "%r20"), f"st.shared.b32 [%r10+{offset*33*4}],%r20;"]
+    # After the transpose, each thread assembles two pairs in separate
+    # output rows. All padded elements are written, including empty tiles.
+    lines += ["bar.sync 0;",
+              "and.b32 %r3,%r0,15; shl.b32 %r3,%r3,1; shr.u32 %r4,%r0,4;",
+              "mad.lo.u32 %r9,%r3,33,%r4; mad.lo.u32 %r10,%r9,4,%r28;",
+              "add.u32 %r5,%r26,%r4; add.u32 %r6,%r27,%r3;",
+              f"mad.lo.u32 %r8,%r5,{pc},%r6; mul.wide.u32 %d2,%r8,2; add.u64 %d4,%d1,%d2;"]
+    for offset in (0, 16):
+        lines += [f"ld.shared.b32 %r20,[%r10+{offset*4}]; ld.shared.b32 %r21,[%r10+{(offset+33)*4}];",
+                  "shr.u32 %r20,%r20,16; or.b32 %r22,%r20,%r21;",
+                  f"st.global.b32 [%d4+{offset*pc*2}],%r22;"]
+    lines += ["ret;", "}"]
+    return TensorStage(name, "pack_bf16_rne", (inp,), out, "\n".join(lines) + "\n",
+                       {"grid": [pr // 32, pc // 32, 1], "threads": 256, "smem": 0}, signature)
+
+
 def _rounded(shape, inp, out):
     signature = {"op": "round_bf16_f32", "shape": list(shape), "math_mode": BF16_MATH}
     lines = ["mul.wide.u32 %d2,%r2,4; add.u64 %d3,%d0,%d2; ld.global.b32 %r7,[%d3];",
@@ -92,7 +148,7 @@ def _scalar_recipe(name, signature, op, inputs, output, shapes):
     return TensorRecipe(name, op, {**signature, "implementation": "rounded_scalar"}, work, tuple(stages))
 
 
-def emit_bf16_recipe(op, inputs, output):
+def emit_bf16_recipe(op, inputs, output, *, tiled=False):
     batched = op in ("bmm", "bmm_dx", "bmm_dw")
     rank = 3 if batched else 2
     arity = (2, 3) if op == "linear" else (2,)
@@ -116,7 +172,13 @@ def emit_bf16_recipe(op, inputs, output):
         return _scalar_recipe(name, signature, op, inputs, output, shapes)
 
     plan, decision = select_plan(GemmPlan(pm, pn, pk, "bf16", tile="64x64"))
-    signature.update(plan=asdict(plan), policy=decision["policy"])
+    policy = decision["policy"]
+    # This schedule passed the whole-linear comparison as well as the
+    # isolated A100 product benchmark. Keep a tuned table choice if present.
+    if tiled and policy == "baseline" and (pm, pn, pk) == (512, 1024, 4096):
+        policy = "tile64_reuse_direct_early"
+        plan = policy_plan(plan, policy)
+    signature.update(plan=asdict(plan), policy=policy)
     # Keep GEMM entry and packed bindings keyed to the chosen CUDA geometry.
     name = "oa_bf16_product_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     work, stages, packed = {}, [], []
@@ -124,7 +186,10 @@ def emit_bf16_recipe(op, inputs, output):
     for i, ((index, trans), dims) in enumerate(zip(pairs, ((pm, pk), (pn, pk)))):
         dest = name + f"_packed{i}"
         matrix = shapes[index][-2:]
-        stage = pack(matrix, dims, trans, f"a{index}", dest)
+        if trans and tiled and min(matrix) >= 32 and batch * math.prod(matrix) >= 131072:
+            stage = transpose_pack(matrix, dims, f"a{index}", dest)
+        else:
+            stage = pack(matrix, dims, trans, f"a{index}", dest)
         if batched:
             stage = batched_stage(stage, batch, [math.prod(matrix) * 4, math.prod(dims) * 2])
         work[dest] = {"shape": [*prefix, *dims], "dtype": "bf16", "alignment": 16}

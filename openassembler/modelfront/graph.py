@@ -12,7 +12,7 @@ import math
 import operator
 from pathlib import Path
 
-from .precision import MATRIX_OPERANDS, MODEL_MATH_MODES
+from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES
 
 
 class ModelGraphError(ValueError):
@@ -465,6 +465,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                                  "master_parameter_dtype": "f32",
                                  "matrix_backward": f"straight-through input cast; dX and dW independently round both operands to {precision}",
                                  "numerical_domain": f"finite FP32 arithmetic; matrix operands must remain finite after {precision} rounding"})
+    if math_mode == BF16_MATH:
+        plan["bf16_kernel_policy"] = "tiled"
     if any(x.dtype != torch.float32 for x in example_inputs):
         plan["contract"]["input_dtype"] = "declared per input: f32, i64 indices, bool masks"
     if autograd_functions:

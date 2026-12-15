@@ -434,6 +434,73 @@ its transposed variant took about 60 µs with either method. The result points
 to transposed memory access as the larger packing cost for that shape.
 [Timing samples, precision checks and per-operation diagnostics](bf16-results.json)
 
+### BF16 packing and matrix tiling
+
+An A100 follow-up compared newly compiled kernels with the initial BF16
+implementation. A block loads a 32×32 tile from adjacent FP32 addresses,
+rounds each value and writes it to shared memory. The threads then read
+the tile in transposed order and write adjacent BF16 pairs. Both paths
+write zero padding and produce identical bits across the eleven measured
+shapes. A captured plan uses the tiled path for a transposed operand
+when both matrix dimensions reach 32 and all batches together contain at
+least 131,072 elements.
+
+| Transposed FP32 input `batch×rows×cols` | Original pack (µs) | Tiled pack (µs) |
+|---|---:|---:|
+| `1×512×4096` | 32.90 | 8.83 |
+| `1×4096×1024` | 59.39 | 17.66 |
+| `1×1024×1408` | 24.83 | 6.91 |
+| `64×128×64` | 8.19 | 4.61 |
+| `35×67×71` | 6.14 | 5.63 |
+| `1×67×71` | 2.82 | 3.33 |
+
+For `512×1024×4096`, a GEMM with direct pointer updates and address reuse
+reduced matrix-only time from 120.45 to 57.22 µs and passed the full-linear
+timing and correctness checks. The same candidate cut the bare
+`1024×1408×512` product from 22.78 to 19.71 µs. Its full linear call
+increased from 43.01 to 47.36 µs, so that shape keeps its original schedule. Both
+candidates matched the original kernels bit for bit on the isolated inputs.
+The isolated comparisons used nine randomized samples of eight launches
+from a CUDA graph. Newly captured BF16 bundles record their kernel policy
+and existing bundles can still be loaded.
+
+| Linear shape `M×N×K` | Original OA (µs) | Tuned OA (µs) | cuBLAS with conversion (µs) | Fastest tested Triton tile (µs) |
+|---|---:|---:|---:|---:|
+| `512×4096×1024` | 96.26 | 97.41 | 64.64 | 93.95 |
+| `512×1024×4096` | 177.02 | 126.72 | 77.44 | 156.42 |
+| `1024×1408×512` | 43.26 | 42.24 | 22.27 | 37.76 |
+| `257×513×129` | 16.26 | 16.38 | 13.18 | 9.47 |
+
+All linear candidates passed the same CPU reference check. OpenAssembler led
+the tested Triton tiles on the long-K shape. cuBLAS led on all four shapes.
+
+| Large inference workload | Original BF16 (µs) | Tuned BF16 (µs) | BF16 output mismatches vs. independent CPU |
+|---|---:|---:|---:|
+| Residual Regression | 363.78 | 313.34 | 72 / 3,584 |
+| Causal Decoder | 761.60 | 758.40 | 1,409,534 / 16,777,216 |
+| Llama mini LM | 2,030.72 | 2,021.38 | 3,416,472 / 4,194,304 |
+| ViT encoder | 1,927.55 | 1,929.98 | 133 / 160 |
+
+Both BF16 policies produced bit-identical outputs on all four models. All 82
+matrix operations passed when checked on the same inputs. The unchanged
+end-to-end CPU differences make these model timings diagnostic.
+
+Large Residual Regression training took 1.07 ms per step with the tuned
+BF16 kernels and 1.30 ms with the original kernels. The step includes
+forward, loss, backward and an SGD update. The first-step prediction, loss,
+gradients and updated weights matched bit for bit across both GPU variants.
+Against the independent CPU reference, the loss, gradients and updated
+weights passed the tolerance. The prediction had 72 of 3,584 elements
+outside tolerance in both variants.
+[Paired timing samples, reference checks and sanitizer cases](bf16-tiling-results.json)
+
+```bash
+for suite in linear models training; do
+  PYTHONPATH=. python exp/triton_parity/a100_review/bench_bf16.py \
+    --suite "$suite" --compare-legacy --out "/tmp/oa-bf16-$suite-paired.json"
+done
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -507,6 +574,17 @@ integrations, and 63 Compute Sanitizer kernel cases with zero errors. The new
 repository check compiles and replays an odd-shape, 35-batch PyTorch model
 with independently rounded forward and backward products. It uses three
 representative batches and the standard verification tolerances.
+
+The tiling and assisted-discovery update ran the full local suite with CUDA
+tools. Of 5,731 tests collected, 5,719 passed and eleven GPU-only cases were
+skipped locally. One invalid-output regression exposed a change in validation
+order. Restoring that order passed the affected test and all 155 accompanying
+tests in the focused rerun. All eleven A100 repository integrations passed.
+Compute Sanitizer reported zero errors across 66 cases, including a tiled
+transpose with partial tiles across two batches and the promoted long-K GEMM.
+The zero-TOML tabular regressor also passed 156 A100 checks. A mocked Nemotron
+response recovered a missing constructor contract and passed three A100
+inference checks. [Timing and test record](bf16-tiling-results.json)
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

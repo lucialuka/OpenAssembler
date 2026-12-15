@@ -13,14 +13,16 @@ from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
-def check(driver, directory, kernel, values, expected, *, tokens=None):
-    source = directory / (kernel.name + '.ptx')
-    source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
-                      '.version 8.7\n.target sm_80\n.address_size 64\n' + kernel.ptx)
-    output = directory / kernel.name
-    if not output.is_dir():
-        assert compile_paths(source, output, Options(no_sass=True)).rc == 0
-    module = driver.load((output / 'cubin' / (kernel.name + '.cubin')).read_bytes())
+def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None):
+    if cubin is None:
+        source = directory / (kernel.name + '.ptx')
+        source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
+                          '.version 8.7\n.target sm_80\n.address_size 64\n' + kernel.ptx)
+        output = directory / kernel.name
+        if not output.is_dir():
+            assert compile_paths(source, output, Options(no_sass=True)).rc == 0
+        cubin = output / 'cubin' / (kernel.name + '.cubin')
+    module = driver.load(cubin.read_bytes())
     try:
         fn = driver.function(module, kernel.name)
         inputs = [value.cuda() for value in values]
@@ -32,7 +34,7 @@ def check(driver, directory, kernel, values, expected, *, tokens=None):
         for poison in poisons:
             actual.fill_(poison)
             torch.cuda.synchronize()
-            driver.launch(fn, kernel.grid, (kernel.threads, 1, 1), args)
+            driver.launch(fn, kernel.grid, (kernel.threads, 1, 1), args, smem=getattr(kernel, 'smem', 0))
             torch.cuda.synchronize()
             # Inputs to this gate are binary fractions. Bag sizes in mean
             # mode can still require a rounded division.
@@ -95,6 +97,36 @@ def check_grouped_convolution(driver, root):
     return cases
 
 
+def check_bf16_tiles(driver, root):
+    from openassembler.modelfront.kernels_tensor import TensorRecipe, build_tensor_kernels
+    from openassembler.modelfront.kernels_tensor_batched import batched_stage
+    from openassembler.modelfront.kernels_tensor_bf16 import emit_bf16_recipe, transpose_pack
+
+    x = torch.randn(2, 65, 97)
+    stage = transpose_pack((65, 97), (128, 128), 'a0', 'output')
+    stage = batched_stage(stage, 2, [65 * 97 * 4, 128 * 128 * 2])
+    expected = torch.zeros(2, 128, 128, dtype=torch.bfloat16)
+    expected[:, :97, :65] = x.transpose(-1, -2)
+    kernel = SimpleNamespace(name=stage.name, ptx=stage.ptx, output=tuple(expected.shape),
+                             grid=stage.launch['grid'], threads=stage.launch['threads'])
+    check(driver, root, kernel, (x,), expected.view(torch.int16))
+    cases = [['pack_bf16_rne_batch', [2, 65, 97], [2, 128, 128]]]
+    m, n, k = 512, 1024, 4096
+    a = torch.randint(-4, 5, (m, k)).to(torch.bfloat16)
+    b = torch.randint(-4, 5, (n, k)).to(torch.bfloat16)
+    recipe = emit_bf16_recipe('linear', [{'shape': [m, k]}, {'shape': [n, k]}], {'shape': [m, n]},
+                             tiled=True)
+    stage, = (stage for stage in recipe.stages if stage.gemm_plan is not None)
+    assert recipe.signature['policy'] == 'tile64_reuse_direct_early'
+    record = build_tensor_kernels(root, [TensorRecipe(recipe.name, recipe.op, {}, {}, (stage,))],
+                                  sass_listings=False)[stage.name]
+    kernel = SimpleNamespace(name=stage.name, output=(m, n), grid=stage.launch['grid'],
+                             threads=stage.launch['threads'], smem=stage.launch['smem'])
+    check(driver, root, kernel, (a, b), a.float() @ b.float().T, cubin=root / record['module'])
+    cases.append(['bf16_gemm', m, n, k, recipe.signature['policy']])
+    return cases
+
+
 def main():
     torch.manual_seed(19)
     torch.cuda.init()
@@ -104,8 +136,8 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         cases.extend(check_grouped_convolution(driver, root))
-        from openassembler.modelfront.kernels_tensor_bf16 import pack
-        for transpose in (False, True):
+        from openassembler.modelfront.kernels_tensor_bf16 import pack, transpose_pack
+        for transpose, tiled in ((False, False), (True, False), (True, True)):
             bits = [0, 0x80000000, 0x00008000, 0x00008001, 0x00018000, 0x3f808000,
                     0x3f818000, 0xbf808001, 0x7f7f7fff, 0x7f7f8000, 0x7fc12345,
                     0xff800001, 0x7f800000, 0xff800000, 0x00018001]
@@ -114,13 +146,16 @@ def main():
                                    0x7f80, 0x7fc0, -64, 0x7f80, -128, 2], dtype=torch.int16).reshape(3, 5)
             if transpose:
                 values = values.T
-            expected = torch.zeros((7, 8), dtype=torch.int16)
+            padded = (32, 32) if tiled else (7, 8)
+            expected = torch.zeros(padded, dtype=torch.int16)
             expected[:values.shape[0], :values.shape[1]] = values
-            stage = pack((3, 5), (7, 8), transpose, 'a0', 'output')
-            kernel = SimpleNamespace(name=stage.name, ptx=stage.ptx, output=(7, 8),
+            stage = (transpose_pack((3, 5), padded, 'a0', 'output') if tiled else
+                     pack((3, 5), padded, transpose, 'a0', 'output'))
+            kernel = SimpleNamespace(name=stage.name, ptx=stage.ptx, output=padded,
                                      grid=stage.launch['grid'], threads=stage.launch['threads'])
             check(driver, root, kernel, (x,), expected)
-            cases.append(['pack_bf16_rne', [3, 5], [7, 8], transpose])
+            cases.append(['pack_bf16_rne', [3, 5], list(padded), transpose, tiled])
+        cases.extend(check_bf16_tiles(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

@@ -7,7 +7,6 @@ import random
 import statistics
 import tempfile
 
-from openassembler.modelfront.autograd import compile_model
 from openassembler.modelfront.graph import capture_model, extract_weights
 from openassembler.modelfront.kernels import build_bundle, tensor_recipes
 from openassembler.modelfront.optimization import optimize_plan
@@ -83,7 +82,7 @@ def matrix_checks(torch, plan, weights, runtime, reference):
     return results
 
 
-def native_models(torch, root):
+def native_models(torch, root, compare_legacy=False):
     from exp.full_ml_benchmark.repos.bench_repos import get_workload
 
     for name in MODELS:
@@ -91,12 +90,17 @@ def native_models(torch, root):
         model, inputs, _ = spec["make_case"](spec["seed"])
         model.eval()
         device_values = tuple(x.cuda() for x in inputs)
-        checks, calls = {}, {}
+        checks, calls, outputs = {}, {}, {}
         with ExitStack() as resources:
-            for math_mode in ("fp32", BF16_MATH):
+            variants = [(mode, mode) for mode in ("fp32", BF16_MATH)]
+            if compare_legacy:
+                variants.append(("bf16_legacy", BF16_MATH))
+            for variant, math_mode in variants:
                 plan = optimize_plan(capture_model(model, inputs, math_mode=math_mode, dropout="eval"))
+                if variant == "bf16_legacy":
+                    plan.pop("bf16_kernel_policy", None)
                 weights = extract_weights(model, plan)
-                destination = root / name / math_mode
+                destination = root / name / variant
                 build_bundle(plan, weights, destination, cache=False, sass_listings=False)
                 runtime = resources.enter_context(Runtime.load(destination))
                 output = plan["loss_output"]
@@ -104,18 +108,67 @@ def native_models(torch, root):
                 expected = reference.forward(inputs)[output]
                 actual = runtime.forward(device_values)[output]
                 runtime.synchronize()
-                checks[math_mode] = {**compare(torch, actual, expected), "tensor_recipes": len(tensor_recipes(plan))}
-                if math_mode == BF16_MATH:
-                    checks[math_mode]["matrix_checks"] = matrix_checks(torch, plan, weights, runtime, reference)
-                calls[math_mode] = lambda runtime=runtime: runtime.forward(device_values)
+                outputs[variant] = actual.cpu()
+                checks[variant] = {**compare(torch, actual, expected), "tensor_recipes": len(tensor_recipes(plan))}
+                if variant == BF16_MATH:
+                    checks[variant]["matrix_checks"] = matrix_checks(torch, plan, weights, runtime, reference)
+                calls[variant] = lambda runtime=runtime: runtime.forward(device_values)
                 for _ in range(3):
-                    calls[math_mode]()
+                    calls[variant]()
                 runtime.synchronize()
             timings, orders = measure(torch, calls)
-        yield {"case": name, "config": spec["config"], "checks": checks, "gpu_us": timings, "sample_orders": orders}
+        row = {"case": name, "config": spec["config"], "checks": checks, "gpu_us": timings, "sample_orders": orders}
+        if compare_legacy:
+            row["bf16_bitwise_equal"] = torch.equal(outputs[BF16_MATH].view(torch.int32),
+                                                   outputs["bf16_legacy"].view(torch.int32))
+        yield row
 
 
-def linear_cases(torch, root):
+def training_cases(torch, root, compare_legacy=False):
+    from exp.full_ml_benchmark.repos.bench_repos import get_workload
+
+    spec = get_workload("residual_regression", "large")
+    model, inputs, target = spec["make_case"](spec["seed"])
+    plan = optimize_plan(capture_model(model, inputs, math_mode=BF16_MATH))
+    weights = extract_weights(model, plan)
+    expected = CPUReference(plan, weights)
+    gold = expected.train_step(inputs, target, spec["lr"])
+    device_inputs, device_target = tuple(x.cuda() for x in inputs), target.cuda()
+    variants = {BF16_MATH: plan}
+    if compare_legacy:
+        legacy = dict(plan)
+        legacy.pop("bf16_kernel_policy", None)
+        variants["bf16_legacy"] = legacy
+    checks, snapshots, calls = {}, {}, {}
+    with ExitStack() as resources:
+        for variant, candidate in variants.items():
+            destination = root / variant
+            build_bundle(candidate, weights, destination, cache=False, sass_listings=False)
+            runtime = resources.enter_context(Runtime.load(destination))
+            calls[variant] = lambda runtime=runtime: runtime.train_step(device_inputs, device_target, spec["lr"])
+            result = calls[variant]()
+            runtime.synchronize()
+            tensors = {key: (result[key], gold[key]) for key in ("loss", "prediction")}
+            for name, param in runtime.weights.items():
+                tensors[f"weight:{name}"] = (param, expected.weights[name])
+            for group in ("inputs", "parameters"):
+                for name, grad in result["gradients"][group].items():
+                    tensors[f"grad:{group}:{name}"] = (grad, gold["gradients"][group][name])
+            checks[variant] = {key: compare(torch, actual, wanted) for key, (actual, wanted) in tensors.items()}
+            snapshots[variant] = {key: actual.cpu().view(torch.int32) for key, (actual, _) in tensors.items()}
+            for _ in range(3):
+                calls[variant]()
+            runtime.synchronize()
+        timings, orders = measure(torch, calls)
+    row = {"case": spec["case"], "config": spec["config"], "checks": checks, "gpu_us": timings,
+           "sample_orders": orders}
+    if compare_legacy:
+        row["bf16_bitwise_equal"] = {key: torch.equal(value, snapshots["bf16_legacy"][key])
+                                     for key, value in snapshots[BF16_MATH].items()}
+    yield row
+
+
+def linear_cases(torch, root, compare_legacy=False):
     import triton
     from exp.ml_suite.engines import Blas
     from exp.triton_parity.a100_review.bf16_triton import linear
@@ -131,7 +184,9 @@ def linear_cases(torch, root):
         vendor_output = torch.empty_like(output)
         destination = root / f"linear_{m}_{n}_{k}"
         # Runtime.forward owns all production packing and padding work.
-        compile_model(model, x, destination, math_mode=BF16_MATH, sass_listings=False)
+        plan = optimize_plan(capture_model(model, x, math_mode=BF16_MATH))
+        weights = extract_weights(model, plan)
+        build_bundle(plan, weights, destination, sass_listings=False)
         with ExitStack() as resources:
             runtime = resources.enter_context(Runtime.load(destination))
             cublas = Blas()
@@ -156,11 +211,22 @@ def linear_cases(torch, root):
             variants = {"oa": oa, "cublas_ready": cublas_ready, "cublas_cast": cublas_cast,
                         **{f"triton_{bm}x{bn}": (lambda bm=bm, bn=bn: triton_call(bm, bn))
                            for bm, bn in ((32, 64), (64, 64), (64, 128))}}
+            oa_runtimes = {"oa": runtime}
+            if compare_legacy:
+                legacy_plan = dict(plan)
+                legacy_plan.pop("bf16_kernel_policy", None)
+                legacy = destination.with_name(destination.name + "_legacy")
+                build_bundle(legacy_plan, weights, legacy, sass_listings=False)
+                oa_runtimes["oa_legacy"] = resources.enter_context(Runtime.load(legacy))
+                legacy_runtime = oa_runtimes["oa_legacy"]
+                legacy_runtime._initialize(a.device)
+                legacy_runtime._graph_capable = False
+                variants["oa_legacy"] = lambda: legacy_runtime.forward((a,))[legacy_runtime.plan["loss_output"]]
             graphs, checks = {}, {}
             for name, call in variants.items():
                 checks[name] = compare(torch, call(), expected)
                 if not checks[name]["mismatches"]:
-                    graphs[name] = capture(torch, call, runtime if name == "oa" else None)
+                    graphs[name] = capture(torch, call, oa_runtimes.get(name))
             timings, orders = measure(torch, {name: graph.replay for name, (graph, _) in graphs.items()}, graph=True)
             graphs.clear()
         yield {"case": [m, n, k], "checks": checks, "gpu_us": timings, "sample_orders": orders}
@@ -170,7 +236,9 @@ if __name__ == "__main__":
     import torch
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("linear", "models"), required=True)
+    suites = {"linear": linear_cases, "models": native_models, "training": training_cases}
+    parser.add_argument("--suite", choices=suites, required=True)
+    parser.add_argument("--compare-legacy", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     torch.manual_seed(43)
@@ -182,8 +250,8 @@ if __name__ == "__main__":
     report = {"gpu": torch.cuda.get_device_name(), "torch": torch.__version__,
               "samples": SAMPLES, "repetitions": REPEATS, "suite": args.suite, "results": []}
     with tempfile.TemporaryDirectory(prefix="oa-bf16-") as workspace, torch.no_grad():
-        bench = linear_cases if args.suite == "linear" else native_models
-        for row in bench(torch, Path(workspace)):
+        bench = suites[args.suite]
+        for row in bench(torch, Path(workspace), args.compare_legacy):
             report["results"].append(row)
             print(json.dumps(row), flush=True)
             args.out.write_text(json.dumps(report, indent=2) + "\n")

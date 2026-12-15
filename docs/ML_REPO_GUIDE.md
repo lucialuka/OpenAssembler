@@ -27,6 +27,44 @@ zero-config repositories (tiny GPT, ResNet, MHA+GQA transformer, HuggingFace-sty
 PyTorch C++ CUDA extension repo) live in
 [`compiler_exp/repo_adaptation/corpus/`](../compiler_exp/repo_adaptation/corpus/).
 
+### Compilation progress
+
+`compile` and `cnr` print the current stage as it starts. The messages cover
+repository discovery, input shapes and data types, CPU model capture and
+gradient derivation, native A100 compilation, optional verification, and
+bundle publication. Worker stages appear on local, SSH, and Modal builds.
+The saved `model-build-report.json` gives worker timings after the build.
+
+### Assisted model discovery
+
+Try the usual compile command first. The tabular residual regressor builds
+without a TOML file because its Python sources identify the factory,
+`[32, 16]` FP32 input, MSE loss, and SGD. Its shipped TOML also specifies a
+cosine learning-rate schedule. Keep that setting if you want to reproduce
+the configured training run. If local discovery cannot resolve a
+model contract from the available evidence, you can opt in to NVIDIA Nemotron.
+Set `NVIDIA_API_KEY` in the client environment and run:
+
+```bash
+openassembler cnr my_repo --discovery-assistant nemotron --verify --backend modal
+```
+
+This flag allows the client to send static discovery observations, relative
+file names, and the first 6,000 bytes of up to eight selected Python files
+to NVIDIA. There is no API call when local discovery succeeds or during a dry
+run. The API key stays on the client. The default model is Nemotron 3.5
+Lightning. Set `OPENASSEMBLER_NEMOTRON_MODEL` to another model ID available to
+your NVIDIA API account. [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer)
+
+Nemotron can propose an existing Python factory, finite constructor arguments,
+and input shapes and data types. OpenAssembler checks the proposal before CPU
+capture and builds the same native artifact format. Your explicit CLI options,
+TOML fields, and supplied batch take precedence. After a successful assisted
+build, review `output/inferred-openassembler.toml` and
+`output/model-discovery.json` for the exact contract and its provenance.
+Use `--example-batch` with `--verify` to test your own data. Reuse the inferred
+TOML when you want the same contract on later builds.
+
 **Contents**
 
 1. [What OpenAssembler does with a repository](#part-1-what-openassembler-does-with-a-repository)
@@ -431,6 +469,17 @@ most often:
 | `optimizer`, `learning_rate`, `clip_grad_norm`, `lr_schedule` | `sgd`, `0.01`, none, none | `sgd`/`adam`/`adamw`; pure-OA `clip_grad_norm` (direct execution); `lr_schedule` (`constant`/`linear`/`cosine`/`step`, `step_size >= 1`) |
 | `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum` or `bf16_rne_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
 | `build_backend`, `host`, `gpu`, `budget`, `requirements`, `custom_ops` | `auto`, –, `A100-40GB`, `900`, detected, none | Target backend, pip packages not statically importable, and `[[model.custom_ops]]` tables ([6E](#6e-calling-your-kernels-from-the-model)) |
+
+### Matrix precision
+
+Start with the default FP32 policy. On A100, pass
+`--model-math bf16_rne_f32_accum` or set `math = "bf16_rne_f32_accum"`
+in `[model]` to round the inputs of linear and matrix products to BF16
+while keeping model inputs, weights, outputs and optimizer state in FP32.
+Use `--example-batch` with `--verify` to check representative data.
+The performance benefit and numerical difference depend on the model.
+Recompile an existing BF16 bundle to pick up new kernel selections.
+[BF16 semantics and A100 measurements](MODELS.md#numerics)
 
 ### Loss and optimizer
 

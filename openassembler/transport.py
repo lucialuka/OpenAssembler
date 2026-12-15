@@ -66,7 +66,7 @@ def runtime_files(*, native: bool = False) -> dict[str, bytes]:
 
 
 def ssh_request(host: str, request: Path, result: Path, runtime: bytes,
-                module: str, budget: float) -> None:
+                module: str, budget: float, *, live: bool = False) -> None:
     """Run one JSON worker on an existing Linux host, returning its result file.
 
     Remote directories are unique per invocation. Failed cleanup must not hide
@@ -78,10 +78,11 @@ def ssh_request(host: str, request: Path, result: Path, runtime: bytes,
         raise TransportError('SSH transport needs ssh and scp on this machine')
     opts = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20']
 
-    def call(cmd, *, timeout=120):
+    def call(cmd, *, timeout=120, stream=False):
         try:
             return subprocess.run(cmd, check=True, timeout=timeout, text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                  stdout=None if stream else subprocess.PIPE,
+                                  stderr=None if stream else subprocess.STDOUT)
         except subprocess.TimeoutExpired:
             raise TransportError(f'SSH transport to {host} timed out after {timeout:g}s') from None
         except subprocess.CalledProcessError as exc:
@@ -101,8 +102,9 @@ def ssh_request(host: str, request: Path, result: Path, runtime: bytes,
         command = (f'cd {q(rdir)} && python3 -c {q(setup)} && '
                    f'timeout {budget + 60:g}s python3 -m {q(module)} '
                    f'--request {q(request.name)} --result {q(result.name)}')
-        completed = call(['ssh', *opts, destination, command], timeout=budget + 120)
-        print(completed.stdout, end='')
+        completed = call(['ssh', *opts, destination, command], timeout=budget + 120, stream=live)
+        if not live:
+            print(completed.stdout, end='')
         call(['scp', '-q', *opts, f'{host}:{rdir}/{result.name}', str(result)])
     finally:
         try:

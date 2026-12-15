@@ -270,6 +270,12 @@ operands then use native FP32 FMA. Batched products can exceed 32 equal batches
 within the graph and CUDA launch limits. Convolution and the rest of the graph
 keep their existing FP32 arithmetic.
 
+New BF16 bundles record their kernel policy in the captured plan. Large
+transposed operands use a 32×32 shared-memory tile that combines BF16 conversion
+and transposition. The policy also uses a measured A100 GEMM schedule for
+the padded `512×1024×4096` shape. Existing BF16 bundles keep their original
+kernel selections when loaded. Recompile to use the faster kernels.
+
 ```bash
 openassembler cnr my_repo --infer --model-math bf16_rne_f32_accum --verify
 ```

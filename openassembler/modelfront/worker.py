@@ -691,6 +691,10 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
 
 
 def process(request: dict) -> dict:
+    def stage(message):
+        if request.get('progress'):
+            print(f'[openassembler] {message}', file=sys.stderr, flush=True)
+
     try:
         config = request['config']
         from .example_batches import load_batches
@@ -713,6 +717,7 @@ def process(request: dict) -> dict:
             root = Path(d)
             output = root / 'output'
             if request['action'] == 'compile':
+                stage('Unpacking repository sources on the build worker')
                 worker_started = time.perf_counter()
                 source = root / 'source'
                 blob = base64.b64decode(request['source'], validate=True)
@@ -721,12 +726,15 @@ def process(request: dict) -> dict:
                 from openassembler.modelfront.graph import capture_model, extract_weights
                 from openassembler.modelfront.kernels import build_bundle
                 started = time.perf_counter()
+                stage('Constructing the model on CPU')
                 model = _model(source, config)
                 factory_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
+                stage('Preparing tensors with the declared shapes and data types')
                 examples = _batch_inputs(batches[0]) if batches else _examples(config)
                 examples_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
+                stage('Capturing the model graph and deriving gradients')
                 with _cpu_capture():
                     plan = capture_model(
                         model,
@@ -750,12 +758,14 @@ def process(request: dict) -> dict:
                 _check_example_targets(batches, plan, config)
                 from .optimization import optimize_plan
                 started = time.perf_counter()
+                stage('Planning graph storage and kernel execution')
                 plan = optimize_plan(plan, storage_views=config.get('storage_views', True),
                                      reuse_storage=config.get('reuse_storage', False))
                 if config.get('tensor_packing','separate') != 'separate':
                     plan['tensor_packing'] = config['tensor_packing']
                 planning_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
+                stage('Building or reusing native A100 kernels')
                 cache_dir=__import__('os').environ.get('OPENASSEMBLER_MODEL_CACHE')
                 build_bundle(plan,extract_weights(model, plan),output,
                              sass_listings=config.get('sass_listings', True),cache_dir=cache_dir)
@@ -776,6 +786,7 @@ def process(request: dict) -> dict:
                 discovery_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
                 if native:
+                    stage('Compiling repository CUDA, PTX and Python kernels')
                     from openassembler.build import Options, compile_paths
                     compiled = compile_paths(source, output / 'repository-native',
                                              Options(fallback=None, verify=bool(request.get('verify'))))
@@ -789,6 +800,8 @@ def process(request: dict) -> dict:
                         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
                 repository_build_ms = (time.perf_counter()-started)*1000
                 started = time.perf_counter()
+                if request.get('verify'):
+                    stage('Verifying A100 execution against the CPU reference')
                 report = _run(output, config, True, source, batches=batches) if request.get('verify') else {
                     'passed': True, 'verified': False, 'backend': 'openassembler',
                     'native_kernels': len(plan['steps']), 'source_native_files': len(native),
@@ -805,6 +818,7 @@ def process(request: dict) -> dict:
                     report['notes'] = [*list(plan['notes']), *list(report.get('notes', []))]
                 report['compile_stage_scope'] = 'non-overlapping worker-local phases; validation includes GPU work only when requested; excludes request transport, remote startup/wait, final report/archive publication; cache and source timings are nested inside native_bundle_and_weights'
                 report['model_bundle_cache']={key:value for key,value in cache_result.items() if key!='native_ledger'}
+                stage('Packaging the model and build report')
                 (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))
                 files = {p.relative_to(output).as_posix(): p.read_bytes() for p in output.rglob('*')
                          if p.is_file() and p.name != 'writer.lock'}

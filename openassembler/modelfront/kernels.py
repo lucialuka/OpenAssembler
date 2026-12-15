@@ -273,14 +273,24 @@ def tensor_specs(plan):
     return specs
 
 
-def tensor_recipes(plan, specs=None):
+def _tensor_options(plan):
     mode = plan.get("math", "fp32")
     packing = plan.get('tensor_packing','separate')
     if packing not in ('separate','dual') or packing=='dual' and mode!=FP16_MATH:
         raise ValueError('dual tensor packing requires explicit f16_rne_f32_accum math')
     if mode not in MODEL_MATH_MODES:
         raise ValueError(f"unsupported native model numerical policy: {mode}")
-    if mode == "fp32":
+    attrs = {"math_mode": mode, "packing": packing}
+    if "bf16_kernel_policy" in plan:
+        if mode != BF16_MATH or plan["bf16_kernel_policy"] != "tiled":
+            raise ValueError("BF16 kernel policy 'tiled' requires BF16 model math")
+        attrs["bf16_kernel_policy"] = "tiled"
+    return attrs
+
+
+def tensor_recipes(plan, specs=None):
+    options = _tensor_options(plan)
+    if options["math_mode"] == "fp32":
         return {}
     from .kernels_tensor import emit_tensor_recipe
     specs = specs or tensor_specs(plan)
@@ -290,7 +300,7 @@ def tensor_recipes(plan, specs=None):
     for step in ([] if composed else plan.get("steps", [])) + plan.get("backward", {}).get("steps", []):
         if step["kernel"] in ("linear", "linear_dx", "linear_dw", "bmm", "bmm_dx", "bmm_dw"):
             recipe = emit_tensor_recipe(step["kernel"], [specs[x] for x in step["inputs"]],
-                                        specs[step["output"]], {"math_mode":mode,"packing":packing})
+                                        specs[step["output"]], options)
             recipes[recipe.name] = recipe
     if composed:
         recipe = tensor_projection.recipe()
@@ -338,6 +348,7 @@ def prepare(plan):
     aliases = validate_aliases(plan)
     validate_storage(plan)
     recipes = tensor_recipes(plan, specs)
+    tensor_options = _tensor_options(plan) if recipes else None
     available = {s["name"] for s in plan.get("inputs", []) + plan.get("parameters", [])}
     steps = []
     kernels = {}
@@ -377,7 +388,7 @@ def prepare(plan):
             if recipes and step["kernel"] in ("linear", "linear_dx", "linear_dw", "bmm", "bmm_dx", "bmm_dw"):
                 from .kernels_tensor import emit_tensor_recipe
                 recipe = emit_tensor_recipe(step["kernel"], [specs[x] for x in names], specs[output],
-                                            {"math_mode":plan["math"],"packing":plan.get('tensor_packing','separate')})
+                                            tensor_options)
                 steps.append({**step, "phase": phase, "entry":recipe.name, "tensor":True})
             else:
                 kernels[kernel.name] = kernel

@@ -296,6 +296,7 @@ These options are also accepted by `cnr`.
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
+| `--discovery-assistant nemotron` | Off | Ask NVIDIA for a model contract when local discovery is incomplete. Requires `NVIDIA_API_KEY` and sends selected Python excerpts from the client. Available on `compile`, `compiler`, and `cnr`. [Model discovery](ML_REPO_GUIDE.md#assisted-model-discovery) |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
 | `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, or `bf16_rne_f32_accum` for model matrix products. The rounded modes keep FP32 accumulation and storage. |

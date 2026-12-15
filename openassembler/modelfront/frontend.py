@@ -27,6 +27,10 @@ class ModelError(ValueError):
     pass
 
 
+def compile_stage(message):
+    print(f'[openassembler] {message}', file=sys.stderr, flush=True)
+
+
 def _print_report(report, path):
     """Keep normal CLI output small; retain complete verification/profiling JSON."""
     device = report.get('device', {})
@@ -43,7 +47,35 @@ def _print_report(report, path):
 def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list | None = None,
                 out_dir: Path | None = None, overrides: dict | None = None,
                 example_batch: ExampleBatch | None = None) -> dict:
+    config, _ = _load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
+                             overrides=overrides, example_batch=example_batch)
+    return config
+
+
+def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, overrides=None,
+                 example_batch=None, progress=None, discovery_assistant=None):
     path = Path(root) / 'openassembler.toml'
+    report = None
+
+    def discover(entry, shapes):
+        from .discovery import discover_model
+        if progress:
+            progress('Discovering the model entrypoint, input shapes and data types')
+        files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
+        try:
+            result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
+        except ValueError as exc:
+            raise ModelError(str(exc)) from None
+        if discovery_assistant == 'nemotron' and not result['ready']:
+            from .discovery_assistant import AssistError, assist
+            try:
+                result = assist(Path(root).resolve(), files, result, entrypoint=entry,
+                                input_shapes=shapes, progress=progress)
+            except AssistError as exc:
+                reason = result.get('error') or 'Model discovery was incomplete'
+                raise ModelError(f'{reason}. Nemotron discovery: {exc}') from None
+        return result
+
     ov = {k: v for k, v in (overrides or {}).items() if v is not None}
     eff_ep = entrypoint if entrypoint is not None else ov.get('entrypoint')
     eff_shapes = input_shapes if input_shapes is not None else ov.get('input_shapes')
@@ -65,18 +97,13 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         explicit_model = dict(raw_model)
         complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
         if not complete_toml:
-            from .discovery import discover_model
-            files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
             disc_ep = eff_ep
             if disc_ep is None and isinstance(explicit_model.get('entrypoint'), str):
                 ep_s = explicit_model['entrypoint']
                 fac_s = explicit_model.get('factory')
                 disc_ep = f'{ep_s}:{fac_s}' if (isinstance(fac_s, str) and ':' not in ep_s) else ep_s
             disc_shapes = eff_shapes if eff_shapes is not None else explicit_model.get('input_shapes')
-            try:
-                report = discover_model(root, files, entrypoint=disc_ep, input_shapes=disc_shapes)
-            except ValueError as exc:
-                raise ModelError(str(exc)) from None
+            report = discover(disc_ep, disc_shapes)
             if report['ready'] and isinstance(report.get('model'), dict):
                 discovered = dict(report['model'])
                 if 'optimizer' in explicit_model and explicit_model['optimizer'] != discovered.get('optimizer'):
@@ -89,12 +116,7 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         else:
             model = explicit_model
     else:
-        from .discovery import discover_model
-        files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
-        try:
-            report = discover_model(root, files, entrypoint=eff_ep, input_shapes=eff_shapes)
-        except ValueError as exc:
-            raise ModelError(str(exc)) from None
+        report = discover(eff_ep, eff_shapes)
         if not report['ready']:
             choices = ', '.join(f'{x["entrypoint"]}:{x["factory"]}' for x in report['candidates'][:12])
             raise ModelError((report['error'] or 'no Python model entrypoint found')
@@ -149,6 +171,8 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         raise ModelError('model.input_shapes must be a nonempty array of positive integer shapes')
     if any(math.prod(shape) > 2**28 for shape in shapes):
         raise ModelError('model input exceeds the bounded native model element limit')
+    if progress:
+        progress('Validating input shapes, data types and the numerical policy')
     dtypes=model.get('input_dtypes',['f32']*len(shapes))
     if not isinstance(dtypes,list) or len(dtypes)!=len(shapes) or any(t not in ('f32','i64','bool') for t in dtypes):
         raise ModelError('model.input_dtypes must declare f32, i64 or bool for each input')
@@ -300,7 +324,7 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         raise ModelError('model.gpu must be a nonempty string')
     if type(values['budget']) not in (int, float) or not 30 <= values['budget'] <= 1800:
         raise ModelError('model.budget must be in [30, 1800] seconds')
-    return values
+    return values, report
 
 
 def verification_failure(report: dict, config: dict, out_dir: Path | None = None) -> ModelError:
@@ -362,6 +386,9 @@ def _request(request: dict, config: dict) -> dict:
     if kind == 'auto':
         import platform
         kind = 'local' if platform.system() == 'Linux' else 'modal'
+    live = request.get('progress', False)
+    if live:
+        compile_stage(f'Starting the {kind} model build worker')
     with tempfile.TemporaryDirectory(prefix='oa-model-request-') as d:
         req, res = Path(d) / 'request.json', Path(d) / 'result.json'
         req.write_text(json.dumps(request, allow_nan=False))
@@ -370,7 +397,7 @@ def _request(request: dict, config: dict) -> dict:
             # Replay re-derives frozen tensor recipe/source contracts. Ship the
             # same checked compiler data on both actions, without running codegen.
             ssh_request(host, req, res, pack(runtime_files(native=True)),
-                        'openassembler.modelfront.worker', budget)
+                        'openassembler.modelfront.worker', budget, **({'live': True} if live else {}))
         else:
             if kind == 'modal':
                 from openassembler.runner import modal_ready
@@ -385,6 +412,7 @@ def _request(request: dict, config: dict) -> dict:
             else:
                 raise ModelError(f'unsupported model transport {kind}')
             env = dict(os.environ)
+            env.pop('NVIDIA_API_KEY', None)
             env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
             if request['action'] == 'preflight':
                 env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -396,11 +424,11 @@ def _request(request: dict, config: dict) -> dict:
                     print(f"model worker packages: {', '.join(extra)}")
                     env['OA_MODEL_PIP'] = '\n'.join(extra)
             try:
-                done = subprocess.run(command, env=env, text=True, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, timeout=budget + 300)
+                done = subprocess.run(command, env=env, text=True, stdout=None if live else subprocess.PIPE,
+                                      stderr=None if live else subprocess.STDOUT, timeout=budget + 300)
             except subprocess.TimeoutExpired:
                 raise ModelError(f'native model {request["action"]} exceeded its {budget:g}s budget') from None
-            if request['action'] != 'preflight':
+            if not live and request['action'] != 'preflight':
                 print(done.stdout, end='')
             if done.returncode and not res.is_file():
                 raise ModelError(f'native model worker failed (exit {done.returncode})')
@@ -425,19 +453,27 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                              budget: float | None = None, verify: bool = False,
                              dry_run: bool = False, no_sass: bool = False,
                              entrypoint: str | None = None, input_shapes: list | None = None,
-                             overrides: dict | None = None, example_batches=None, **unused) -> int:
+                             overrides: dict | None = None, example_batches=None,
+                             discovery_assistant=None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
-    paths = tuple(Path(path) for path in (example_batches or ()))
-    example, example_request = _example_request(paths)
-    config = load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
-                         overrides=overrides, example_batch=example)
-    inferred = not (root / 'openassembler.toml').is_file()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
+    if discovery_assistant not in (None, 'nemotron'):
+        raise ModelError('discovery assistant must be nemotron')
+    source_inside_output = root.is_relative_to(out_dir)
+    compile_stage('Reading the model configuration and example batches')
+    if dry_run and discovery_assistant:
+        compile_stage('Using local discovery for the dry run')
+    paths = tuple(Path(path) for path in (example_batches or ()))
+    example, example_request = _example_request(paths)
+    config, inferred_report = _load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
+                                           overrides=overrides, example_batch=example, progress=compile_stage,
+                                           discovery_assistant=None if dry_run or source_inside_output else discovery_assistant)
+    if source_inside_output:
+        raise ModelError('model source must be outside the output directory')
+    inferred = not (root / 'openassembler.toml').is_file()
     if no_sass:
         config['sass_listings'] = False
-    if root.is_relative_to(out_dir):
-        raise ModelError('model source must be outside the output directory')
     if backend and backend != 'auto':
         config['build_backend'], config['build_host'] = resolve_backend(backend, host)
     elif host:
@@ -449,28 +485,26 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             raise ModelError('native model budget must be in [30,1800] seconds')
         config['budget'] = budget
     print(f'native model: {root / config["entrypoint"]}:{config["factory"]}, '
-          f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only')
+          f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only',
+          flush=True)
     if inferred:
         kind_label = 'training model' if config['mode'] == 'training' else 'forward model'
-        print(f'auto-discovered {kind_label}; exact input shapes={config["input_shapes"]}. '
-              'Host training loops, objectives, optimizers and extension launches are not compiled.')
+        print(f'auto-discovered {kind_label} with input shapes={config["input_shapes"]} '
+              f'and data types={config["input_dtypes"]}', flush=True)
     if dry_run:
         print(f'dry run: would capture on CPU, emit OA cubins and publish {out_dir}; nothing was run')
         return 0
     from openassembler.torchfront.frontend import project_files, source_digest
+    compile_stage('Collecting repository sources for compilation')
     files = project_files(root, out_dir, exclude=paths)
-    inferred_report = None
-    if inferred:
-        from .discovery import discover_model
-        inferred_report = discover_model(root, [root / name for name in files],
-                                         entrypoint=entrypoint,
-                                         input_shapes=example.shapes if example is not None else input_shapes)
-    result = _request({'action': 'compile', 'config': config, 'verify': verify,
+    digest = source_digest(files)
+    result = _request({'action': 'compile', 'config': config, 'verify': verify, 'progress': True,
                        'source_root': str(root),
-                       'source_digest': source_digest(files),
+                       'source_digest': digest,
                        'source': base64.b64encode(pack(files)).decode(), **example_request}, config)
     if result.get('report', {}).get('passed') is False:
         raise verification_failure(result['report'], config, out_dir)
+    compile_stage('Validating and publishing the compiled model bundle')
     artifacts = base64.b64decode(result['artifacts'], validate=True)
     # Validate in isolation before publishing. The model artifact tree owns its
     # output directory; unrelated native builds and user files are never retired.
@@ -487,9 +521,9 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
         metadata = json.loads(metadata_path.read_text())
         if (metadata.get('schema') != 1 or metadata.get('backend') != 'openassembler'
                 or metadata.get('source_root') != str(root) or metadata.get('config') != config
-                or metadata.get('source_digest') != source_digest(files)):
+                or metadata.get('source_digest') != digest):
             raise ModelError('worker model metadata differs from its source/configuration request')
-        if inferred:
+        if inferred or (inferred_report or {}).get('assistance'):
             from .discovery import config_text
             (staging / 'inferred-openassembler.toml').write_text(config_text(config))
             (staging / 'model-discovery.json').write_text(json.dumps(inferred_report, indent=2) + '\n')

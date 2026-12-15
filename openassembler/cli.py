@@ -83,6 +83,9 @@ def _model_overrides(a: argparse.Namespace) -> dict:
 def _frontend_choice(src: Path, out_dir: Path | None, requested: str, *,
                      entrypoint=None, input_shapes=None, model_overrides: bool = False):
     from openassembler.repository import select_frontend
+    if requested != 'native' and src.is_dir():
+        from openassembler.modelfront.frontend import compile_stage
+        compile_stage('Scanning the repository to select a compiler frontend')
     return select_frontend(src, out_dir or (Path(src).resolve() / "output"), requested,
                            entrypoint=entrypoint, input_shapes=input_shapes,
                            model_overrides=model_overrides)
@@ -100,6 +103,7 @@ def _model_compile_opts(a: argparse.Namespace) -> dict:
     return {'verify': a.verify, 'dry_run': a.dry_run, 'no_sass': a.no_sass,
             'entrypoint': a.entrypoint, 'input_shapes': a.input_shapes,
             'example_batches': getattr(a, 'example_batch', ()),
+            'discovery_assistant': getattr(a, 'discovery_assistant', None),
             'overrides': _model_overrides(a),
             'backend': a.build_backend or a.backend, 'host': a.build_host or a.host,
             'gpu': a.build_gpu or a.gpu,
@@ -341,7 +345,8 @@ def cmd_compile(a: argparse.Namespace) -> int:
     overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())))
+                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())
+                                                                  or getattr(a, 'discovery_assistant', None)))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository
         return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a))
@@ -562,7 +567,8 @@ def cmd_cnr(a: argparse.Namespace) -> int:
     overrides = _model_overrides(a)
     frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
                                              a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())))
+                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())
+                                                                  or getattr(a, 'discovery_assistant', None)))
     if frontend == "model":
         from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
         if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
@@ -878,6 +884,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
+    pc.add_argument('--discovery-assistant', choices=('nemotron',),
+                    help='allow selected Python excerpts to be sent to NVIDIA when local model discovery is incomplete')
     _add_example_batch_arg(pc)
     pc.add_argument('--train', action='store_true',
                     help='override model mode to training without editing openassembler.toml')
