@@ -52,6 +52,55 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
         driver.unload(module)
 
 
+def check_tf32_mma(driver, root):
+    from openassembler.emu.tensor import a_rc_k8_tf32, b_rc_k8_tf32, c_rc
+
+    left = torch.randint(-5, 6, (16, 8)).float() / 8
+    right = torch.randint(-5, 6, (8, 8)).float() / 8
+    accum = torch.randint(-5, 6, (16, 8)).float() / 8
+
+    def fragment(matrix, coordinates, width):
+        return torch.stack([torch.stack([matrix[coordinates(lane, i)] for i in range(width)]) for lane in range(32)])
+
+    expected = fragment(accum + 2 * (left @ right), c_rc, 4)
+    kernel = SimpleNamespace(name='oa_check_tf32_mma', output=(32, 4), grid=(1, 1, 1), threads=32, ptx='''
+.visible .entry oa_check_tf32_mma(.param .u64 A,.param .u64 B,.param .u64 C,.param .u64 output) {
+ .reg .b32 %r<8>; .reg .b64 %d<10>; .reg .f32 %f<12>;
+ ld.param.u64 %d0,[A]; ld.param.u64 %d1,[B]; ld.param.u64 %d2,[C]; ld.param.u64 %d3,[output];
+ mov.u32 %r0,%tid.x; mul.wide.u32 %d4,%r0,16; mul.wide.u32 %d5,%r0,8;
+ add.u64 %d6,%d0,%d4; add.u64 %d7,%d1,%d5; add.u64 %d8,%d2,%d4; add.u64 %d9,%d3,%d4;
+ ld.global.v2.f32 {%f0,%f1},[%d6]; ld.global.v2.f32 {%f2,%f3},[%d6+8];
+ ld.global.v2.f32 {%f4,%f5},[%d7];
+ ld.global.v2.f32 {%f6,%f7},[%d8]; ld.global.v2.f32 {%f8,%f9},[%d8+8];
+ mov.b32 %r1,%f0; mov.b32 %r2,%f1; mov.b32 %r3,%f2; mov.b32 %r4,%f3;
+ mov.b32 %r5,%f4; mov.b32 %r6,%f5;
+ mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
+   {%f6,%f7,%f8,%f9},{%r1,%r2,%r3,%r4},{%r5,%r6},{%f6,%f7,%f8,%f9};
+ mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
+   {%f6,%f7,%f8,%f9},{%r1,%r2,%r3,%r4},{%r5,%r6},{%f6,%f7,%f8,%f9};
+ st.global.v2.f32 [%d9],{%f6,%f7}; st.global.v2.f32 [%d9+8],{%f8,%f9}; ret;
+}
+''')
+    check(driver, root, kernel, (fragment(left, a_rc_k8_tf32, 4), fragment(right, b_rc_k8_tf32, 2),
+                                 fragment(accum, c_rc, 4)), expected)
+    return [['mma', 'm16n8k8', 'tf32', 'dense']]
+
+
+def check_tf32_projection(driver, root):
+    from openassembler.modelfront.kernels_tensor_tf32 import pack_tf32_parts, tf32x3_product
+
+    inputs, packed = [], []
+    for rows in (61, 63):
+        matrix = torch.randint(-5, 6, (rows, 127)).float() / 8
+        padded = torch.nn.functional.pad(matrix, (0, 1, 0, 64 - rows))
+        parts = torch.stack((padded, torch.zeros_like(padded)))
+        check(driver, root, pack_tf32_parts(rows, 127, 64, 128), (matrix,), parts)
+        packed.append(parts)
+        inputs.append(padded)
+    check(driver, root, tf32x3_product(64, 64, 128), packed, inputs[0] @ inputs[1].T)
+    return [['pack_tf32_pair', [61, 127]], ['pack_tf32_pair', [63, 127]], ['tf32x3', [64, 64, 128]]]
+
+
 def check_grouped_convolution(driver, root):
     cases = []
     for channels, outputs, groups, taps, stride, padding, dilation in (
@@ -290,6 +339,8 @@ def main():
     cases = []
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
+        cases.extend(check_tf32_mma(driver, root))
+        cases.extend(check_tf32_projection(driver, root))
         cases.extend(check_grouped_convolution(driver, root))
         cases.extend(check_attention_products(driver, root))
         from openassembler.modelfront.kernels_tensor_bf16 import pack, transpose_pack

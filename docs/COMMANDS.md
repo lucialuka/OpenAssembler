@@ -299,7 +299,7 @@ These options are also accepted by `cnr`.
 | `--discovery-assistant nemotron` | Off | Ask NVIDIA for a model contract when local discovery is incomplete. Requires `NVIDIA_API_KEY` and sends selected Python excerpts from the client. Available on `compile`, `compiler`, and `cnr`. [Model discovery](ML_REPO_GUIDE.md#assisted-model-discovery) |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
-| `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, or `bf16_rne_f32_accum` for model matrix products. The rounded modes keep FP32 accumulation and storage. |
+| `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, `bf16_rne_f32_accum`, or `tf32x3_f32_accum`. All modes keep FP32 accumulation and model storage. The [TF32 mode](MODELS.md#compensated-tf32-projections) applies to eligible forward linear projections. |
 | `--loss MODE` | Discovered / TOML | Override loss function: `mse` or `cross_entropy`. |
 | `--optimizer NAME` | Discovered / TOML | Override optimizer: `sgd`, `adam`, or `adamw`. |
 | `--lr FLOAT` | Discovered / TOML | Override base `learning_rate`. |

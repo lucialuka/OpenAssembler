@@ -1,0 +1,2190 @@
+{
+  "operators": {
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "torch": "2.7.1+cu128",
+    "samples": 9,
+    "repeats": 8,
+    "results": [
+      {
+        "case": "512x4096x1024",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 2097152,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "openassembler_tf32x3": {
+            "elements": 2097152,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "inductor": {
+            "elements": 2097152,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 2097152,
+            "mismatches": 0,
+            "max_absolute_error": 4.0531158447265625e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 2097152,
+            "mismatches": 0,
+            "max_absolute_error": 4.0531158447265625e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 409.4719886779785,
+            "raw": [
+              411.3920032978058,
+              409.2159867286682,
+              409.7279906272888,
+              409.2159867286682,
+              409.2159867286682,
+              409.85599160194397,
+              410.2399945259094,
+              409.4719886779785,
+              409.34398770332336
+            ]
+          },
+          "pytorch": {
+            "median": 352.8960049152374,
+            "raw": [
+              356.7360043525696,
+              352.512001991272,
+              353.0240058898926,
+              352.6400029659271,
+              353.2800078392029,
+              352.7680039405823,
+              352.8960049152374,
+              352.6400029659271,
+              353.15200686454773
+            ]
+          },
+          "inductor": {
+            "median": 353.2800078392029,
+            "raw": [
+              353.40800881385803,
+              353.40800881385803,
+              353.7920117378235,
+              352.25600004196167,
+              352.8960049152374,
+              353.2800078392029,
+              352.7680039405823,
+              353.5360097885132,
+              352.1279990673065
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 257.02399015426636,
+            "raw": [
+              257.6639950275421,
+              257.02399015426636,
+              257.27999210357666,
+              257.02399015426636,
+              257.02399015426636,
+              256.76798820495605,
+              257.27999210357666,
+              256.8959891796112,
+              257.02399015426636
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 306.5600097179413,
+            "raw": [
+              307.3279857635498,
+              306.5600097179413,
+              306.304007768631,
+              306.68801069259644,
+              306.94401264190674,
+              306.43200874328613,
+              306.43200874328613,
+              306.68801069259644,
+              306.304007768631
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "pytorch"
+          ],
+          [
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "pytorch"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "triton_tf32x3_64x64"
+          ]
+        ],
+        "tf32x3_projections": []
+      },
+      {
+        "case": "1024x1408x512",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 1441792,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "openassembler_tf32x3": {
+            "elements": 1441792,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "inductor": {
+            "elements": 1441792,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 1441792,
+            "mismatches": 0,
+            "max_absolute_error": 2.0265579223632812e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 1441792,
+            "mismatches": 0,
+            "max_absolute_error": 2.0265579223632812e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 161.6639941930771,
+            "raw": [
+              162.56000101566315,
+              161.40800714492798,
+              161.79199516773224,
+              161.79199516773224,
+              161.28000617027283,
+              161.40800714492798,
+              161.6639941930771,
+              161.6639941930771,
+              162.04799711704254
+            ]
+          },
+          "pytorch": {
+            "median": 144.76799964904785,
+            "raw": [
+              148.3519971370697,
+              145.1520025730133,
+              145.1520025730133,
+              144.76799964904785,
+              144.51199769973755,
+              144.76799964904785,
+              144.51199769973755,
+              144.76799964904785,
+              144.76799964904785
+            ]
+          },
+          "inductor": {
+            "median": 144.76799964904785,
+            "raw": [
+              145.28000354766846,
+              144.76799964904785,
+              144.51199769973755,
+              144.76799964904785,
+              144.896000623703,
+              144.76799964904785,
+              145.1520025730133,
+              144.896000623703,
+              144.6399986743927
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 92.28800237178802,
+            "raw": [
+              93.18400174379349,
+              92.28800237178802,
+              92.16000139713287,
+              92.28800237178802,
+              92.28800237178802,
+              92.28800237178802,
+              92.03200042247772,
+              92.28800237178802,
+              92.28800237178802
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 120.95999717712402,
+            "raw": [
+              121.85599654912949,
+              121.08799815177917,
+              120.95999717712402,
+              120.95999717712402,
+              120.95999717712402,
+              120.95999717712402,
+              121.08799815177917,
+              120.95999717712402,
+              121.08799815177917
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "pytorch"
+          ],
+          [
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "pytorch"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "triton_tf32x3_64x64"
+          ]
+        ],
+        "tf32x3_projections": []
+      },
+      {
+        "case": "1024x512x1408",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 5.4836273193359375e-06
+          },
+          "openassembler_tf32x3": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 1.621246337890625e-05
+          },
+          "inductor": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 1.5497207641601562e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 1.5497207641601562e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 249.4720071554184,
+            "raw": [
+              251.13600492477417,
+              249.2160052061081,
+              249.34400618076324,
+              249.4720071554184,
+              249.08800423145294,
+              252.03201174736023,
+              252.16001272201538,
+              249.4720071554184,
+              249.08800423145294
+            ]
+          },
+          "openassembler_tf32x3": {
+            "median": 221.18400037288666,
+            "raw": [
+              225.15200078487396,
+              221.0559993982315,
+              221.3120013475418,
+              221.0559993982315,
+              220.92799842357635,
+              221.18400037288666,
+              220.92799842357635,
+              221.18400037288666,
+              221.3120013475418
+            ]
+          },
+          "pytorch": {
+            "median": 162.9440039396286,
+            "raw": [
+              165.50399363040924,
+              163.455992937088,
+              163.58399391174316,
+              162.81600296497345,
+              163.455992937088,
+              162.9440039396286,
+              162.81600296497345,
+              162.9440039396286,
+              162.81600296497345
+            ]
+          },
+          "inductor": {
+            "median": 162.81600296497345,
+            "raw": [
+              163.32800686359406,
+              162.56000101566315,
+              162.6880019903183,
+              163.2000058889389,
+              162.6880019903183,
+              162.6880019903183,
+              162.81600296497345,
+              163.2000058889389,
+              162.81600296497345
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 107.39199817180634,
+            "raw": [
+              109.69600081443787,
+              107.39199817180634,
+              107.51999914646149,
+              107.39199817180634,
+              107.26399719715118,
+              107.39199817180634,
+              107.51999914646149,
+              107.64800012111664,
+              107.26399719715118
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 164.99200463294983,
+            "raw": [
+              169.72799599170685,
+              164.99200463294983,
+              164.99200463294983,
+              165.12000560760498,
+              164.86400365829468,
+              164.86400365829468,
+              164.99200463294983,
+              164.73600268363953,
+              164.86400365829468
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "triton_tf32x3_64x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "inductor",
+            "openassembler_tf32x3",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "openassembler_fp32"
+          ],
+          [
+            "openassembler_tf32x3",
+            "openassembler_fp32",
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_tf32x3",
+            "triton_tf32x3_64x64",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32",
+            "openassembler_tf32x3"
+          ]
+        ],
+        "tf32x3_projections": [
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                1024,
+                1408
+              ],
+              [
+                512,
+                1408
+              ],
+              [
+                512
+              ]
+            ],
+            "output": [
+              1024,
+              512
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          }
+        ]
+      },
+      {
+        "case": "2048x8192x512",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "openassembler_tf32x3": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "inductor": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 2.1457672119140625e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 2.1457672119140625e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 1420.9280014038086,
+            "raw": [
+              1449.0879774093628,
+              1448.0639696121216,
+              1448.1920003890991,
+              1436.5439414978027,
+              1420.9280014038086,
+              1107.8399419784546,
+              1106.816053390503,
+              1107.7120304107666,
+              1107.4559688568115
+            ]
+          },
+          "pytorch": {
+            "median": 1186.4320039749146,
+            "raw": [
+              1216.256022453308,
+              1212.6719951629639,
+              1212.8000259399414,
+              1186.4320039749146,
+              1186.4320039749146,
+              1186.0480308532715,
+              922.4960207939148,
+              922.4960207939148,
+              922.6239919662476
+            ]
+          },
+          "inductor": {
+            "median": 1186.68794631958,
+            "raw": [
+              1212.8000259399414,
+              1213.055968284607,
+              1213.1839990615845,
+              1186.68794631958,
+              1186.9440078735352,
+              1186.303973197937,
+              922.8799939155579,
+              922.6239919662476,
+              922.7520227432251
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 923.0080246925354,
+            "raw": [
+              942.7199959754944,
+              942.2079920768738,
+              942.3360228538513,
+              923.0080246925354,
+              923.520028591156,
+              737.663984298706,
+              719.2320227622986,
+              719.103991985321,
+              718.9760208129883
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 1084.2880010604858,
+            "raw": [
+              1108.6080074310303,
+              1107.7120304107666,
+              1108.3519458770752,
+              1084.5439434051514,
+              1084.2880010604858,
+              845.3119993209839,
+              844.0319895744324,
+              844.2879915237427,
+              844.4160223007202
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "pytorch"
+          ],
+          [
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "pytorch"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "triton_tf32x3_64x64"
+          ]
+        ],
+        "tf32x3_projections": []
+      },
+      {
+        "case": "2048x8192x512-no-bias",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "openassembler_tf32x3": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 5.602836608886719e-06
+          },
+          "inductor": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 2.1457672119140625e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 2.1457672119140625e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 1117.8239583969116,
+            "raw": [
+              1448.9599466323853,
+              1443.5839653015137,
+              1414.9119853973389,
+              1414.1440391540527,
+              1117.8239583969116,
+              1104.1280031204224,
+              1102.2080183029175,
+              1104.2560338974,
+              1103.8719415664673
+            ]
+          },
+          "openassembler_tf32x3": {
+            "median": 1359.6160411834717,
+            "raw": [
+              1364.3519878387451,
+              1362.3039722442627,
+              1361.664056777954,
+              1362.0480298995972,
+              1359.6160411834717,
+              1064.8319721221924,
+              1065.600037574768,
+              1065.2159452438354,
+              1065.600037574768
+            ]
+          },
+          "pytorch": {
+            "median": 1180.2879571914673,
+            "raw": [
+              1218.559980392456,
+              1208.191990852356,
+              1183.616042137146,
+              1180.5440187454224,
+              1180.2879571914673,
+              918.39998960495,
+              918.2720184326172,
+              917.7600145339966,
+              917.631983757019
+            ]
+          },
+          "inductor": {
+            "median": 1179.7759532928467,
+            "raw": [
+              1208.191990852356,
+              1207.9360485076904,
+              1180.2879571914673,
+              1180.4159879684448,
+              1179.7759532928467,
+              918.5280203819275,
+              918.0160164833069,
+              918.1439876556396,
+              918.1439876556396
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 919.0400242805481,
+            "raw": [
+              938.4959936141968,
+              938.4959936141968,
+              919.0400242805481,
+              919.2960262298584,
+              919.2960262298584,
+              717.5679802894592,
+              716.0320281982422,
+              715.6479954719543,
+              715.9039974212646
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 1078.271985054016,
+            "raw": [
+              1105.7920455932617,
+              1101.3120412826538,
+              1101.6960144042969,
+              1079.1679620742798,
+              1078.271985054016,
+              839.2959833145142,
+              838.7839794158936,
+              838.5279774665833,
+              838.7839794158936
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "triton_tf32x3_64x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "inductor",
+            "openassembler_tf32x3",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "openassembler_fp32"
+          ],
+          [
+            "openassembler_tf32x3",
+            "openassembler_fp32",
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_tf32x3",
+            "triton_tf32x3_64x64",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32",
+            "openassembler_tf32x3"
+          ]
+        ],
+        "tf32x3_projections": [
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                2048,
+                512
+              ],
+              [
+                8192,
+                512
+              ]
+            ],
+            "output": [
+              2048,
+              8192
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          }
+        ]
+      },
+      {
+        "case": "513x1025x513",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 525825,
+            "mismatches": 0,
+            "max_absolute_error": 1.5497207641601562e-06
+          },
+          "openassembler_tf32x3": {
+            "elements": 525825,
+            "mismatches": 0,
+            "max_absolute_error": 4.172325134277344e-06
+          },
+          "inductor": {
+            "elements": 525825,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 525825,
+            "mismatches": 0,
+            "max_absolute_error": 7.152557373046875e-07
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 525825,
+            "mismatches": 0,
+            "max_absolute_error": 7.152557373046875e-07
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 103.42399775981903,
+            "raw": [
+              104.44799810647964,
+              103.67999970912933,
+              103.55199873447418,
+              103.42399775981903,
+              103.55199873447418,
+              103.16800326108932,
+              103.42399775981903,
+              103.16800326108932,
+              103.42399775981903
+            ]
+          },
+          "openassembler_tf32x3": {
+            "median": 96.89600020647049,
+            "raw": [
+              100.09600222110748,
+              97.15200215578079,
+              97.02400118112564,
+              96.89600020647049,
+              97.4079966545105,
+              96.89600020647049,
+              96.76799923181534,
+              96.76799923181534,
+              96.76799923181534
+            ]
+          },
+          "pytorch": {
+            "median": 73.34399968385696,
+            "raw": [
+              74.49600100517273,
+              73.47200065851212,
+              73.47200065851212,
+              73.34399968385696,
+              73.21599870920181,
+              73.21599870920181,
+              73.21599870920181,
+              73.34399968385696,
+              73.34399968385696
+            ]
+          },
+          "inductor": {
+            "median": 73.34399968385696,
+            "raw": [
+              73.60000163316727,
+              73.47200065851212,
+              74.23999905586243,
+              72.95999675989151,
+              73.34399968385696,
+              73.34399968385696,
+              73.34399968385696,
+              73.60000163316727,
+              73.34399968385696
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 81.40800148248672,
+            "raw": [
+              83.20000022649765,
+              79.3600007891655,
+              82.8159973025322,
+              81.40800148248672,
+              80.38400113582611,
+              81.53600245714188,
+              80.25600016117096,
+              78.84799689054489,
+              83.96799862384796
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 79.48800176382065,
+            "raw": [
+              82.30400085449219,
+              79.48800176382065,
+              79.23199981451035,
+              79.48800176382065,
+              79.6160027384758,
+              79.3600007891655,
+              79.48800176382065,
+              79.3600007891655,
+              79.3600007891655
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "triton_tf32x3_64x64",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "inductor",
+            "openassembler_tf32x3",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "openassembler_tf32x3",
+            "openassembler_fp32"
+          ],
+          [
+            "openassembler_tf32x3",
+            "openassembler_fp32",
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_tf32x3",
+            "triton_tf32x3_64x64",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32",
+            "openassembler_tf32x3"
+          ]
+        ],
+        "tf32x3_projections": [
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                513,
+                513
+              ],
+              [
+                1025,
+                513
+              ],
+              [
+                1025
+              ]
+            ],
+            "output": [
+              513,
+              1025
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          }
+        ]
+      },
+      {
+        "case": "512x1024x4096",
+        "rtol": 0.0001,
+        "atol": 1e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 1.3113021850585938e-05
+          },
+          "openassembler_tf32x3": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 1.3113021850585938e-05
+          },
+          "inductor": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 0.0
+          },
+          "triton_tf32x3_32x64": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 4.76837158203125e-06
+          },
+          "triton_tf32x3_64x64": {
+            "elements": 524288,
+            "mismatches": 0,
+            "max_absolute_error": 4.76837158203125e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 660.2240204811096,
+            "raw": [
+              661.3759994506836,
+              659.4560146331787,
+              658.6880087852478,
+              660.7360243797302,
+              659.4560146331787,
+              660.2240204811096,
+              660.863995552063,
+              660.863995552063,
+              659.8399877548218
+            ]
+          },
+          "pytorch": {
+            "median": 438.27199935913086,
+            "raw": [
+              441.72799587249756,
+              437.24799156188965,
+              443.77601146698,
+              437.6319944858551,
+              438.27199935913086,
+              437.24799156188965,
+              442.6240026950836,
+              437.1199905872345,
+              448.89599084854126
+            ]
+          },
+          "inductor": {
+            "median": 437.50399351119995,
+            "raw": [
+              443.2640075683594,
+              437.50399351119995,
+              437.50399351119995,
+              437.1199905872345,
+              437.6319944858551,
+              438.27199935913086,
+              441.98399782180786,
+              437.1199905872345,
+              437.3759925365448
+            ]
+          },
+          "triton_tf32x3_32x64": {
+            "median": 302.4640083312988,
+            "raw": [
+              303.74398827552795,
+              302.72001028060913,
+              302.4640083312988,
+              302.2080063819885,
+              302.2080063819885,
+              302.0800054073334,
+              302.3360073566437,
+              302.72001028060913,
+              302.592009305954
+            ]
+          },
+          "triton_tf32x3_64x64": {
+            "median": 468.35198998451233,
+            "raw": [
+              469.37599778175354,
+              468.9919948577881,
+              468.35198998451233,
+              468.35198998451233,
+              468.7359929084778,
+              467.9679870605469,
+              468.35198998451233,
+              467.5840139389038,
+              467.8399860858917
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "triton_tf32x3_32x64",
+            "triton_tf32x3_64x64",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "triton_tf32x3_64x64",
+            "triton_tf32x3_32x64",
+            "openassembler_fp32",
+            "pytorch"
+          ],
+          [
+            "openassembler_fp32",
+            "triton_tf32x3_64x64",
+            "inductor",
+            "triton_tf32x3_32x64",
+            "pytorch"
+          ],
+          [
+            "inductor",
+            "openassembler_fp32",
+            "triton_tf32x3_32x64",
+            "pytorch",
+            "triton_tf32x3_64x64"
+          ]
+        ],
+        "tf32x3_projections": []
+      }
+    ]
+  },
+  "models": {
+    "gpu": "NVIDIA A100-SXM4-40GB",
+    "torch": "2.7.1+cu128",
+    "samples": 9,
+    "repeats": 8,
+    "results": [
+      {
+        "case": "residual_regression",
+        "rtol": 0.0002,
+        "atol": 2e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 3584,
+            "mismatches": 0,
+            "max_absolute_error": 3.5762786865234375e-07
+          },
+          "openassembler_tf32x3": {
+            "elements": 3584,
+            "mismatches": 0,
+            "max_absolute_error": 3.5762786865234375e-07
+          },
+          "inductor": {
+            "elements": 3584,
+            "mismatches": 0,
+            "max_absolute_error": 8.940696716308594e-08
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 1165.824055671692,
+            "raw": [
+              1179.136037826538,
+              1169.4079637527466,
+              1168.895959854126,
+              1168.895959854126,
+              1165.824055671692,
+              1149.0559577941895,
+              914.5600199699402,
+              915.5840277671814,
+              913.4079813957214
+            ]
+          },
+          "pytorch": {
+            "median": 856.1919927597046,
+            "raw": [
+              881.663978099823,
+              856.3200235366821,
+              856.1919927597046,
+              862.2080087661743,
+              861.8239760398865,
+              855.2960157394409,
+              677.7600049972534,
+              677.6319742202759,
+              676.7359972000122
+            ]
+          },
+          "inductor": {
+            "median": 702.3360133171082,
+            "raw": [
+              704.5800089836121,
+              702.9759883880615,
+              702.8480172157288,
+              702.4639844894409,
+              702.3360133171082,
+              549.888014793396,
+              549.1200089454651,
+              549.5039820671082,
+              550.1440167427063
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "inductor",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ]
+        ],
+        "tf32x3_projections": []
+      },
+      {
+        "case": "causal_decoder",
+        "rtol": 0.0002,
+        "atol": 2e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 1.6093254089355469e-06
+          },
+          "openassembler_tf32x3": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 1.0013580322265625e-05
+          },
+          "inductor": {
+            "elements": 16777216,
+            "mismatches": 0,
+            "max_absolute_error": 1.1920928955078125e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 1724.5440483093262,
+            "raw": [
+              2221.440076828003,
+              2197.2479820251465,
+              1716.9920206069946,
+              1724.5440483093262,
+              1724.6719598770142,
+              1716.223955154419,
+              1730.4320335388184,
+              1715.0720357894897,
+              1715.4560089111328
+            ]
+          },
+          "openassembler_tf32x3": {
+            "median": 1663.2319688796997,
+            "raw": [
+              2137.471914291382,
+              2116.607904434204,
+              1663.2319688796997,
+              1670.9120273590088,
+              1670.5280542373657,
+              1662.9760265350342,
+              1662.335991859436,
+              1659.2639684677124,
+              1658.2399606704712
+            ]
+          },
+          "pytorch": {
+            "median": 1318.6559677124023,
+            "raw": [
+              1734.4239950180054,
+              1687.6800060272217,
+              1318.4000253677368,
+              1325.9520530700684,
+              1326.0799646377563,
+              1318.6559677124023,
+              1318.6559677124023,
+              1318.2719945907593,
+              1317.7599906921387
+            ]
+          },
+          "inductor": {
+            "median": 1291.9039726257324,
+            "raw": [
+              1645.18404006958,
+              1569.1519975662231,
+              1286.5279912948608,
+              1291.9039726257324,
+              1292.672038078308,
+              1284.991979598999,
+              1286.784052848816,
+              1295.3599691390991,
+              1283.8399410247803
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "inductor",
+            "openassembler_tf32x3",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "inductor",
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "pytorch",
+            "openassembler_tf32x3",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3"
+          ],
+          [
+            "pytorch",
+            "openassembler_tf32x3",
+            "openassembler_fp32",
+            "inductor"
+          ]
+        ],
+        "tf32x3_projections": [
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                2048,
+                512
+              ],
+              [
+                1536,
+                512
+              ]
+            ],
+            "output": [
+              2048,
+              1536
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          },
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                2048,
+                512
+              ],
+              [
+                512,
+                512
+              ]
+            ],
+            "output": [
+              2048,
+              512
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          },
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                2048,
+                512
+              ],
+              [
+                8192,
+                512
+              ]
+            ],
+            "output": [
+              2048,
+              8192
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          }
+        ]
+      },
+      {
+        "case": "llama_mini_lm",
+        "rtol": 0.0002,
+        "atol": 2e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 4194304,
+            "mismatches": 0,
+            "max_absolute_error": 2.1457672119140625e-06
+          },
+          "openassembler_tf32x3": {
+            "elements": 4194304,
+            "mismatches": 0,
+            "max_absolute_error": 8.58306884765625e-06
+          },
+          "inductor": {
+            "elements": 4194304,
+            "mismatches": 0,
+            "max_absolute_error": 1.430511474609375e-06
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 4242.94376373291,
+            "raw": [
+              4340.735912322998,
+              4241.407871246338,
+              4241.407871246338,
+              4241.280078887939,
+              4244.224071502686,
+              4242.94376373291,
+              4243.328094482422,
+              4241.663932800293,
+              4244.480133056641
+            ]
+          },
+          "openassembler_tf32x3": {
+            "median": 4105.855941772461,
+            "raw": [
+              4149.759769439697,
+              4104.191780090332,
+              4105.472087860107,
+              4111.231803894043,
+              4105.855941772461,
+              4102.65588760376,
+              4106.368064880371,
+              4107.391834259033,
+              4104.576110839844
+            ]
+          },
+          "pytorch": {
+            "median": 2926.8479347229004,
+            "raw": [
+              2952.5680541992188,
+              2926.208019256592,
+              2926.208019256592,
+              2933.3760738372803,
+              2927.488088607788,
+              2926.8479347229004,
+              2926.0799884796143,
+              2926.8479347229004,
+              2926.975965499878
+            ]
+          },
+          "inductor": {
+            "median": 2418.560028076172,
+            "raw": [
+              2418.6880588531494,
+              2418.560028076172,
+              2417.5360202789307,
+              2422.271966934204,
+              2416.7680740356445,
+              2418.560028076172,
+              2418.9438819885254,
+              2420.736074447632,
+              2418.303966522217
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "pytorch",
+            "inductor",
+            "openassembler_tf32x3",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "inductor",
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "openassembler_fp32",
+            "openassembler_tf32x3",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "openassembler_tf32x3",
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "pytorch",
+            "openassembler_tf32x3",
+            "inductor",
+            "openassembler_fp32"
+          ],
+          [
+            "inductor",
+            "pytorch",
+            "openassembler_fp32",
+            "openassembler_tf32x3"
+          ],
+          [
+            "pytorch",
+            "openassembler_tf32x3",
+            "openassembler_fp32",
+            "inductor"
+          ]
+        ],
+        "tf32x3_projections": [
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                1024,
+                512
+              ],
+              [
+                512,
+                512
+              ]
+            ],
+            "output": [
+              1024,
+              512
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          },
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                1024,
+                512
+              ],
+              [
+                1408,
+                512
+              ]
+            ],
+            "output": [
+              1024,
+              1408
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          },
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                1024,
+                1408
+              ],
+              [
+                512,
+                1408
+              ]
+            ],
+            "output": [
+              1024,
+              512
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          },
+          {
+            "op": "linear",
+            "inputs": [
+              [
+                1024,
+                512
+              ],
+              [
+                4096,
+                512
+              ]
+            ],
+            "output": [
+              1024,
+              4096
+            ],
+            "math_mode": "tf32x3_f32_accum",
+            "tile": [
+              64,
+              64,
+              16
+            ]
+          }
+        ]
+      },
+      {
+        "case": "vit_encoder",
+        "rtol": 0.0002,
+        "atol": 2e-05,
+        "checks": {
+          "openassembler_fp32": {
+            "elements": 160,
+            "mismatches": 0,
+            "max_absolute_error": 1.7881393432617188e-06
+          },
+          "openassembler_tf32x3": {
+            "elements": 160,
+            "mismatches": 0,
+            "max_absolute_error": 1.7881393432617188e-06
+          },
+          "inductor": {
+            "elements": 160,
+            "mismatches": 0,
+            "max_absolute_error": 8.344650268554688e-07
+          }
+        },
+        "gpu_us": {
+          "openassembler_fp32": {
+            "median": 3408.384084701538,
+            "raw": [
+              3475.4559993743896,
+              3410.1760387420654,
+              3408.128023147583,
+              3408.384084701538,
+              3408.5121154785156,
+              3406.719923019409,
+              3407.871961593628,
+              3408.5121154785156,
+              3408.384084701538
+            ]
+          },
+          "pytorch": {
+            "median": 2151.2959003448486,
+            "raw": [
+              2168.447971343994,
+              2151.2959003448486,
+              2151.808023452759,
+              2151.0400772094727,
+              2150.399923324585,
+              2152.31990814209,
+              2150.0160694122314,
+              2151.423931121826,
+              2149.120092391968
+            ]
+          },
+          "inductor": {
+            "median": 1938.3039474487305,
+            "raw": [
+              1940.951943397522,
+              1937.9199743270874,
+              1938.1760358810425,
+              1938.5600090026855,
+              1938.431978225708,
+              1938.048005104065,
+              1938.3039474487305,
+              1939.0720129013062,
+              1937.9199743270874
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "inductor",
+            "pytorch",
+            "openassembler_fp32"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "inductor",
+            "pytorch"
+          ],
+          [
+            "pytorch",
+            "openassembler_fp32",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_fp32",
+            "pytorch",
+            "inductor"
+          ]
+        ],
+        "tf32x3_projections": []
+      }
+    ]
+  },
+  "verification": {
+    "modal_repository_suite": "17 passed in 264.52s (0:04:24)",
+    "local_suite": "5751 passed, 17 skipped, 1 warning in 448.08s (0:07:28)",
+    "compute_sanitizer": {
+      "memcheck": "ERROR SUMMARY: 0 errors",
+      "racecheck": "RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)",
+      "synccheck": "ERROR SUMMARY: 0 errors"
+    },
+    "memcheck_device": "NVIDIA A100-SXM4-40GB",
+    "memcheck_cases": 102
+  },
+  "instruction_scheduling_experiment": [
+    {
+      "shape": [
+        64,
+        64,
+        128
+      ],
+      "exact_mismatches_per_launch": {
+        "default": [
+          504,
+          512,
+          504,
+          382
+        ],
+        "drain_each_tf32": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bar_each_tf32": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "gpu_us": {
+        "default": {
+          "median": 11.136000044643879,
+          "raw": [
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879,
+            11.136000044643879
+          ]
+        },
+        "drain_each_tf32": {
+          "median": 16.00000075995922,
+          "raw": [
+            16.127999871969223,
+            16.00000075995922,
+            16.00000075995922,
+            16.127999871969223,
+            16.00000075995922,
+            16.00000075995922,
+            16.00000075995922,
+            16.00000075995922,
+            16.127999871969223
+          ]
+        },
+        "bar_each_tf32": {
+          "median": 24.320000782608986,
+          "raw": [
+            25.415999814867973,
+            24.320000782608986,
+            24.320000782608986,
+            24.320000782608986,
+            24.191999807953835,
+            24.191999807953835,
+            24.191999807953835,
+            24.191999807953835,
+            24.320000782608986
+          ]
+        }
+      }
+    },
+    {
+      "shape": [
+        512,
+        1024,
+        4096
+      ],
+      "exact_mismatches_per_launch": {
+        "default": [
+          168462,
+          170006,
+          170639,
+          169623
+        ],
+        "drain_each_tf32": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "bar_each_tf32": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "gpu_us": {
+        "default": {
+          "median": 261.1199915409088,
+          "raw": [
+            260.99199056625366,
+            263.2960081100464,
+            261.8879973888397,
+            260.09601354599,
+            260.99199056625366,
+            259.8400115966797,
+            262.0159983634949,
+            261.1199915409088,
+            261.6319954395294
+          ]
+        },
+        "drain_each_tf32": {
+          "median": 327.8079926967621,
+          "raw": [
+            329.47200536727905,
+            328.96000146865845,
+            327.93599367141724,
+            327.8079926967621,
+            327.5519907474518,
+            327.8079926967621,
+            327.67999172210693,
+            327.5519907474518,
+            327.67999172210693
+          ]
+        },
+        "bar_each_tf32": {
+          "median": 580.8640122413635,
+          "raw": [
+            751.0480284690857,
+            582.4000239372253,
+            581.2479853630066,
+            580.8640122413635,
+            580.9919834136963,
+            580.8640122413635,
+            580.8640122413635,
+            580.735981464386,
+            580.735981464386
+          ]
+        }
+      }
+    }
+  ],
+  "long_reduction_accuracy_experiment": {
+    "shape": [
+      512,
+      1024,
+      4096
+    ],
+    "rtol": 0.0001,
+    "atol": 1e-05,
+    "tf32x3": {
+      "bad": 1328,
+      "max_abs": 8.440017700195312e-05,
+      "finite": 524288,
+      "size": 524288
+    }
+  }
+}

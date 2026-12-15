@@ -1,7 +1,8 @@
 """SM80 tensor PTX selection and source-order dependency scheduling.
 
-This is the validated A100 tensor path: dense m16n8k16 FP16/BF16 with FP32
-accumulators, matrix shared loads and 16-byte asynchronous operand copies.
+This is the validated A100 tensor path: dense m16n8k16 FP16/BF16 and
+m16n8k8 TF32 with FP32 accumulators, matrix shared loads and 16-byte
+asynchronous operand copies.
 Scalar-only kernels retain their existing backend. Unsupported tensor forms
 raise NotSupported and never silently lower to different arithmetic.
 """
@@ -201,15 +202,17 @@ class TensorSelector(ra.Selector):
         # Reject every unimplemented shape, type and layout, rather than silently
         # discarding a modifier with arithmetic or synchronization semantics.
         mods = ins.mods
-        prefix = ("sync", "aligned", "m16n8k16", "row", "col", "f32")
-        if (mods[:6] != prefix or len(mods) != 9 or mods[6] not in ("f16", "bf16")
-                or mods[7] != mods[6] or mods[8] != "f32" or ins.guard is not None):
+        supported = {("m16n8k16", "f16"): "16816.F32", ("m16n8k16", "bf16"): "16816.F32.BF16",
+                     ("m16n8k8", "tf32"): "1688.F32.TF32"}
+        if (len(mods) != 9 or mods[:2] != ("sync", "aligned") or mods[3:6] != ("row", "col", "f32")
+                or (mods[2], mods[6]) not in supported or mods[7] != mods[6] or mods[8] != "f32"
+                or ins.guard is not None):
             raise ra.NotSupported(f"unsupported SM80 MMA modifiers/guard: {mods}")
         if len(ins.args) != 4 or any(not isinstance(x, Vec) for x in ins.args):
             raise ra.NotSupported("MMA requires D/A/B/C register vectors")
         d, a, b, c = ins.args
         if tuple(len(x.elems) for x in (d, a, b, c)) != (4, 4, 2, 4):
-            raise ra.NotSupported("m16n8k16 fragment widths must be 4/4/2/4")
+            raise ra.NotSupported("MMA fragment widths must be 4/4/2/4")
         if any(not isinstance(x, Var) for x in d.elems):
             raise ra.NotSupported("MMA destination must contain registers")
         if len({value.name for value in d.elems}) != 4:
@@ -231,8 +234,8 @@ class TensorSelector(ra.Selector):
         else:
             dd = tuple(self.new() for _ in range(4))
             cc = self.wide(tuple(self.reg32(v) for v in c.elems))
-        suffix = ".BF16" if mods[6] == "bf16" else ""
-        self.emit(f"HMMA.16816.F32{suffix} {{d0}}, {{s0}}, {{s1}}, {{s2}}",
+        instruction = supported[mods[2], mods[6]]
+        self.emit(f"HMMA.{instruction} {{d0}}, {{s0}}, {{s1}}, {{s2}}",
                   [dd], [aa, bb, cc] + ([bv[1]] if native_half else []))
         for name, value in zip(names, dd):
             if self.has_cfg:
@@ -420,7 +423,7 @@ def policy(config=None) -> dict:
         raise TypeError("config must be an immutable TensorConfig")
     return {"backend": "sm80-tensor", "schedule": "source-order-hmma8-epoch-drain15",
             "copy_group_scoreboard": 0, "protected_scoreboard_recycling": True,
-            "ldsm_address_war_uses_write_completion": True,
+            "ldsm_address_war_uses_write_completion": True, "tf32_drain_each_instruction": True,
             "tensor_reuse_hints": config.reuse, "pointer_mode": config.pointer_mode,
             "pointer_advance": config.pointer_advance}
 
@@ -453,10 +456,11 @@ def generate(kernel, arch, opt_level, *, config=None):
     for i, item in enumerate(lowered):
         drained.append(item)
         if item[0].startswith("HMMA") and (
-                i + 1 == len(lowered) or not lowered[i + 1][0].startswith("HMMA")):
-            # Tensor-chain interlocks do not protect ordinary observers. The
-            # clocked result-to-store sweeps require an epoch drain before a
-            # scalar op, memory access, register reuse or control-flow edge.
+                item[0].startswith("HMMA.1688.F32.TF32") or i + 1 == len(lowered)
+                or not lowered[i + 1][0].startswith("HMMA")):
+            # FP16/BF16 chains need a drain before ordinary observers. On
+            # A100, long TF32 chains also produce incorrect results without
+            # draining between instructions, even with a 15-cycle issue gap.
             drained.append(("NOP", False, [], []))
     labels, body = {}, []
     for text, variable, reads, writes in drained:

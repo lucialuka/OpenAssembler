@@ -7,6 +7,7 @@ from openassembler.build import generate
 from openassembler.emu.machine import Launch,Machine,Memory
 from openassembler.emu.program import load_listing
 from openassembler.modelfront.kernels_tensor import MATH_MODE,_pack,emit_tensor_recipe
+from openassembler.modelfront.precision import TF32X3_MATH
 from openassembler.ptx.parse import parse_module
 from tests.backend_harness import listing
 
@@ -28,6 +29,36 @@ def test_tensor_linear_requires_explicit_precision_and_supported_full_tiles():
         assert all(x['dtype']=='f16' for x in recipe.workspaces.values())
         assert recipe.stages[-1].gemm_plan.output_dtype=='f32'
         assert recipe.stages[-1].launch['smem'] in (32768,65536)
+
+
+def test_tf32x3_projection_policy_uses_padding_and_retains_scalar_gradients():
+    options = {'math_mode': TF32X3_MATH}
+    candidate = emit_tensor_recipe('linear', [spec((513, 513)), spec((1025, 513)), spec((1025,))],
+                                   spec((513, 1025)), options)
+    assert [stage.op for stage in candidate.stages] == ['pack_tf32_pair', 'pack_tf32_pair', 'linear', 'crop_bias']
+    assert candidate.signature['math_mode'] == TF32X3_MATH
+    assert candidate.stages[-1].inputs[-1] == 'a2'
+    assert [record['shape'] for record in candidate.workspaces.values()] == [[2, 576, 544], [2, 1088, 544], [576, 1088]]
+    activation, weights, bias, result = spec((512, 1024)), spec((4096, 1024)), spec((4096,)), spec((512, 4096))
+    assert emit_tensor_recipe('linear', [activation, weights, bias], result, options) is None
+    assert emit_tensor_recipe('linear', [activation, weights], result, options) is not None
+    assert emit_tensor_recipe('linear', [spec((512, 4096)), spec((1024, 4096))], spec((512, 1024)), options) is None
+    assert emit_tensor_recipe('linear_dx', [spec((512, 1024)), spec((1024, 512))], spec((512, 512)), options) is None
+
+
+def test_tf32x3_keeps_tuned_fp32_kernels_for_ineligible_projections():
+    torch = pytest.importorskip('torch')
+    from openassembler.modelfront.graph import capture_model
+    from openassembler.modelfront.kernels import prepare, tensor_recipes
+    from openassembler.modelfront.optimization import optimize_plan
+
+    model = torch.nn.Linear(1024, 4096).eval()
+    inputs = (torch.zeros(512, 1024),)
+    fp32, tf32x3 = (optimize_plan(capture_model(model, inputs, math_mode=mode))
+                   for mode in ('fp32', TF32X3_MATH))
+    assert fp32['steps'][-1]['attrs']['vector_loads']
+    assert tensor_recipes(tf32x3) == {}
+    assert prepare(fp32) == prepare(tf32x3)
 
 
 @pytest.mark.parametrize('transpose',[False,True])

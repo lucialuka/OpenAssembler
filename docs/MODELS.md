@@ -95,7 +95,7 @@ build_backend = "modal"
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`0 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
-| `math` | `fp32` | `f16_rne_f32_accum` or `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. |
+| `math` | `fp32` | `f16_rne_f32_accum` and `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. `tf32x3_f32_accum` uses three TF32 products for selected FP32 forward projections. |
 | `mode` | `inference` | Or `training` |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
 | `ignore_index` | none | Integer label index ignored by `cross_entropy` loss and gradient |
@@ -346,6 +346,34 @@ with the same matrix operand precision. Small differences in earlier FP32
 arithmetic can cross a BF16 rounding boundary and grow in later layers. Use
 representative inputs and choose verification tolerances according to your
 model's accuracy requirements. [A100 comparisons and numerical checks](../exp/triton_parity/a100_review/README.md#bf16-model-matrix-operands)
+
+### Compensated TF32 projections
+
+`tf32x3_f32_accum` is an opt-in mode for eligible forward linear projections.
+Each operand is represented by a TF32 leading part and a rounded TF32
+residual. The Tensor Core kernel computes the leading product and the two
+cross products. It accumulates the correction separately in FP32 before
+adding it to the leading product. Activations, parameters and outputs use
+FP32 storage. Training computes the input and weight gradients with the
+original FP32 operands and FP32 matrix products.
+
+The compiler uses this schedule for selected large projections. Its shape
+rule requires at least 512 rows, 512 output columns, and 524,288 output
+elements, with 512 through 1,536 input features. It pads incomplete tiles and
+crops the output. Aligned projections with bias and more output columns than
+input features use the FP32 kernel, which adds the bias in the output store.
+Other unsupported shapes and operations also use the ordinary FP32 kernels.
+Verification compares predictions and gradients with the FP32 model. Use
+representative inputs and tolerances that match your accuracy requirements.
+
+```bash
+openassembler cnr my_repo --infer --model-math tf32x3_f32_accum --verify
+```
+
+You can also set `math = "tf32x3_f32_accum"` in `[model]` or pass it as
+`math_mode` to `compile_model`.
+
+[A100 projection and full-model results](../exp/triton_parity/a100_review/README.md#compensated-tf32-projections)
 
 For dense `EmbeddingBag` in sum or mean mode, large gradient shapes use a
 tiled kernel selected from the shapes captured in the plan. It preserves

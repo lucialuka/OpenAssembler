@@ -48,6 +48,8 @@ _TEMPLATES = (
     ('IMAD.HI.U32 R10, R8, 0x1234, R2', '000fca00078e000200001234080a7827', (('reg', 'rd'), ('reg', 'ra'), ('imm', 'imm32'), ('reg', 'rc'))),
     ('HMMA.16816.F32.BF16 R8, R4, R4, R8', '000fee0000041808000000040408723c', (('reg', 'rd'), ('reg', 'ra'), ('reg', 'rb'), ('reg', 'rc'))),
     ('HMMA.16816.F32 R8, R4, R4, R8', '000fee0000001808000000040408723c', (('reg', 'rd'), ('reg', 'ra'), ('reg', 'rb'), ('reg', 'rc'))),
+    # The SM80 TF32 probe uses the same register fields as the two 16816 forms.
+    ('HMMA.1688.F32.TF32 R8, R4, R4, R8', '000fee0000081008000000040408723c', (('reg', 'rd'), ('reg', 'ra'), ('reg', 'rb'), ('reg', 'rc'))),
     ('IMAD.WIDE.U32 R6, R8, R10, RZ', '000fc800078e00ff0000000a08067225', (('reg', 'rd'), ('reg', 'ra'), ('reg', 'rb'), ('reg', 'rc'))),
     ('IMAD.WIDE R6, R2, c[0x0][0x170], RZ', '004fca00078e02ff00005c0002067a25', (('reg', 'rd'), ('reg', 'ra'), ('cbank', 'cb'), ('reg', 'rc'))),
     ('IMAD.WIDE R6, R2, 0x1234, RZ', '004fca00078e02ff0000123402067825', (('reg', 'rd'), ('reg', 'ra'), ('imm', 'imm32'), ('reg', 'rc'))),

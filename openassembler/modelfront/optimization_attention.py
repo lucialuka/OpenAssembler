@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .precision import TF32X3_MATH
+
 
 def _view_input(step):
     if step and step["kernel"] == "copy" and step.get("view") is True and not step["attrs"]:
@@ -33,7 +35,7 @@ def _compact_operand(name, producers, specs):
 
 
 def compact_attention_products(plan):
-    if plan.get("math", "fp32") != "fp32":
+    if plan.get("math", "fp32") not in ("fp32", TF32X3_MATH):
         return
     steps, specs = plan.get("steps", []), plan.get("buffers", {})
     backward = plan.get("backward", {})

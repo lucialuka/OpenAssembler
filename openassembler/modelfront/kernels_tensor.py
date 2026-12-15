@@ -12,7 +12,7 @@ from pathlib import Path
 from .kernels import canonical, shape_of
 from openassembler.kernels.gemm import GemmPlan, generate as gemm_source
 from openassembler.gemm_dispatch import select_plan
-from .precision import BF16_MATH, FP16_MATH
+from .precision import BF16_MATH, FP16_MATH, TF32X3_MATH
 
 MATH_MODE = FP16_MATH
 
@@ -93,14 +93,19 @@ def emit_tensor_recipe(op, inputs, output, attrs=None):
     """
     attrs = dict(attrs or {})
     mode = attrs.pop("math_mode", None)
-    if mode not in (MATH_MODE, BF16_MATH):
-        raise ValueError(f"tensor recipes require explicit math_mode={MATH_MODE!r} or {BF16_MATH!r}")
+    if mode not in (MATH_MODE, BF16_MATH, TF32X3_MATH):
+        raise ValueError("tensor recipes require an explicit math_mode for FP16, BF16 or TF32x3")
     packing = attrs.pop('packing', 'separate')
     if packing not in ('separate','dual'):
         raise ValueError('tensor packing must be separate or dual')
     bf16_policy = attrs.pop('bf16_kernel_policy', None) if mode == BF16_MATH else None
     if attrs:
         raise ValueError(f"unsupported tensor recipe attributes: {sorted(attrs)}")
+    if mode == TF32X3_MATH:
+        if packing != 'separate':
+            raise ValueError('TF32x3 projections require separate packing')
+        from .kernels_tensor_tf32 import emit_tf32x3_projection
+        return emit_tf32x3_projection(op, inputs, output)
     if mode == BF16_MATH:
         from .kernels_tensor_bf16 import emit_bf16_recipe
         if packing != 'separate':

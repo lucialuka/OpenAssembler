@@ -28,7 +28,9 @@ def kernel(source):
 
 def packed_warp(dtype='f16'):
     one,two={'f16':('0x3c003c00','0x40004000'),
-             'bf16':('0x3f803f80','0x40004000')}[dtype]
+             'bf16':('0x3f803f80','0x40004000'),
+             'tf32':('0x3f800000','0x40000000')}[dtype]
+    shape = 'm16n8k8' if dtype == 'tf32' else 'm16n8k16'
     return f''' .version 8.7
 .target sm_80
 .address_size 64
@@ -41,7 +43,7 @@ def packed_warp(dtype='f16'):
  mov.b32 %r5,{two}; mov.b32 %r6,{two};
  mov.f32 %c0,0f00000000; mov.f32 %c1,0f00000000;
  mov.f32 %c2,0f00000000; mov.f32 %c3,0f00000000;
- mma.sync.aligned.m16n8k16.row.col.f32.{dtype}.{dtype}.f32
+ mma.sync.aligned.{shape}.row.col.f32.{dtype}.{dtype}.f32
  {{%c0,%c1,%c2,%c3}},{{%r1,%r2,%r3,%r4}},{{%r5,%r6}},{{%c0,%c1,%c2,%c3}};
  st.global.v2.f32 [%d2],{{%c0,%c1}};
  st.global.v2.f32 [%d2+8],{{%c2,%c3}};
@@ -49,7 +51,7 @@ def packed_warp(dtype='f16'):
 }}'''
 
 
-@pytest.mark.parametrize('dtype',['f16','bf16'])
+@pytest.mark.parametrize('dtype',['f16','bf16','tf32'])
 def test_straight_line_mma_native_pair_stores_and_poison(dtype):
     code,labels,words,exits,regs=tensor.generate(kernel(packed_warp(dtype)),'sm_80','safe')
     program=load_listing(listing(code,labels));output=0x100000
@@ -57,13 +59,22 @@ def test_straight_line_mma_native_pair_stores_and_poison(dtype):
         memory=Memory()
         Machine(program,Launch(block=(32,1,1),params=struct.pack('<Q',output),poison=poison),memory).run()
         actual=[struct.unpack('<f',struct.pack('<I',memory.read(output+4*i,4)))[0] for i in range(128)]
-        assert actual==[32.0]*128
+        assert actual==[16.0 if dtype == 'tf32' else 32.0]*128
     assert sum(text.startswith('STG.E.64') for text,ctl in code)==2
     hmma=next(i for i,(text,ctl) in enumerate(code) if text.startswith('HMMA'))
     assert code[hmma][1].stall==8
     assert code[hmma+1][0]=='NOP' and code[hmma+1][1].stall==15
     assert code[hmma+1][1].yield_
     assert all(control_valid(control(word)) for word in words)
+
+
+def test_tf32_drains_between_consecutive_matrix_instructions():
+    source = packed_warp('tf32')
+    instruction = source[source.index(' mma.sync'):source.index(' st.global')]
+    code, *_ = tensor.generate(kernel(source.replace(instruction, instruction * 2)), 'sm_80', 'opt')
+    products = [index for index, (text, _) in enumerate(code) if text.startswith('HMMA.1688.F32.TF32')]
+    assert len(products) == 2
+    assert all(code[index + 1][0] == 'NOP' and code[index + 1][1].stall == 15 for index in products)
 
 
 @pytest.mark.parametrize('shape,expected',[((4096,4096,4096),{

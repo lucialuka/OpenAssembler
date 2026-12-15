@@ -10,10 +10,12 @@ import copy
 import math
 from collections import Counter
 
+from .precision import TF32X3_MATH
+
 
 def _fuse_selected_linear(plan):
     """Keep only projections whose captured scores are used in one shortlist."""
-    if plan.get("math", "fp32") != "fp32":
+    if plan.get("math", "fp32") not in ("fp32", TF32X3_MATH):
         return
     steps, specs = plan.get("steps", []), plan.get("buffers", {})
     backward = plan.get("backward", {})

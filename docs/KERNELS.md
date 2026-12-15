@@ -87,6 +87,13 @@ PTX containing only scalar code uses the scalar backend; PTX with `ldmatrix`,
 `mma.sync` or `cp.async` uses the restricted tensor backend, whose layout and
 synchronization rules are stricter than "contains an MMA".
 
+On SM80, the tensor backend lowers dense
+`mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32` with FP32 accumulators.
+Supply four TF32 registers for A, two for B, and four FP32 registers each
+for the input and output accumulators. The backend drains between TF32
+instructions to preserve dependent results on A100.
+[NVIDIA PTX fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-1688)
+
 FP32 `copysign.f32 dst, sign, magnitude` operations copy the sign bit and keep the
 remaining bits of the magnitude operand, including signed zero, subnormals and
 NaN payloads. For example, this covers the sign-copy instruction emitted by

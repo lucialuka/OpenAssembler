@@ -13,7 +13,7 @@ import math
 import struct
 from pathlib import Path
 
-from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
+from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES, TF32X3_MATH
 
 
 MAX_ELEMENTS = 1 << 28  # 1 GiB of FP32; element indices stay 32-bit, byte offsets 64-bit
@@ -313,7 +313,8 @@ def tensor_recipes(plan, specs=None):
         if step["kernel"] in ("linear", "linear_dx", "linear_dw", "bmm", "bmm_dx", "bmm_dw"):
             recipe = emit_tensor_recipe(step["kernel"], [specs[x] for x in step["inputs"]],
                                         specs[step["output"]], options)
-            recipes[recipe.name] = recipe
+            if recipe is not None:
+                recipes[recipe.name] = recipe
     if composed:
         recipe = tensor_projection.recipe()
         recipes[recipe.name] = recipe
@@ -337,7 +338,7 @@ def prepare(plan):
                 axis = gather_axis(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
                 upper = specs[source]['shape'][axis]
             elif op == 'linear_gather':
-                if plan.get('math', 'fp32') != 'fp32':
+                if plan.get('math', 'fp32') not in ('fp32', TF32X3_MATH):
                     raise ValueError('selected linear requires FP32 model math')
                 index = step['inputs'][-1]
                 upper = specs[step['inputs'][1]]['shape'][0]
@@ -405,10 +406,12 @@ def prepare(plan):
                 available.add(output)
                 continue
             kernel = emit_kernel(step["kernel"], [specs[x] for x in names], specs[output], step.get("attrs"))
+            recipe = None
             if recipes and step["kernel"] in ("linear", "linear_dx", "linear_dw", "bmm", "bmm_dx", "bmm_dw"):
                 from .kernels_tensor import emit_tensor_recipe
                 recipe = emit_tensor_recipe(step["kernel"], [specs[x] for x in names], specs[output],
                                             tensor_options)
+            if recipe is not None:
                 steps.append({**step, "phase": phase, "entry":recipe.name, "tensor":True})
             else:
                 kernels[kernel.name] = kernel
@@ -599,6 +602,8 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
         ledger["numerical_contract"] = "FP16 RNE operands and FP32 tensor accumulation/output; straight-through cast derivative; deterministic parallel FP32 reductions"
         if plan.get("math") == BF16_MATH:
             ledger["numerical_contract"] = "BF16 RNE matrix operands with FP32 accumulation/output; straight-through cast derivative; deterministic parallel FP32 reductions"
+        elif plan.get("math") == TF32X3_MATH:
+            ledger["numerical_contract"] = "FP32 storage and gradients. Eligible forward projections sum three TF32 part products with FP32 accumulation."
     (root / "plan.json").write_bytes(canonical(plan))
     (root / "native-ledger.json").write_bytes(canonical(ledger))
     if weights is not None:

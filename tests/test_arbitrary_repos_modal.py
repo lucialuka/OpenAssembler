@@ -419,3 +419,35 @@ def test_zero_toml_additive_and_grouped_attention_training_on_a100(tmp_path):
         report = json.loads((out / f"{name}.json").read_text())
         assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
         assert any("/input_gradient/mask" in check["name"] for check in report["checks"])
+
+
+def test_zero_toml_tf32x3_projection_training_on_a100(tmp_path):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "tf32x3_projection"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(513, 1025)\n"
+        "    def forward(self, x):\n"
+        "        return self.project(x)\n"
+    )
+    examples = []
+    for i in range(2):
+        rng = np.random.default_rng(7 + i)
+        path = repo / f"batch{i}.npz"
+        np.savez(path, input_0=rng.normal(0, .1, (512, 513)).astype(np.float32),
+                 target=rng.normal(0, .1, (512, 1025)).astype(np.float32))
+        examples.extend(["--example-batch", str(path)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--model-math", "tf32x3_f32_accum", "--train", "--verify", *examples]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    ledger = json.loads((out / "native-ledger.json").read_text())
+    assert {stage["op"] for stage in ledger["tensor_kernels"].values()} == {"pack_tf32_pair", "linear", "crop_bias"}
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        assert any("/gradient/parameter:project.weight" in check["name"] for check in report["checks"])

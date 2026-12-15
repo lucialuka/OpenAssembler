@@ -468,7 +468,7 @@ most often:
 | `output_key` / `output_index` | none | Selects loss tensor when model returns a dict or tuple/list |
 | `dropout`, `allow_inplace`, `prepare`, `autograd_functions` | `"error"`, `false`, `"strict"`, `"error"` | Set `dropout = "rng"` (Philox RNG, requires `execution = "direct"`), `allow_inplace = true` (`inplace=True` activations), `prepare = "auto_cpu_fp32"` (auto-cast CPU weights/buffers; `.cuda()` still rejected), `autograd_functions = "differentiate"` |
 | `optimizer`, `learning_rate`, `clip_grad_norm`, `lr_schedule` | `sgd`, `0.01`, none, none | `sgd`/`adam`/`adamw`; pure-OA `clip_grad_norm` (direct execution); `lr_schedule` (`constant`/`linear`/`cosine`/`step`, `step_size >= 1`) |
-| `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum` or `bf16_rne_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
+| `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum`, `bf16_rne_f32_accum` or `tf32x3_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
 | `build_backend`, `host`, `gpu`, `budget`, `requirements`, `custom_ops` | `auto`, –, `A100-40GB`, `900`, detected, none | Target backend, pip packages not statically importable, and `[[model.custom_ops]]` tables ([6E](#6e-calling-your-kernels-from-the-model)) |
 
 ### Matrix precision
@@ -481,6 +481,10 @@ Use `--example-batch` with `--verify` to check representative data.
 The performance benefit and numerical difference depend on the model.
 Recompile an existing BF16 bundle to pick up new kernel selections.
 [BF16 semantics and A100 measurements](MODELS.md#numerics)
+
+Try `--model-math tf32x3_f32_accum` for eligible large forward linear
+projections. This mode keeps FP32 gradients and compares the result with the
+FP32 model when you pass `--verify`. [TF32 selection rules](MODELS.md#compensated-tf32-projections)
 
 ### Loss and optimizer
 

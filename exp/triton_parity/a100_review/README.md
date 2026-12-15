@@ -744,6 +744,65 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_attention.py --inductor 
   --models --out /tmp/oa-attention-models.json
 ```
 
+## Compensated TF32 projections
+
+This mode splits each FP32 operand into a TF32 leading term and a residual.
+The product accumulates the leading term and two cross terms in separate
+FP32 accumulators, then adds them. The compiler selects the path for
+eligible forward `Linear` shapes. It keeps FP32 gradient kernels and verifies
+the model against the original PyTorch computation. The A100 test also
+compares isolated projections with Triton TF32x3 and Inductor with TF32 disabled.
+
+The first native kernel produced timing-dependent errors on long chains of
+TF32 instructions. The same PTX passed with ptxas. Raising the issue gap to
+15 cycles and disabling reuse hints did not eliminate the errors. Draining
+between TF32 instructions yielded exact results in four repeated tests with
+binary fractions at `64×64×128` and `512×1024×4096`. With random FP32 values,
+the compensated `512×1024×4096` projection still had 1,328 of 524,288 outputs
+outside `rtol=1e-4, atol=1e-5`. The compiler uses the tuned FP32 projection
+for that reduction length. It also keeps aligned projections that expand the
+output width and include bias on their tuned FP32 kernels.
+
+The benchmark measures CUDA graph replay with nine randomized rounds of eight
+calls. The isolated projections use identical input, weight and output
+addresses for the OpenAssembler and direct Triton timings. The OpenAssembler
+timings include packing and output processing. The benchmark checks both
+OpenAssembler modes for correctness even when they select the same FP32
+kernels, and reports one timing for that case. Full-model tolerances come
+from the corresponding large workload in the repository benchmark.
+
+| Linear projection (M×N×K) | OpenAssembler FP32 | OpenAssembler TF32x3 | Inductor FP32 | Fastest tested Triton TF32x3 |
+|---|---:|---:|---:|---:|
+| 512×4096×1024 with bias | 409.47 µs | – | 353.28 µs | 257.02 µs |
+| 1024×1408×512 with bias | 161.66 µs | – | 144.77 µs | 92.29 µs |
+| 1024×512×1408 with bias | 249.47 µs | 221.18 µs | 162.82 µs | 107.39 µs |
+| 2048×8192×512 with bias | 1,420.93 µs | – | 1,186.69 µs | 923.01 µs |
+| 2048×8192×512 without bias | 1,117.82 µs | 1,359.62 µs | 1,179.78 µs | 919.04 µs |
+| 513×1025×513 with bias | 103.42 µs | 96.90 µs | 73.34 µs | 79.49 µs |
+| 512×1024×4096 with bias | 660.22 µs | – | 437.50 µs | 302.46 µs |
+
+| Large model inference | OpenAssembler FP32 | OpenAssembler TF32x3 | Inductor FP32 | TF32x3 projection recipes |
+|---|---:|---:|---:|---:|
+| Residual Regression | 1,165.82 µs | – | 702.34 µs | 0 |
+| Causal Decoder | 1,724.54 µs | 1,663.23 µs | 1,291.90 µs | 3 |
+| Llama Mini LM | 4,242.94 µs | 4,105.86 µs | 2,418.56 µs | 4 |
+| ViT Encoder | 3,408.38 µs | – | 1,938.30 µs | 0 |
+
+Every candidate passed the output checks against PyTorch FP32. The mode
+reduced large Causal Decoder latency by 3.6% and Llama Mini LM by 3.2%.
+It increased latency by 21.6% for the widest isolated projection in this run.
+The two largest absolute prediction differences with TF32x3 enabled were
+`1.00e-5` for Causal Decoder and `8.58e-6` for Llama Mini LM. The zero-TOML
+training case also verifies FP32 parameter gradients over two supplied
+batches. [Raw A100 timings, tolerances and verification](tf32-projection-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_tf32_projections.py \
+  --operators --inductor --triton --out /tmp/oa-tf32-operators.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_tf32_projections.py \
+  --inductor --out /tmp/oa-tf32-models.json
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced

@@ -12,7 +12,7 @@ def workspace_plan(plan,steps,recipes):
         return source
 
     def separate_key(step, stage):
-        if step['phase'] == 'forward' and stage.op == 'pack_bf16_rne':
+        if step['phase'] == 'forward' and stage.op in ('pack_bf16_rne', 'pack_tf32_pair'):
             return source_name(step, stage), stage.name
         # Reuse the admitted row-major projection pack within this forward.
         if (step['phase'] == 'forward' and stage.op == 'pack_f16_rne'

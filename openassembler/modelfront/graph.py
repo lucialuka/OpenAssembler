@@ -12,7 +12,7 @@ import math
 import operator
 from pathlib import Path
 
-from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES
+from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
 
 
 class ModelGraphError(ValueError):
@@ -488,6 +488,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                                  "numerical_domain": f"finite FP32 arithmetic; matrix operands must remain finite after {precision} rounding"})
     if math_mode == BF16_MATH:
         plan["bf16_kernel_policy"] = "tiled"
+    if math_mode == TF32X3_MATH:
+        plan["contract"].update({"projection_math": "three TF32 part products with FP32 accumulation",
+                                 "matrix_backward": "FP32 products", "master_parameter_dtype": "f32"})
     if any(x.dtype != torch.float32 for x in example_inputs):
         plan["contract"]["input_dtype"] = "declared per input: f32, i64 indices, bool masks"
     if autograd_functions:
@@ -529,7 +532,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             shape = plan["buffers"][output]["shape"]
             if shape[-1] >= 16384 and math.prod(shape[:-1]) <= 64:
                 attrs = {**(attrs or {}), "wide_row_threads": 1024}
-        if kernel == "linear" and math_mode == "fp32":
+        if kernel == "linear" and math_mode in ("fp32", TF32X3_MATH):
             m, k = plan["buffers"][inputs[0]]["shape"]
             _, n = plan["buffers"][output]["shape"]
             from .kernels_general import dense_linear_tile
