@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The full local suite passed 5,710 tests with CUDA tools. All ten repository integrations passed on Modal A100, and Compute Sanitizer reported zero errors across 61 kernel cases. Checkpoint tests passed with the follow-up stream fix. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The full local suite passed 5,714 tests with CUDA tools. All eleven repository integrations passed on Modal A100, and Compute Sanitizer reported zero errors across 63 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus three acceptance gaps for generated-kernel safety, repository integration and benchmark reproducibility | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -50,6 +50,15 @@ The follow-up large inference run passed all ten OpenAssembler correctness
 gates on Modal A100. All paired Inductor medians were lower. The new trace
 data locates the largest gaps in dense FP32 convolution and matrix products.
 [Large inference timings](../exp/triton_parity/a100_review/README.md#large-inference-suite)
+
+### BF16 matrix operands on A100
+
+Explicit BF16 matrix operands reduced the diagnostic large Causal Decoder
+inference median from 2.42 ms to 0.76 ms. All 82 same-input matrix checks passed
+across the four models, and all four BF16 model outputs failed the end-to-end
+tolerance. Standard-tolerance training and replay passed for a separate
+odd-shape, 35-batch repository. FP32 remains the default.
+[BF16 benchmarks and numeric limits](../exp/triton_parity/a100_review/README.md#bf16-model-matrix-operands)
 
 ### Convolution gradients on A100
 
@@ -416,7 +425,7 @@ The original 51-item review is tracked in
 | G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 forward convolution, its gradients, `Linear`, and wide eval normalization. Normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers ten zero-TOML runs, including supplied masks and labels, transposed convolutions, and BatchNorm running-state checks. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers eleven zero-TOML runs, including supplied masks and labels, transposed convolutions, BatchNorm running state, and BF16 training with matrix-shape tails. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, grouped, depthwise and split-K convolution, wide reductions and ragged gradients. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |

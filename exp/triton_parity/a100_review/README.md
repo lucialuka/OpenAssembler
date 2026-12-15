@@ -380,6 +380,60 @@ gap was about `6.0e-9`, close to AdamW's `1e-8` epsilon. That gap amplified to
 first-step AdamW formula reproduced its updated weights within `2.6e-9`.
 [Raw samples, correctness checks and ViT diagnostic](conv-gradients-results.json)
 
+## BF16 model matrix operands
+
+`bf16_rne_f32_accum` keeps FP32 model storage and accumulation and rounds both
+operands of each matrix product, including the matrix products in backward.
+The kernel benchmark compares the full OpenAssembler linear call, cuBLAS with
+and without operand conversion, and three Triton tiles that round operands
+inside the kernel. All candidates produce FP32 results. Each CUDA graph runs
+eight calls, with nine samples in randomized order.
+
+| Linear shape `M×N×K` | OpenAssembler (µs) | cuBLAS with conversion (µs) | cuBLAS prepacked (µs) | Fastest tested Triton tile (µs) |
+|---|---:|---:|---:|---:|
+| `512×4096×1024` | 97.5 | 63.4 | 42.1 | 94.1 |
+| `512×1024×4096` | 177.0 | 76.0 | 47.5 | 156.4 |
+| `1024×1408×512` | 43.3 | 22.3 | 16.6 | 37.9 |
+| `257×513×129` | 16.4 | 13.2 | 9.1 | 9.5 |
+
+Every arm passed the CPU reference check. cuBLAS with conversion and the
+fastest measured Triton candidate led on all four shapes.
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_bf16.py --suite linear \
+  --out /tmp/oa-bf16-linear.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_bf16.py --suite models \
+  --out /tmp/oa-bf16-models.json
+```
+
+The whole-model run compares OpenAssembler's FP32 and BF16 modes to show the
+effect of changing operand precision. Each mode uses its own CPU reference.
+The report includes timings for experiments that failed the end-to-end check,
+with the mismatch counts and errors alongside them. Treat those timings as
+diagnostic measurements. The same-input matrix checks recompute the operation
+on CPU from the actual intermediate inputs supplied to the device kernel.
+
+| Large inference workload | OA FP32 (µs) | OA BF16 operands (µs) | BF16 mismatched outputs | Max absolute error |
+|---|---:|---:|---:|---:|
+| Residual Regression | 1,172 | 362 | 72 / 3,584 | 0.000151 |
+| Causal Decoder | 2,417 | 764 | 1,409,534 / 16,777,216 | 0.00180 |
+| Llama mini LM | 4,742 | 2,264 | 3,416,472 / 4,194,304 | 0.00554 |
+| ViT encoder | 3,486 | 1,930 | 133 / 160 | 0.00302 |
+
+All 82 BF16 matrix checks passed at `rtol=3e-4` and `atol=4e-5` when both sides
+received the same operands. All four BF16 model outputs failed that tolerance
+when the CPU and GPU ran the entire graph independently. In Residual Regression,
+small FP32 differences before the second projection changed which BF16 value
+522 activation elements rounded to in the diagnostic run. The later projection
+matched when supplied the same activations.
+
+An isolated packing experiment compared integer rounding with SM80's two-value
+BF16 conversion instruction. All six shape and layout cases produced equal
+packed bits. The `4096×1024` contiguous case fell from 20.1 µs to 18.8 µs, while
+its transposed variant took about 60 µs with either method. The result points
+to transposed memory access as the larger packing cost for that shape.
+[Timing samples, precision checks and per-operation diagnostics](bf16-results.json)
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -447,6 +501,12 @@ autograd tapes, restored a checkpoint, and reproduced the next training step.
 All 28 checkpoint unit tests passed after the restore fix. Compute Sanitizer
 reported zero errors across 61 kernel cases, including split depthwise weight
 gradients with stride and dilation.
+
+The BF16 model route passed 5,714 local tests, all eleven A100 repository
+integrations, and 63 Compute Sanitizer kernel cases with zero errors. The new
+repository check compiles and replays an odd-shape, 35-batch PyTorch model
+with independently rounded forward and backward products. It uses three
+representative batches and the standard verification tolerances.
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

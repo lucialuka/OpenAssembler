@@ -56,9 +56,9 @@ class Blas:
 
     def product(self,a,b,out,ta=False,tb=False):
         m,n=out.shape[-2:];k=a.shape[-1]
-        dtype=2 if a.dtype==torch.float16 else 0
+        dtype={torch.float32:0,torch.float16:2,torch.bfloat16:14}[a.dtype]
         # CUBLAS_COMPUTE_32F_PEDANTIC=69 disables TF32 for FP32 operands.
-        compute,algorithm=(68,99) if dtype==2 else (69,-1)
+        compute,algorithm=(68,99) if dtype!=0 else (69,-1)
         self.ck(self.lib.cublasSetStream_v2(self.handle,C.c_void_p(torch.cuda.current_stream().cuda_stream)))
         lda=b.shape[-1]
         ldb=a.shape[-1]
