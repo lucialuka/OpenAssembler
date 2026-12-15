@@ -9,6 +9,7 @@ from exp.triton_parity.a100_review.bench_bf16 import REPEATS, SAMPLES, capture, 
 from exp.triton_parity.a100_review.bench_conv_gradients import compile_launch
 from openassembler.gpu.cuda_driver import Driver
 from openassembler.modelfront.kernels import emit_kernel
+from openassembler.modelfront.kernels_indexing import COLUMN_TILES
 
 
 CASES = (
@@ -30,6 +31,15 @@ BOUNDARY_CASES = (
     ((256, 3072), (256, 16), 1),
     ((512, 2048), (512, 32), 1),
     ((1024, 4096), (1024, 16), 1),
+)
+COLUMN_CASES = (
+    ((64, 197, 64), (64, 37, 64), 1),
+    ((64, 197, 64), (64, 131, 64), 1),
+    ((33, 131, 67), (33, 17, 67), 1),
+    ((171, 1536), (29, 1536), 0),
+    ((16, 31, 33, 7), (16, 8, 33, 7), 1),
+    ((13, 33, 35), (13, 17, 35), 1),
+    ((1, 13, 3), (1, 41, 3), 1),
 )
 
 
@@ -68,6 +78,12 @@ def benchmark(torch, root, cases, use_inductor):
             candidates = {"oa": {}}
             if op == "gather_backward" and axis == len(storage) - 1 and storage[:-1] == selected[:-1]:
                 candidates["oa_shared_fiber"] = {"shared_fiber": True}
+            if op == "gather_backward" and axis != len(storage) - 1 and cases == COLUMN_CASES:
+                for tile in COLUMN_TILES:
+                    if tile * (storage[axis] + 2 * selected[axis]) <= 8192:
+                        candidates[f"oa_shared_columns_{tile}"] = {"shared_columns": tile}
+                        if tile == 8:
+                            candidates["oa_columns_unroll_8"] = {"shared_columns": 8, "column_unroll": 4}
             with ExitStack() as resources:
                 runs, checks = {}, {}
                 for label, opts in candidates.items():
@@ -101,7 +117,9 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inductor", action="store_true")
-    parser.add_argument("--boundary-sweep", action="store_true")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--boundary-sweep", action="store_true")
+    suites.add_argument("--column-sweep", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     torch.manual_seed(43)
@@ -109,7 +127,7 @@ if __name__ == "__main__":
     report = {"device": torch.cuda.get_device_name(), "torch": torch.__version__,
               "samples": SAMPLES, "repeats": REPEATS, "results": []}
     with tempfile.TemporaryDirectory(prefix="oa-gather-") as folder:
-        cases = BOUNDARY_CASES if args.boundary_sweep else CASES
+        cases = COLUMN_CASES if args.column_sweep else BOUNDARY_CASES if args.boundary_sweep else CASES
         for row in benchmark(torch, Path(folder), cases, args.inductor):
             report["results"].append(row)
             args.out.write_text(json.dumps(report, indent=2) + "\n")

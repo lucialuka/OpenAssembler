@@ -2281,8 +2281,8 @@ def _differentiate(plan, trainable):
         elif op == "embedding":
             accumulate(args[1], emit("embedding_grad", [args[0],dy], shapes[1]))
         elif op == "gather":
-            from .kernels_indexing import prefer_shared_gather
-            policy = {"shared_fiber": True} if prefer_shared_gather(*shapes, attrs["dim"]) else {}
+            from .kernels_indexing import gather_backward_policy
+            policy = gather_backward_policy(shapes[0], shapes[1], attrs["dim"])
             accumulate(args[0], emit("gather_backward", [dy, args[1]], shapes[0], {**attrs, **policy}))
         elif op == "broadcast_to":
             accumulate(args[0], emit("sum_to", [dy], shapes[0]))

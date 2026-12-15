@@ -158,6 +158,14 @@ up to $2^{28}$ elements per tensor.
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
 | Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
 
+For large gather gradients with matching non-gather dimensions, the compiler
+can keep independent FP32 sums in shared memory. Last-axis gathers can use one
+block per row. Other axes can group eight contiguous output coordinates in a
+block and read contributions in groups of four before adding them in index
+order. Cropped shapes use the general kernel. The compiler records the chosen
+schedule in the model bundle.
+[A100 gather measurements](../exp/triton_parity/a100_review/README.md#middle-axis-gather-gradients)
+
 Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
 dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),
 and omitted optional `forward` kwargs (`targets=None`, `attention_mask=None`) trace

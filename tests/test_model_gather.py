@@ -1,5 +1,7 @@
 """Gather capture, derivative, and device index bounds."""
 import struct
+from dataclasses import replace
+from itertools import count, product
 
 import pytest
 
@@ -12,8 +14,6 @@ from tests.backend_harness import listing
 
 
 def _emulate(kernel, packed_inputs, size, *, status=False):
-    from itertools import count
-
     program = parse_module(f".version 8.7\n.target sm_80\n.address_size 64\n{kernel.ptx}")
     code, labels, *_ = generate(program.kernels[kernel.name], "sm_80", "opt")
     memory = Memory()
@@ -31,7 +31,9 @@ def _emulate(kernel, packed_inputs, size, *, status=False):
         args.append(flag)
     launch = Launch(block=(kernel.threads, 1, 1), grid=kernel.grid,
                     params=struct.pack(f"<{len(args)}Q", *args), poison=0xDEADBEEF)
-    Machine(load_listing(listing(code, labels)), launch, memory).run()
+    executable = load_listing(listing(code, labels))
+    for block_id in product(*(range(dim) for dim in kernel.grid)):
+        Machine(executable, replace(launch, ctaid=block_id), memory).run()
     assert memory.read(output - 8, 8) == memory.read(output + size, 8) == 0xa5a5a5a5a5a5a5a5
     data = bytes(memory.read(output + i, 1) for i in range(size))
     return data, memory.read(flag, 4) if status else 0
@@ -63,6 +65,25 @@ def test_gather_gradient_accumulates_duplicates_and_zeros_unselected_cells():
     values = (1e20, 1.0, -1e20, 2.0, 1.0, 4.0)
     data, _ = _emulate(kernel, [struct.pack("<6f", *values), struct.pack("<6q", 1, 0, 1, 1, 1, 0)], 48)
     assert struct.unpack("<12f", data) == (0, 5, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("tile,unroll", [(8, None), (16, None), (32, None), (8, 4)])
+def test_gather_shared_columns_preserve_order_and_guard_the_suffix_tail(tile, unroll):
+    shape = [2, 3, 9]
+    picked_shape = [2, 5, 9]
+    values, indices = [], []
+    for batch in range(2):
+        for pick, seed in enumerate((1e20, -1e20, 1.0, 2.0, 4.0)):
+            for col in range(9):
+                values.append(seed if col == 0 else (batch + 1) * (pick + 1))
+                indices.append(1 << 32 if col == 8 else col % 3)
+    specs = [{"shape": picked_shape}, {"shape": picked_shape, "dtype": "i64"}]
+    kernel = emit_kernel("gather_backward", specs, {"shape": shape},
+                         {"dim": 1, "shared_columns": tile, "column_unroll": unroll})
+    data, _ = _emulate(kernel, [struct.pack("<90f", *values), struct.pack("<90q", *indices)], 54 * 4)
+    expected = [float(7 if col == 0 else 15 * (batch + 1)) if col < 8 and col % 3 == row else 0.0
+                for batch in range(2) for row in range(3) for col in range(9)]
+    assert struct.unpack("<54f", data) == tuple(expected)
 
 
 @pytest.mark.parametrize("axis,method", [(0, False), (1, True), (-1, False)])

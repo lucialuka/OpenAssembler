@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The gather update passed 5,727 tests in the full local suite. All twelve GPU-only cases passed on Modal A100, and Compute Sanitizer reported zero errors across 74 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The shared-column update passed 5,731 tests in the full local suite and 111 focused tests after grouped reads were added. All thirteen GPU-only cases passed on Modal A100. Both gather integrations passed again after the final tuning change. Compute Sanitizer reported zero errors across 77 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, and assisted discovery | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -75,8 +75,11 @@ For a `[512, 2048]` FP32 input selecting 16 elements per row, OpenAssembler
 took 3.20 µs forward and 8.70 µs backward. Inductor took 3.33 and 11.78 µs.
 The shared-memory derivative lowered OpenAssembler's original 57.22 µs
 backward time and preserved the addition order for duplicate indices.
-The `[64, 197, 64]` middle-axis backward took 93.44 µs against 14.98 µs
-for Inductor. Scaling that derivative and dense selections remains open.
+For the `[64, 197, 64]` middle-axis case selecting 37 entries per column,
+grouping eight neighboring coordinates reduced backward from 93.95 to
+10.50 µs. PyTorch took 12.67 µs and Inductor took 14.21 µs. Selecting 131
+entries per column took 22.02 µs with OpenAssembler, 19.33 µs with PyTorch
+and 22.53 µs with Inductor. Tiny and cropped inputs still need tuning.
 [Paired gather benchmarks](../exp/triton_parity/a100_review/README.md#checked-gather-and-its-dense-gradient)
 
 ### Convolution gradients on A100
@@ -441,10 +444,10 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile and reduce the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Gather backward groups neighboring coordinates on eligible shapes. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile and reduce the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers twelve zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, and gather training with repeated indices. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers thirteen zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, and last-axis and middle-axis gather training with repeated indices. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |

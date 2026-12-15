@@ -527,14 +527,49 @@ the benchmark shapes and the schedule selected by the model frontend.
 
 Shared accumulation reduced the first case's derivative from 57.22 to
 8.70 µs. That schedule also improved all of the measured final-axis shapes
-inside its dispatch rule. Dense and middle-axis backward cases still trail
-the baselines. [Timings, boundary sweep and memory checks](gather-results.json)
+inside its dispatch rule. The table records the initial middle-axis kernel.
+[Timings, boundary sweep and memory checks](gather-results.json)
 
 ```bash
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --inductor \
   --out /tmp/oa-gather.json
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --boundary-sweep \
   --out /tmp/oa-gather-boundaries.json
+```
+
+### Middle-axis gather gradients
+
+For a middle-axis gather, neighboring columns in the source are contiguous
+in memory. One block stages eight neighboring columns and keeps their
+gradient sums in shared memory. Each lane owns one column and visits index
+entries in order. The selected kernel loads four indices and seeds before
+updating the sums. It keeps the addition order for repeated indices.
+Partial tiles mask loads and stores for coordinates outside the tensor.
+
+The compiler selects this schedule for matching non-gather dimensions when
+the trailing extent provides at least eight adjacent coordinates, the launch
+has at least 32 blocks, the selected extent times the source extent reaches
+128, and the shared tile fits in 32 KiB. The paired comparison uses the same
+preallocated output and CUDA graph replay method as above.
+
+| Source → index shape and axis | General OA (µs) | Eight columns (µs) | Eight columns with grouped reads (µs) | PyTorch (µs) | Inductor (µs) |
+|---|---:|---:|---:|---:|---:|
+| `[64, 197, 64] → [64, 37, 64]`, 1 | 93.95 | 12.03 | 10.50 | 12.67 | 14.21 |
+| `[64, 197, 64] → [64, 131, 64]`, 1 | 310.66 | 27.52 | 22.02 | 19.33 | 22.53 |
+| `[33, 131, 67] → [33, 17, 67]`, 1 | 21.38 | 7.94 | 7.17 | 10.11 | 9.60 |
+| `[171, 1536] → [29, 1536]`, 0 | 32.90 | 9.22 | 7.94 | 9.98 | 8.58 |
+| `[16, 31, 33, 7] → [16, 8, 33, 7]`, 1 | 8.19 | 4.74 | 4.35 | 9.86 | 7.94 |
+| `[13, 33, 35] → [13, 17, 35]`, 1 | 9.73 | 6.02 | 5.25 | 9.22 | 6.78 |
+
+All benchmark candidates matched the CPU reference exactly on the test
+inputs. PyTorch led the dense selection, where the OpenAssembler and
+Inductor medians were within 0.52 µs. The smallest tested shape,
+`[1, 13, 3] → [1, 41, 3]`, keeps the general schedule and trails both
+baselines. [Raw timings and verification](gather-column-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --column-sweep --inductor \
+  --out /tmp/oa-gather-columns.json
 ```
 
 ## Scalar compile time
@@ -630,6 +665,14 @@ device error reporting and recovery when indices change at the same address.
 Compute Sanitizer reported zero errors across 74 cases, including oversized
 and negative indices for FP32, int64, and Boolean gathers and both derivative
 kernels. [Gather validation record](gather-results.json)
+
+The shared-column update passed 5,731 tests in the full local suite and 111
+focused tests after grouped reads were added. All thirteen A100 repository
+integrations passed before grouped reads. The final version passed both
+gather integrations again, including training and replay with repeated indices
+and a 35-column tail. Compute Sanitizer reported zero memory errors across
+77 cases. Racecheck and Synccheck also passed the eleven gather cases.
+[Shared-column validation record](gather-column-results.json)
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

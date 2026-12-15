@@ -152,7 +152,10 @@ def check_gather(driver, root):
         cases.extend([['gather', dtype, 'valid'], ['gather', dtype, 'invalid']])
     for shape, ids, axis, opts in (
             ((4, 11, 17), index, 1, {}),
-            ((64, 257), torch.randint(257, (64, 137)), 1, {'shared_fiber': True})):
+            ((64, 257), torch.randint(257, (64, 137)), 1, {'shared_fiber': True}),
+            ((13, 33, 35), torch.randint(33, (13, 17, 35)), 1, {'shared_columns': 8}),
+            ((171, 1536), torch.randint(171, (29, 1536)), 0, {'shared_columns': 8, 'column_unroll': 4}),
+            ((64, 197, 64), torch.randint(197, (64, 131, 64)), 1, {'shared_columns': 8, 'column_unroll': 4})):
         seed = torch.randint(-8, 9, ids.shape).float() / 8
         expected = torch.zeros(shape).scatter_add_(axis, ids, seed)
         kernel = emit_kernel('gather_backward', [{'shape': list(ids.shape)}, {'shape': list(ids.shape), 'dtype': 'i64'}],

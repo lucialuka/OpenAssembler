@@ -261,23 +261,29 @@ def test_zero_toml_bf16_matrix_training_and_replay_on_a100(tmp_path):
         assert any("/gradient/parameters/" in check and "project.weight" in check for check in checks)
 
 
-def test_zero_toml_gather_training_and_replay_on_a100(tmp_path):
+@pytest.mark.parametrize("middle_axis", [False, True], ids=["last_axis", "middle_axis"])
+def test_zero_toml_gather_training_and_replay_on_a100(tmp_path, middle_axis):
     np = pytest.importorskip("numpy")
     repo = tmp_path / "selected_scores"
     repo.mkdir()
+    features = (13, 33, 12) if middle_axis else (41, 12)
+    selected = (13, 17, 35) if middle_axis else (41, 37)
+    projected, axis = (35, 1) if middle_axis else (257, -1)
+    index_bound = features[1] if middle_axis else projected
+    index_stride = 4 if middle_axis else 41
     (repo / "model.py").write_text(
         "import torch\n"
         "class Model(torch.nn.Module):\n"
         "    def __init__(self):\n"
         "        super().__init__()\n"
-        "        self.project = torch.nn.Linear(12, 257)\n"
+        f"        self.project = torch.nn.Linear(12, {projected})\n"
         "    def forward(self, features, index):\n"
-        "        return self.project(features).gather(-1, index)\n"
+        f"        return self.project(features).gather({axis}, index)\n"
     )
     paths = []
     for shift in range(3):
-        data = ((np.arange(41 * 12).reshape(41, 12) % 15) - 7).astype(np.float32) / 64
-        index = ((np.arange(41 * 37).reshape(41, 37) % 7) * 41 + shift).astype(np.int64)
+        data = ((np.arange(np.prod(features)).reshape(features) % 15) - 7).astype(np.float32) / 64
+        index = ((np.arange(np.prod(selected)).reshape(selected) % 7) * index_stride + shift).astype(np.int64)
         target = ((index % 13) - 6).astype(np.float32) / 32
         path = repo / f"batch{shift}.npz"
         np.savez(path, input_0=data, input_1=index, target=target)
@@ -287,10 +293,14 @@ def test_zero_toml_gather_training_and_replay_on_a100(tmp_path):
                  "--train", "--verify", *paths]) == 0
     assert not (repo / "openassembler.toml").exists()
     plan = json.loads((out / "plan.json").read_text())
-    assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": 257}]
+    assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": index_bound}]
     assert any(step["kernel"] == "gather" for step in plan["steps"])
-    assert any(step["kernel"] == "gather_backward" and step["attrs"].get("shared_fiber") is True
-               for step in plan["backward"]["steps"])
+    backward, = (step for step in plan["backward"]["steps"] if step["kernel"] == "gather_backward")
+    if middle_axis:
+        assert backward["attrs"]["shared_columns"] == 8
+        assert backward["attrs"]["column_unroll"] == 4
+    else:
+        assert backward["attrs"]["shared_fiber"] is True
     for name in ("model-build-report", "model-run"):
         report = json.loads((out / f"{name}.json").read_text())
         assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
@@ -304,19 +314,20 @@ def test_zero_toml_gather_training_and_replay_on_a100(tmp_path):
 
         # Change the indices without changing their address after a valid replay.
         # The cached launch graph must still check the new values and recover.
-        features = torch.from_numpy(data).cuda()
+        feature_tensor = torch.from_numpy(data).cuda()
         ids = torch.from_numpy(index).cuda()
+        invalid_cell = (0,) * ids.ndim
         output = plan["loss_output"]
         with Runtime.load(out) as runtime:
-            valid = runtime.forward((features, ids))[output].clone()
+            valid = runtime.forward((feature_tensor, ids))[output].clone()
             runtime.synchronize()
-            ids[0, 0] = 1 << 32
-            invalid = runtime.forward((features, ids))[output]
+            ids[invalid_cell] = 1 << 32
+            invalid = runtime.forward((feature_tensor, ids))[output]
             with pytest.raises(ValueError, match="gather index"):
                 runtime.synchronize()
-            assert torch.isnan(invalid[0, 0])
+            assert torch.isnan(invalid[invalid_cell])
             torch.testing.assert_close(invalid[1:], valid[1:], rtol=0, atol=0)
-            ids[0, 0] = index[0, 0].item()
-            recovered = runtime.forward((features, ids))[output]
+            ids[invalid_cell] = index[invalid_cell].item()
+            recovered = runtime.forward((feature_tensor, ids))[output]
             runtime.synchronize()
             torch.testing.assert_close(recovered, valid, rtol=0, atol=0)
