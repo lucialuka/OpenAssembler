@@ -4,6 +4,9 @@ Each program returns (prediction, keys, values). Keys/values are FP32, contiguou
 rank3/4 and grow on axis -2. Compilation requires an explicit factory policy;
 the default uses precompiled variants. No padding or vendor compute fallback.
 """
+from .precision import MODEL_MATH_MODES
+
+
 class DecodeSession:
     def __init__(self,prefill,buckets,*,cache_inputs=('past_k','past_v'),specialization=None):
         self.prefill_runtime=prefill
@@ -105,7 +108,7 @@ class _LazyVariants:
         self.parameters=copy.deepcopy(session.prefill_runtime.plan['parameters'])
         self.arch=session.prefill_runtime.plan.get('arch')
         self.math=session.prefill_runtime.plan.get('math')
-        if self.arch!='sm_80' or self.math not in ('fp32','f16_rne_f32_accum'):
+        if self.arch!='sm_80' or self.math not in MODEL_MATH_MODES:
             raise ValueError('decode specialization requires a declared native SM80 math policy')
 
     @staticmethod

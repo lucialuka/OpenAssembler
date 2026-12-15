@@ -213,7 +213,7 @@ was unsupported then) and has now been verified across variable-length batches.
   implicit-GEMM convolution with split-K weight gradients, deterministic block,
   column, warp and embedding-gradient reductions, CTA-per-row softmax/LayerNorm
   for wide rows, pointwise and pooling kernels, FP16 tensor-core recipes with
-  single or dual operand packing.
+  single or dual packing, and BF16 tensor-core recipes with padded operands.
 - **Research generators**: AlphaTensor/Strassen low-rank matrix multiplication
   (`fastmm`).
 
@@ -240,7 +240,7 @@ was unsupported then) and has now been verified across variable-length batches.
 - **Training**: symbolic autodiff with branch accumulation and aliased
   parameters; SGD (momentum, dampening, Nesterov, decay, maximize), Adam, AdamW,
   AMSGrad, optional fused updates, learning-rate schedules, pure-OA global L2
-  gradient norm clipping (`clip_grad_norm`); FP32 or FP16-operand matrix numerics;
+  gradient norm clipping (`clip_grad_norm`); FP32, FP16 or BF16 matrix operands;
   unregistered custom `autograd.Function`s are refused unless
   `autograd_functions = "differentiate"` is set.
 - **Runtime**: prepared launches, automatic per-phase CUDA graphs with scalar
@@ -316,7 +316,7 @@ was unsupported then) and has now been verified across variable-length batches.
   `F.pad` modes; cross-entropy class weights and additional loss functions;
   embedding padding/max-norm/sparse options; parameter groups; higher-order
   autograd.
-- Compute dtypes beyond FP32 and the FP16-operand matrix mode (BF16, AMP).
+- General AMP policies and FP16/BF16 model input, activation and output storage.
 - Dynamic shapes (each plan has fixed shapes; several batch sizes need several builds).
 - Grouped convolution uses a single native launch for each forward or gradient
   operation, plus a reduction when weight gradients use split-K. Further
@@ -394,7 +394,7 @@ The original 51-item review is tracked in
 | G20 | Independence from NVIDIA's container/toolchain | Open |
 | G21 | Framework operator coverage | Partial. Batched and unbatched grouped convolution includes `ConvTranspose1d` and `ConvTranspose2d` with static output sizing and first-order gradients. Three-dimensional convolution and other framework operators still have bounded coverage. See [model coverage](MODELS.md). |
 | G22 | Dynamic control flow and shapes in models | Open: static shapes per plan (meta-backed FX tracer resolves static `x.size()` / optional kwargs) |
-| G23 | Model dtypes and AMP | Open: FP32 plus an FP16-operand matrix mode (`i64`/`bool` buffers supported) |
+| G23 | Model dtypes and AMP | Partial. FP16 and BF16 matrix modes round operands with FP32 accumulation and storage. General autocast, FP16/BF16 activation storage and dtype propagation remain open. |
 | G24 | Arbitrary strides, aliases and mutation | Partial: `allow_inplace = true` lowers inplace activations and `+=`/`-=`/`*=`/`/=` in SSA form |
 | G25 | Broadcast batched matmul | Resolved for rank 2–4 `matmul`; `bmm` needs equal batches |
 | G26 | Resource bounds excluding large ML shapes | Mostly resolved: any shape up to 2^28 elements per tensor |
@@ -444,7 +444,7 @@ The original 51-item review is tracked in
    operations and Inductor/Triton on matched graphs. Include batch-one decode,
    prefill at several context lengths and tail shapes.
 3. **Reduce repo adaptation.** Use representative batches to exercise
-   unchanged repositories and prioritize model BF16/AMP, guarded multi-shape
+   unchanged repositories and prioritize dtype propagation and autocast, guarded multi-shape
    specialization and advanced indexing.
    Record the exact CLI flags, TOML entries or source edits each case needs.
 4. **Finish ragged performance and measure hardware coverage.** Add device

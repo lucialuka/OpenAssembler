@@ -3,6 +3,7 @@ import ctypes
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 
 import torch
 
@@ -14,7 +15,8 @@ from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 def check(driver, directory, kernel, values, expected, *, tokens=None):
     source = directory / (kernel.name + '.ptx')
-    source.write_text('.version 8.7\n.target sm_80\n.address_size 64\n' + kernel.ptx)
+    source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
+                      '.version 8.7\n.target sm_80\n.address_size 64\n' + kernel.ptx)
     output = directory / kernel.name
     if not output.is_dir():
         assert compile_paths(source, output, Options(no_sass=True)).rc == 0
@@ -22,18 +24,20 @@ def check(driver, directory, kernel, values, expected, *, tokens=None):
     try:
         fn = driver.function(module, kernel.name)
         inputs = [value.cuda() for value in values]
-        actual = torch.empty(kernel.output, device='cuda')
+        actual = torch.empty(kernel.output, dtype=expected.dtype, device='cuda')
         args = [ctypes.c_uint64(x.data_ptr()) for x in [*inputs, actual]]
         if tokens is not None:
             args.append(ctypes.c_uint32(tokens))
-        for poison in (float('nan'), -123.5):
+        poisons = (float('nan'), -123.5) if expected.is_floating_point() else (0x5a5a, -0x1111)
+        for poison in poisons:
             actual.fill_(poison)
             torch.cuda.synchronize()
             driver.launch(fn, kernel.grid, (kernel.threads, 1, 1), args)
             torch.cuda.synchronize()
             # Inputs to this gate are binary fractions. Bag sizes in mean
             # mode can still require a rounded division.
-            torch.testing.assert_close(actual.cpu(), expected, atol=2e-6, rtol=1e-6)
+            tolerance = {'atol': 2e-6, 'rtol': 1e-6} if expected.is_floating_point() else {'atol': 0, 'rtol': 0}
+            torch.testing.assert_close(actual.cpu(), expected, **tolerance)
     finally:
         driver.unload(module)
 
@@ -100,6 +104,23 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         cases.extend(check_grouped_convolution(driver, root))
+        from openassembler.modelfront.kernels_tensor_bf16 import pack
+        for transpose in (False, True):
+            bits = [0, 0x80000000, 0x00008000, 0x00008001, 0x00018000, 0x3f808000,
+                    0x3f818000, 0xbf808001, 0x7f7f7fff, 0x7f7f8000, 0x7fc12345,
+                    0xff800001, 0x7f800000, 0xff800000, 0x00018001]
+            x = torch.tensor(bits, dtype=torch.uint32).view(torch.float32).reshape(3, 5)
+            values = torch.tensor([0, -32768, 0, 1, 2, 0x3f80, 0x3f82, -16511, 0x7f7f,
+                                   0x7f80, 0x7fc0, -64, 0x7f80, -128, 2], dtype=torch.int16).reshape(3, 5)
+            if transpose:
+                values = values.T
+            expected = torch.zeros((7, 8), dtype=torch.int16)
+            expected[:values.shape[0], :values.shape[1]] = values
+            stage = pack((3, 5), (7, 8), transpose, 'a0', 'output')
+            kernel = SimpleNamespace(name=stage.name, ptx=stage.ptx, output=(7, 8),
+                                     grid=stage.launch['grid'], threads=stage.launch['threads'])
+            check(driver, root, kernel, (x,), expected)
+            cases.append(['pack_bf16_rne', [3, 5], [7, 8], transpose])
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

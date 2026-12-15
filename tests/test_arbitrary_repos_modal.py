@@ -216,3 +216,46 @@ def test_zero_toml_batch_norm_updates_running_state_on_a100(tmp_path):
         checked = {entry["name"].split("/parameter/")[-1] for entry in record["checks"]
                    if "/parameter/" in entry["name"] and entry["passed"]}
         assert set(plan["state_updates"]) <= checked
+
+
+def test_zero_toml_bf16_matrix_training_and_replay_on_a100(tmp_path):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "bf16_attention"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(65, 71, bias=False)\n"
+        "        with torch.no_grad():\n"
+        "            w = torch.arange(71 * 65).reshape(71, 65) % 11 - 5\n"
+        "            self.project.weight.copy_(w / 128)\n"
+        "    def forward(self, x, rhs):\n"
+        "        return self.project(x) @ rhs\n"
+    )
+    # Exercise the odd, padded shapes at the normal verification tolerance.
+    # These binary-fraction batches keep the initial dot products exact.
+    def values(shape, shift):
+        return ((np.arange(np.prod(shape)).reshape(shape) + shift) % 13 - 6).astype(np.float32) / 64
+
+    batches = []
+    for i in range(3):
+        path = repo / f"batch{i}.npz"
+        np.savez(path, input_0=values((35, 67, 65), i), input_1=values((35, 71, 69), 2 * i),
+                 target=values((35, 67, 69), 3 * i))
+        batches.extend(["--example-batch", str(path)])
+    out = tmp_path / "output"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--model-math", "bf16_rne_f32_accum", "--train", "--verify", *batches]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["contract"]["matrix_operand_dtype"] == "bf16"
+    ledger = json.loads((out / "native-ledger.json").read_text())
+    assert {stage["op"] for stage in ledger["tensor_kernels"].values()} >= {"linear", "bmm", "bmm_dx", "bmm_dw"}
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        checks = [check["name"] for check in report["checks"]]
+        assert any("/gradient/inputs/" in check for check in checks)
+        assert any("/gradient/parameters/" in check and "project.weight" in check for check in checks)

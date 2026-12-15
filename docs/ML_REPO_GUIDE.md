@@ -115,7 +115,7 @@ and CUDA-extension idioms now work without touching source files:
 | Custom `torch.autograd.Function` | Detected by preflight; `autograd_functions = "differentiate"` differentiates forward automatically when valid | Register forward/backward kernels via `custom_op` / `[[model.custom_ops]]` ([6E](#6e-calling-your-kernels-from-the-model)) |
 | Third-party Python imports (and guarded `try: import ... except ImportError:` optional GPU extensions) | **Yes** on Modal (required packages installed automatically; optional `try/except ImportError` and GPU-only packages skipped) | Add hidden dynamic imports to `requirements = [...]` in `[model]` ([Part 4A](#a-the-factory-and-configuration-objects)) |
 | Triton (`@triton.jit`) or Numba (`@cuda.jit`) kernels | **No** (detected and warned by `inspect --preflight`) | Run `init --scaffold-kernels` to generate starter `@kernel` files under `oa_kernels/`, then complete the math ([6A](#6a-python-kernels)) |
-| Dynamic shapes, data-dependent `if`/`while`, general gather/scatter, BF16/AMP compute, parameter groups, distributed training | **No** (still outside the current compiler contract) | Use fixed shapes, `torch.where` for masks, FP32 or `f16_rne_f32_accum`, one optimizer group ([Part 4D](#d-when-you-need-an-override-or-small-edit)) |
+| Dynamic shapes, data-dependent `if`/`while`, general gather/scatter, autocast, parameter groups, distributed training | **No** (still outside the current compiler contract) | Use fixed shapes, `torch.where` for masks, an explicit matrix precision, and one optimizer group. [Model numerics](MODELS.md#numerics) |
 
 ---
 
@@ -260,7 +260,7 @@ backward pass, and CPU reference.
 | Reductions & norms | Static-axis `sum`/`mean`, `softmax`, `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d/3d` (training running-state updates and eval running stats) | arbitrary mutable buffers and eval InstanceNorm with running stats |
 | Shapes, padding & RNG | `reshape`/`view`/`permute`/`transpose`/`t` (rank 2–5), `cat`/`stack`/`repeat`/`repeat_interleave` (rank 1–5), `chunk`/`split`, basic indexing (`f32`/`i64`/`bool`), constant `F.pad` (rank 1–5), `Dropout` (`dropout = "rng"` Philox RNG or `"eval"`), forward constants (`arange`/`ones`/`zeros`/`full`, up to 1,048,576 ($2^{20}$) elements) | dynamic shapes, data-dependent `if`/`while`, non-constant `F.pad` modes |
 | Embeddings & attention | `nn.Embedding`, `nn.EmbeddingBag` (sum/mean, 1-D ids + offsets), `nn.MultiheadAttention` (rank 2/3, masks, causal), `F.scaled_dot_product_attention` (incl. `enable_gqa=True`, `is_causal`, Boolean masks) | `MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; fused FlashAttention kernel |
-| Outputs, losses & training | Single tensor, tuple/list, or dict outputs (`output_index`/`output_key`); MSE and N-D `cross_entropy` (`ignore_index`, `label_smoothing`); SGD, Adam, AdamW, `lr_schedule`, pure-OA `clip_grad_norm`; `fp32` or `f16_rne_f32_accum`; registered `custom_op`s | class weights, parameter groups, BF16/AMP model compute, multi-GPU |
+| Outputs, losses & training | Single tensor, tuple/list, or dict outputs (`output_index`/`output_key`); MSE and N-D `cross_entropy` (`ignore_index`, `label_smoothing`); SGD, Adam, AdamW, `lr_schedule`, pure-OA `clip_grad_norm`; FP32, FP16 or BF16 matrix operands; registered `custom_op`s | class weights, parameter groups, autocast, multi-GPU |
 
 If something is on the right-hand side, the build fails with
 `<file>:<line> in forward: unsupported native model node ...` naming the exact line.
@@ -375,7 +375,7 @@ You usually do **not** need to write `openassembler.toml` by hand:
 
 4. **One-off CLI overrides.** Override discovery or `openassembler.toml` for a single `compile`
    or `cnr` invocation without editing files: `--entrypoint FILE:FACTORY`,
-   `--input-shapes '[[...]]'`, `--train` / `--infer`, `--loss mse|cross_entropy`,
+   `--input-shapes '[[...]]'`, `--train` / `--infer`, `--model-math`, `--loss mse|cross_entropy`,
    `--optimizer sgd|adam|adamw`, `--lr FLOAT`, `--steps INT`, `--clip-grad-norm FLOAT`,
    `--dropout error|eval|rng`, `--allow-inplace`, `--prepare strict|auto_cpu_fp32`, and
    `--autograd-functions error|differentiate`.
@@ -429,7 +429,7 @@ most often:
 | `output_key` / `output_index` | none | Selects loss tensor when model returns a dict or tuple/list |
 | `dropout`, `allow_inplace`, `prepare`, `autograd_functions` | `"error"`, `false`, `"strict"`, `"error"` | Set `dropout = "rng"` (Philox RNG, requires `execution = "direct"`), `allow_inplace = true` (`inplace=True` activations), `prepare = "auto_cpu_fp32"` (auto-cast CPU weights/buffers; `.cuda()` still rejected), `autograd_functions = "differentiate"` |
 | `optimizer`, `learning_rate`, `clip_grad_norm`, `lr_schedule` | `sgd`, `0.01`, none, none | `sgd`/`adam`/`adamw`; pure-OA `clip_grad_norm` (direct execution); `lr_schedule` (`constant`/`linear`/`cosine`/`step`, `step_size >= 1`) |
-| `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
+| `steps`, `rtol`, `atol`, `math`, `execution` | `3`, `1e-4`, `1e-5`, `fp32`, `direct` | Verification steps (`1..1000`), tolerances, `f16_rne_f32_accum` or `bf16_rne_f32_accum`, `cuda_graph` (plain SGD only; rejects `EmbeddingBag`, `lr_schedule`, `dropout = "rng"`, `clip_grad_norm`) |
 | `build_backend`, `host`, `gpu`, `budget`, `requirements`, `custom_ops` | `auto`, –, `A100-40GB`, `900`, detected, none | Target backend, pip packages not statically importable, and `[[model.custom_ops]]` tables ([6E](#6e-calling-your-kernels-from-the-model)) |
 
 ### Loss and optimizer

@@ -60,7 +60,7 @@ recipes, and troubleshooting), see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md).
   `init REPO [--backend modal]` writes a minimal editable `openassembler.toml`.
   Add `--scaffold-kernels` to create starter `@kernel` stubs for Triton/Numba kernels.
 - **Overrides without editing files:** pass `--entrypoint`, `--input-shapes`, `--train`/`--infer`,
-  `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`,
+  `--model-math`, `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`,
   `--prepare`, or `--autograd-functions` on `compile` / `cnr`.
 - **Representative inputs:** repeat `--example-batch FILE.npz` on `compile`, `cnr`
   or `run` to use positional tensors from your own data pipeline. Compilation
@@ -95,7 +95,7 @@ build_backend = "modal"
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`0 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
-| `math` | `fp32` | Or `f16_rne_f32_accum` (FP16-rounded matrix operands, FP32 accumulation) |
+| `math` | `fp32` | `f16_rne_f32_accum` or `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. |
 | `mode` | `inference` | Or `training` |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
 | `ignore_index` | none | Integer label index ignored by `cross_entropy` loss and gradient |
@@ -198,8 +198,7 @@ Not yet supported: gather/scatter and advanced indexing, data-dependent control 
 (`while` loops or tensor-value `if`), dynamic shapes per build, `nn.MultiheadAttention`
 `bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes, arbitrary mutable buffers,
 embedding padding/max-norm/sparse options, cross-entropy class weights or
-other loss functions, parameter groups, and compute dtypes other than FP32 and the FP16 matrix
-mode.
+other loss functions, parameter groups, and general mixed-precision storage or autocast.
 
 ## Custom kernels inside the model
 
@@ -255,11 +254,32 @@ uses both forms with Python and CUDA C kernels and trains on an A100.
 
 FP32 storage, accumulation and master weights by default. `f16_rne_f32_accum`
 rounds each matrix-product operand to FP16 (round to nearest even) and keeps FP32
-accumulation, output and state; the CPU reference applies the same rounding, so
-it differs from PyTorch autocast. In this mode the default `separate` packing
+accumulation, output and state. The CPU reference applies the same operand
+rounding. PyTorch autocast has its own output and per-operation dtype rules.
+In the FP16 mode the default `separate` packing
 needs full-tile GEMM shapes; `tensor_packing = "dual"` pads linear dimensions up
 to 512 and reuses both operand layouts per step. FP16 `bmm` supports equal
 batches through 32 and dimensions through 512.
+
+`bf16_rne_f32_accum` applies BF16 round-to-nearest-even to the operands of
+`Linear`, matrix multiplication and batched matrix multiplication, including
+both backward products. It keeps FP32 input and output tensors, accumulators,
+master weights and optimizer state. Larger products use native SM80 Tensor
+Cores with zero padding and a crop when needed. Smaller products round the
+operands then use native FP32 FMA. Batched products can exceed 32 equal batches
+within the graph and CUDA launch limits. Convolution and the rest of the graph
+keep their existing FP32 arithmetic.
+
+```bash
+openassembler cnr my_repo --infer --model-math bf16_rne_f32_accum --verify
+```
+
+You can also set `math = "bf16_rne_f32_accum"` in `[model]` or pass it as
+`math_mode` to `compile_model`. Verification uses an independent CPU reference
+with the same matrix operand precision. Small differences in earlier FP32
+arithmetic can cross a BF16 rounding boundary and grow in later layers. Use
+representative inputs and choose verification tolerances according to your
+model's accuracy requirements. [A100 comparisons and numerical checks](../exp/triton_parity/a100_review/README.md#bf16-model-matrix-operands)
 
 For dense `EmbeddingBag` in sum or mean mode, large gradient shapes use a
 tiled kernel selected from the shapes captured in the plan. It preserves
@@ -343,7 +363,7 @@ repo/output/
   weights.json  weights/       initial parameters and registered buffers
   sources/native.ptx           lowered PTX sources
   native/cubin/  native/sass/  scalar OA cubins and readable disassembly
-  native_tensor/               FP16 tensor-core cubin trees (if enabled)
+  native_tensor/               FP16 or BF16 matrix cubin trees (if enabled)
   native_custom/               compiled custom_op cubins (if registered)
   model-artifacts.json         publication byte manifest
   model-build-report.json      verification & build summary

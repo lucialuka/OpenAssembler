@@ -70,6 +70,7 @@ def _model_overrides(a: argparse.Namespace) -> dict:
         ('dropout', 'dropout'),
         ('prepare', 'prepare'),
         ('autograd_functions', 'autograd_functions'),
+        ('model_math', 'math'),
     ):
         val = getattr(a, attr, None)
         if val is not None:
@@ -864,6 +865,7 @@ def _add_example_batch_arg(parser: argparse.ArgumentParser) -> None:
 
 def _add_compile_args(pc: argparse.ArgumentParser) -> None:
     import json
+    from openassembler.modelfront.precision import MODEL_MATH_MODES
     def shapes_option(text):
         try:
             shapes = json.loads(text)
@@ -881,6 +883,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='override model mode to training without editing openassembler.toml')
     pc.add_argument('--infer', action='store_true',
                     help='override model mode to inference without editing openassembler.toml')
+    pc.add_argument('--model-math', choices=MODEL_MATH_MODES, default=None,
+                    help='select the native model matrix precision with FP32 accumulation and storage')
     pc.add_argument('--loss', choices=('mse', 'cross_entropy'), default=None,
                     help='override model training loss (mse or cross_entropy)')
     pc.add_argument('--optimizer', choices=('sgd', 'adam', 'adamw'), default=None,

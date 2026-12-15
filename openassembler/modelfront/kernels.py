@@ -13,6 +13,8 @@ import math
 import struct
 from pathlib import Path
 
+from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
+
 
 MAX_ELEMENTS = 1 << 28  # 1 GiB of FP32; element indices stay 32-bit, byte offsets 64-bit
 OPS = frozenset({"linear", "linear_dx", "linear_dw", "bias_grad", "relu",
@@ -274,9 +276,9 @@ def tensor_specs(plan):
 def tensor_recipes(plan, specs=None):
     mode = plan.get("math", "fp32")
     packing = plan.get('tensor_packing','separate')
-    if packing not in ('separate','dual') or packing=='dual' and mode!='f16_rne_f32_accum':
+    if packing not in ('separate','dual') or packing=='dual' and mode!=FP16_MATH:
         raise ValueError('dual tensor packing requires explicit f16_rne_f32_accum math')
-    if mode not in ("fp32", "f16_rne_f32_accum"):
+    if mode not in MODEL_MATH_MODES:
         raise ValueError(f"unsupported native model numerical policy: {mode}")
     if mode == "fp32":
         return {}
@@ -564,6 +566,8 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
         ledger["tensor_kernels"] = build_tensor_kernels(root,recipes.values(),sass_listings=sass_listings)
         ledger["tensor_recipes"] = {name:recipe_record(recipe) for name,recipe in recipes.items()}
         ledger["numerical_contract"] = "FP16 RNE operands and FP32 tensor accumulation/output; straight-through cast derivative; deterministic parallel FP32 reductions"
+        if plan.get("math") == BF16_MATH:
+            ledger["numerical_contract"] = "BF16 RNE matrix operands with FP32 accumulation/output; straight-through cast derivative; deterministic parallel FP32 reductions"
     (root / "plan.json").write_bytes(canonical(plan))
     (root / "native-ledger.json").write_bytes(canonical(ledger))
     if weights is not None:

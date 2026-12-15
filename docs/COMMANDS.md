@@ -246,7 +246,7 @@ cnr my_repo --entrypoint models/net.py:Net --input-shapes '[[128,64]]' --backend
 `--entrypoint FILE:FACTORY` names a repository-relative Python file and callable
 function/class (or `FILE` when unambiguous). `--input-shapes JSON` supplies one
 positive integer shape per input. All model override flags (`--entrypoint`,
-`--input-shapes`, `--train`/`--infer`, `--loss`, `--optimizer`, `--lr`,
+`--input-shapes`, `--train`/`--infer`, `--model-math`, `--loss`, `--optimizer`, `--lr`,
 `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`, `--prepare`,
 `--autograd-functions`) override discovery and `openassembler.toml` without
 editing files, and reject single files or `--frontend native` (`--train` and
@@ -298,6 +298,7 @@ These options are also accepted by `cnr`.
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
+| `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, or `bf16_rne_f32_accum` for model matrix products. The rounded modes keep FP32 accumulation and storage. |
 | `--loss MODE` | Discovered / TOML | Override loss function: `mse` or `cross_entropy`. |
 | `--optimizer NAME` | Discovered / TOML | Override optimizer: `sgd`, `adam`, or `adamw`. |
 | `--lr FLOAT` | Discovered / TOML | Override base `learning_rate`. |

@@ -12,8 +12,9 @@ from pathlib import Path
 from .kernels import canonical, shape_of
 from openassembler.kernels.gemm import GemmPlan, generate as gemm_source
 from openassembler.gemm_dispatch import select_plan
+from .precision import BF16_MATH, FP16_MATH
 
-MATH_MODE = "f16_rne_f32_accum"
+MATH_MODE = FP16_MATH
 
 
 @dataclass(frozen=True)
@@ -91,13 +92,19 @@ def emit_tensor_recipe(op, inputs, output, attrs=None):
     Exact measured tile64 shapes add FP32 bias in the product epilogue.
     """
     attrs = dict(attrs or {})
-    if attrs.pop("math_mode", None) != MATH_MODE:
-        raise ValueError(f"tensor recipes require explicit math_mode={MATH_MODE!r}")
+    mode = attrs.pop("math_mode", None)
+    if mode not in (MATH_MODE, BF16_MATH):
+        raise ValueError(f"tensor recipes require explicit math_mode={MATH_MODE!r} or {BF16_MATH!r}")
     packing = attrs.pop('packing', 'separate')
     if packing not in ('separate','dual'):
         raise ValueError('tensor packing must be separate or dual')
     if attrs:
         raise ValueError(f"unsupported tensor recipe attributes: {sorted(attrs)}")
+    if mode == BF16_MATH:
+        from .kernels_tensor_bf16 import emit_bf16_recipe
+        if packing != 'separate':
+            raise ValueError('BF16 matrix recipes require separate operand packing')
+        return emit_bf16_recipe(op, inputs, output)
     if op in ('bmm', 'bmm_dx', 'bmm_dw'):
         from .kernels_tensor_batched import emit_batched_recipe
         return emit_batched_recipe(op, inputs, output)

@@ -12,6 +12,8 @@ def workspace_plan(plan,steps,recipes):
         return source
 
     def separate_key(step, stage):
+        if step['phase'] == 'forward' and stage.op == 'pack_bf16_rne':
+            return source_name(step, stage), stage.name
         # Reuse the admitted row-major projection pack within this forward.
         if (step['phase'] == 'forward' and stage.op == 'pack_f16_rne'
                 and stage.signature['shape'] == [128, 128] and not stage.signature['transpose']):
@@ -47,7 +49,7 @@ def workspace_plan(plan,steps,recipes):
                 base=local[spec['base']]
                 local[name]={'allocation':base['allocation'],'shape':spec['shape'],'offset':spec['offset']}
         bindings[step['output']]=local;pack_slots[step['output']]=packs
-    if not any(spec['dtype'] == 'f32' for spec in allocations.values()) and not any(pack_slots.values()) and not any(
+    if not any(spec['dtype'] in ('f32', 'bf16') for spec in allocations.values()) and not any(pack_slots.values()) and not any(
             stage.op == 'round_f16_f32' for recipe in recipes.values() for stage in recipe.stages):
         return None
     return {'allocations':allocations,'bindings':bindings,'pack_slots':pack_slots}

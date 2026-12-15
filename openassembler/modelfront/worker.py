@@ -19,6 +19,7 @@ import traceback
 from contextlib import contextmanager
 
 from openassembler.torchfront.archive import pack, unpack
+from .precision import MATRIX_OPERANDS
 
 
 @contextmanager
@@ -381,7 +382,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 data = (output / item['path']).read_bytes()
                 tensor = torch.frombuffer(bytearray(data), dtype=dtype_map[parameter.get('dtype', 'f32')]).reshape(parameter['shape'])
                 state[parameter['target']].copy_(tensor)
-        if config['math'] == 'f16_rne_f32_accum' or any(s.get('kernel') == 'dropout_rng' for s in plan.get('steps', [])):
+        if config['math'] in MATRIX_OPERANDS or any(s.get('kernel') == 'dropout_rng' for s in plan.get('steps', [])):
             from openassembler.modelfront.reference import CPUReference
             from openassembler.modelfront.graph import extract_weights
             numeric_reference = CPUReference(plan, extract_weights(reference, plan))

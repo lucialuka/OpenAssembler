@@ -12,6 +12,8 @@ import math
 import operator
 from pathlib import Path
 
+from .precision import MATRIX_OPERANDS, MODEL_MATH_MODES
+
 
 class ModelGraphError(ValueError):
     """The model is outside the admitted native graph contract."""
@@ -286,14 +288,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     rank-two through rank-four permutation and concatenation, broadcast arithmetic,
     dense int64 embeddings and Boolean/causal SDPA. Linear accepts
     any positive leading dimensions; flattening is explicit in the plan.
-    Storage, scalar arithmetic and gradients are FP32. The explicit optional
-    f16_rne_f32_accum mode rounds each matrix product's operands independently
-    to half; batched products retain their independently bounded operand contract.
+    Storage, scalar arithmetic and gradients are FP32. The explicit FP16 and
+    BF16 modes round the operands of each forward or backward matrix product.
     Branches and parameter aliases receive explicit gradient accumulation.
     """
     torch = _torch()
-    if math_mode not in ("fp32", "f16_rne_f32_accum"):
-        raise ModelGraphError("native model capture requires explicit fp32 or f16_rne_f32_accum math")
+    if math_mode not in MODEL_MATH_MODES:
+        raise ModelGraphError(f"native model capture requires one of {', '.join(MODEL_MATH_MODES)}")
     if type(allow_inplace) is not bool:
         raise ModelGraphError("allow_inplace must be Boolean")
     if dropout not in ("error", "eval", "rng"):
@@ -457,11 +458,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                          "accumulation_dtype": "f32", "output_dtype": "f32", "fallback": "none",
                          "numerical_domain": "finite FP32 inputs and finite FP32 intermediates",
                          "exceptional_values": "NaN/Inf and overflow outside the supported contract"}}
-    if math_mode == "f16_rne_f32_accum":
-        plan["contract"].update({"matrix_operand_dtype": "f16", "matrix_operand_rounding": "round_to_nearest_even",
+    if math_mode in MATRIX_OPERANDS:
+        dtype = MATRIX_OPERANDS[math_mode]
+        precision = "FP16" if dtype == "f16" else "BF16"
+        plan["contract"].update({"matrix_operand_dtype": dtype, "matrix_operand_rounding": "round_to_nearest_even",
                                  "master_parameter_dtype": "f32",
-                                 "matrix_backward": "straight-through input cast; dX and dW independently round both operands to FP16",
-                                 "numerical_domain": "finite FP32 arithmetic; matrix operands must remain finite after FP16 rounding"})
+                                 "matrix_backward": f"straight-through input cast; dX and dW independently round both operands to {precision}",
+                                 "numerical_domain": f"finite FP32 arithmetic; matrix operands must remain finite after {precision} rounding"})
     if any(x.dtype != torch.float32 for x in example_inputs):
         plan["contract"]["input_dtype"] = "declared per input: f32, i64 indices, bool masks"
     if autograd_functions:

@@ -11,6 +11,7 @@ import weakref
 import torch
 
 from .graph import ModelGraphError
+from .precision import FP16_MATH
 
 
 def _restore(structure, outputs):
@@ -280,8 +281,8 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
 
     CUDA toolkit tools are required for the build. CPU capture never executes
     the user's model on GPU; move the returned Module to CUDA explicitly.
-    FP32 is the default; explicit f16_rne_f32_accum rounds each linear-product
-    operand to FP16 while retaining FP32 storage, accumulation and output.
+    FP32 is the default. Explicit FP16 or BF16 math rounds matrix operands
+    while retaining FP32 storage, accumulation and output.
     """
     from .graph import capture_model, extract_weights
     from .optimization import optimize_plan
@@ -301,7 +302,7 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
         storage_views=storage_views,
         reuse_storage=reuse_storage,
     )
-    if tensor_packing not in ('separate','dual') or tensor_packing=='dual' and math_mode!='f16_rne_f32_accum':
+    if tensor_packing not in ('separate','dual') or tensor_packing=='dual' and math_mode!=FP16_MATH:
         raise ValueError('dual tensor packing requires explicit f16_rne_f32_accum math')
     if tensor_packing != 'separate':plan['tensor_packing']=tensor_packing
     from .optimizer import optimizer_options

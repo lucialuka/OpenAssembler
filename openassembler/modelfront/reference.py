@@ -2,7 +2,7 @@
 
 This interpreter cannot accept CUDA tensors and is never a deployment fallback.
 FP32 capture is additionally checked against the original Module/autograd. The
-explicit half mode prescribes independent operand RNE casts for every forward,
+explicit FP16 and BF16 modes prescribe independent operand RNE casts for every forward,
 input-gradient and weight-gradient matrix product, with FP32 master state.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import math
 from .graph import ModelGraphError, _torch
 from .kernels_pointwise import POINTWISE_OPS, reference as pointwise_reference
 from .kernels_pool import POOL_OPS, reference as pool_reference
+from .precision import MATRIX_OPERANDS, MODEL_MATH_MODES
 
 
 def _decode_constants(plan, torch):
@@ -61,8 +62,11 @@ class CPUReference:
         self.weights = {spec["name"]: self._check(weights[spec["name"]], spec).detach().clone()
                         for spec in plan["parameters"]}
         self.constants = _decode_constants(plan, self.torch)
-        if plan.get("math", "fp32") not in ("fp32", "f16_rne_f32_accum"):
+        mode = plan.get("math", "fp32")
+        if mode not in MODEL_MATH_MODES:
             raise ModelGraphError("unsupported CPU reference numerical contract")
+        dtype = MATRIX_OPERANDS.get(mode)
+        self._matrix_dtype = {"f16": self.torch.float16, "bf16": self.torch.bfloat16}.get(dtype)
         self.state = None
         self._optimizer = None
         self._rng_step = 0
@@ -76,10 +80,11 @@ class CPUReference:
         return value
 
     def _matrix(self, a, b):
-        if self.plan.get("math") == "f16_rne_f32_accum":
-            a, b = a.to(self.torch.float16).float(), b.to(self.torch.float16).float()
+        if self._matrix_dtype is not None:
+            a, b = a.to(self._matrix_dtype).float(), b.to(self._matrix_dtype).float()
             if not bool(self.torch.isfinite(a).all()) or not bool(self.torch.isfinite(b).all()):
-                raise ModelGraphError("matrix operand overflows explicit FP16 finite-input contract")
+                precision = "FP16" if self._matrix_dtype == self.torch.float16 else "BF16"
+                raise ModelGraphError(f"matrix operand overflows explicit {precision} finite-input contract")
         return a @ b
 
     def _steps(self, steps):

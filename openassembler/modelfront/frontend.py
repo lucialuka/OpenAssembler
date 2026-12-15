@@ -20,6 +20,7 @@ from openassembler import project
 from openassembler.transport import backend as resolve_backend, runtime_files, ssh_request
 from openassembler.torchfront.archive import pack, unpack
 from .example_batches import ExampleBatch, load_batches, read_archives
+from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
 
 
 class ModelError(ValueError):
@@ -157,8 +158,8 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         if dtype=='i64' and (not isinstance(bounds,list) or len(bounds)!=2 or any(type(x) is not int for x in bounds) or not 0<=bounds[0]<bounds[1]<=2**31):
             raise ModelError('i64 example ranges need nonnegative integer [lower, upper) bounds')
     math_mode = model.get('math', 'fp32')
-    if math_mode not in ('fp32', 'f16_rne_f32_accum'):
-        raise ModelError('model.math must be fp32 or explicit f16_rne_f32_accum')
+    if math_mode not in MODEL_MATH_MODES:
+        raise ModelError(f"model.math must be one of {', '.join(MODEL_MATH_MODES)}")
     mode = model.get('mode', 'inference')
     if mode not in ('inference', 'training'):
         raise ModelError('model.mode must be inference or training')
@@ -185,7 +186,7 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
         raise ModelError('model.reuse_storage must be true or false')
     values['reuse_storage'] = model.get('reuse_storage', False)
     packing = model.get('tensor_packing','separate')
-    if packing not in ('separate','dual') or packing=='dual' and math_mode!='f16_rne_f32_accum':
+    if packing not in ('separate','dual') or packing=='dual' and math_mode!=FP16_MATH:
         raise ModelError('model.tensor_packing must be separate or dual; dual requires f16_rne_f32_accum')
     values['tensor_packing'] = packing
     execution = model.get('execution', 'direct')
@@ -313,12 +314,17 @@ def verification_failure(report: dict, config: dict, out_dir: Path | None = None
         first.setdefault(name, (iteration, check))
     earliest = min((int(i) for i, _ in first.values() if i.isdigit()), default=0)
     early = {name.split('/')[0] for name, (i, _) in first.items() if i == str(earliest)}
+    bf16 = config.get('math') == BF16_MATH
+    reference = 'CPU BF16-operand graph' if bf16 else 'CPU PyTorch reference'
     hints = []
     wrong_ops = sorted(name.split('/', 1)[1] for name in first if name.startswith('custom_op/'))
     if wrong_ops:
         hints.append(f"custom_op kernel {', '.join(wrong_ops)} differs from its own PyTorch reference on the same "
                      "inputs: fix the kernel (or the args/grid/block it is launched with) or the reference")
-    if 'output' in early or 'loss' in early:
+    if bf16 and early & {'output', 'loss', 'gradient', 'input_gradient'}:
+        hints.append('compare the first differing matrix operation using the same FP32 inputs. Small upstream '
+                     'FP32 differences can round to different BF16 values and grow in later operations')
+    elif 'output' in early or 'loss' in early:
         hints.append('the forward pass already differs: compare the operations near the first failing output '
                      '(a custom_op kernel that does not match its reference, or an operation whose numerics '
                      'differ, e.g. tanh-approximate vs exact GELU); if max_abs is tiny, loosen rtol/atol')
@@ -330,13 +336,13 @@ def verification_failure(report: dict, config: dict, out_dir: Path | None = None
         hints.append('outputs and gradients match but optimizer updates differ: Adam/AdamW divides by sqrt(v), '
                      'so a parameter whose true gradient is ~0 (e.g. the key part of a qkv bias) turns rounding '
                      'noise into large steps; drop that bias, or loosen atol')
-    hints.append(f"each check compares the A100 result with a CPU PyTorch run within rtol={config.get('rtol')}, "
+    hints.append(f"each check compares the A100 result with the {reference} within rtol={config.get('rtol')}, "
                  f"atol={config.get('atol')} (set rtol/atol in [model])")
     order = {'custom_op': 0, 'output': 1, 'loss': 2, 'input_gradient': 3, 'gradient': 4}
     rows = sorted(first.items(), key=lambda item: (int(item[1][0]) if item[1][0].isdigit() else 0,
                                                    order.get(item[0].split('/')[0], 5), item[0]))
-    lines = [f"native model verification failed: {len(failed)} of {len(checks)} checks disagree with the CPU "
-             f"PyTorch reference ({len(first)} distinct tensors)"]
+    lines = [f"native model verification failed: {len(failed)} of {len(checks)} checks disagree with the "
+             f"{reference} ({len(first)} distinct tensors)"]
     for name, (iteration, check) in rows[:12]:
         detail = (f"shape {check.get('actual_shape')} vs {check.get('expected_shape')}" if 'actual_shape' in check
                   else f"{check.get('mismatches')} of {check.get('elements')} elements, max |diff| {check.get('max_abs', 0):.3g}")

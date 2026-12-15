@@ -421,13 +421,13 @@ class Runtime:
             else:
                 for recipe in self.recipes.values():
                     for name,spec in recipe.workspaces.items():
-                        self._tensor_workspaces[name] = self._allocate(spec["shape"],dtype="f16")
+                        self._tensor_workspaces[name] = self._allocate(spec["shape"], dtype=spec["dtype"])
         self._initialization_failed = False
 
     def _allocate(self, shape, *, dtype="f32"):
         count = math.prod(shape)
-        torch_dtype = getattr(self.torch, {"f32":"float32", "f16":"float16", "i64":"int64", "bool":"bool"}[dtype])
-        itemsize = {"f32":4,"f16":2,"i64":8,"bool":1}[dtype]
+        torch_dtype = getattr(self.torch, {"f32":"float32", "f16":"float16", "bf16":"bfloat16", "i64":"int64", "bool":"bool"}[dtype])
+        itemsize = {"f32":4,"f16":2,"bf16":2,"i64":8,"bool":1}[dtype]
         pad = 16 // itemsize
         backing = self.torch.empty([count+2*pad], dtype=torch_dtype,
                                    device=self._device)
