@@ -1,0 +1,124 @@
+"""Gather capture, derivative, and device index bounds."""
+import struct
+
+import pytest
+
+from openassembler.build import generate
+from openassembler.emu.machine import Launch, Machine, Memory
+from openassembler.emu.program import load_listing
+from openassembler.modelfront.kernels import emit_kernel
+from openassembler.ptx.parse import parse_module
+from tests.backend_harness import listing
+
+
+def _emulate(kernel, packed_inputs, size, *, status=False):
+    from itertools import count
+
+    program = parse_module(f".version 8.7\n.target sm_80\n.address_size 64\n{kernel.ptx}")
+    code, labels, *_ = generate(program.kernels[kernel.name], "sm_80", "opt")
+    memory = Memory()
+    addresses = count(0x100000, 0x100000)
+    args = []
+    for value in packed_inputs:
+        address = next(addresses)
+        memory.write_bytes(address, value)
+        args.append(address)
+    output, flag = next(addresses), next(addresses)
+    memory.write_bytes(output - 8, b"\xa5" * (size + 16))
+    args.append(output)
+    if status:
+        memory.write(flag, 4, 0)
+        args.append(flag)
+    launch = Launch(block=(kernel.threads, 1, 1), grid=kernel.grid,
+                    params=struct.pack(f"<{len(args)}Q", *args), poison=0xDEADBEEF)
+    Machine(load_listing(listing(code, labels)), launch, memory).run()
+    assert memory.read(output - 8, 8) == memory.read(output + size, 8) == 0xa5a5a5a5a5a5a5a5
+    data = bytes(memory.read(output + i, 1) for i in range(size))
+    return data, memory.read(flag, 4) if status else 0
+
+
+@pytest.mark.parametrize("dtype,fmt", [("f32", "f"), ("i64", "q"), ("bool", "B")])
+def test_gather_kernel_preserves_storage_and_checks_full_int64_indices(dtype, fmt):
+    import math
+
+    out = {"shape": [2, 2], "dtype": dtype}
+    kernel = emit_kernel("gather", [{"shape": [2, 3], "dtype": dtype}, {"shape": [2, 2], "dtype": "i64"}],
+                         out, {"dim": -1})
+    source = [1, 0, 1, 0, 0, 1] if dtype == "bool" else [11, 12, 13, 21, 22, 23]
+    data, status = _emulate(kernel, [struct.pack(f"<6{fmt}", *source),
+                                    struct.pack("<4q", 1, -1, 2, 1 << 32)], struct.calcsize(f"<4{fmt}"),
+                            status=True)
+    values = struct.unpack(f"<4{fmt}", data)
+    assert status == 1 and values[0] == source[1] and values[2] == source[5]
+    if dtype == "f32":
+        assert math.isnan(values[1]) and math.isnan(values[3])
+    else:
+        assert values[1] == values[3] == 0
+
+
+def test_gather_gradient_accumulates_duplicates_and_zeros_unselected_cells():
+    spec = {"shape": [1, 3, 2]}
+    index = {"shape": [1, 3, 2], "dtype": "i64"}
+    kernel = emit_kernel("gather_backward", [spec, index], {"shape": [2, 2, 3]}, {"dim": 1})
+    values = (1e20, 1.0, -1e20, 2.0, 1.0, 4.0)
+    data, _ = _emulate(kernel, [struct.pack("<6f", *values), struct.pack("<6q", 1, 0, 1, 1, 1, 0)], 48)
+    assert struct.unpack("<12f", data) == (0, 5, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("axis,method", [(0, False), (1, True), (-1, False)])
+def test_gather_capture_and_reference_match_eager(axis, method):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class Gather(torch.nn.Module):
+        def forward(self, x, index):
+            if method:
+                return x.gather(axis, index)
+            return torch.gather(input=x, dim=axis, index=index)
+
+    generator = torch.Generator().manual_seed(7)
+    model = Gather()
+    x = torch.randn(3, 4, 7, generator=generator)
+    lengths = [2, 3, 5]
+    lengths[axis] = x.shape[axis] + 1
+    indices = torch.randint(x.shape[axis], lengths, generator=generator)
+    plan = capture_model(model, (x, indices))
+    _, steps, kernels = prepare(plan)
+    assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": x.shape[axis]}]
+    assert [k["kernel"] for k in steps] == ["gather", "gather_backward"]
+    assert kernels[steps[0]["entry"]].attrs == {"dim": axis % x.ndim, "dtype": "f32"}
+    reference = CPUReference(plan, {})
+    out = plan["outputs"][0]
+    actual = reference.forward((x, indices))[out]
+    expected = model(x.requires_grad_(), indices)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    seed = torch.randn_like(actual)
+    gradient, = torch.autograd.grad(expected, x, seed)
+    torch.testing.assert_close(reference.backward({out: seed})["inputs"]["x"], gradient)
+
+
+def test_integer_gather_can_feed_an_embedding_from_a_registered_buffer():
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class GatherThenEmbed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("mapping", torch.tensor([[5, 1, 0], [2, 3, 4]]))
+            self.embedding = torch.nn.Embedding(6, 4)
+
+        def forward(self, index):
+            return self.embedding(self.mapping.gather(1, index))
+
+    model = GatherThenEmbed()
+    index = torch.tensor([[0, 0], [2, 1]])
+    plan = capture_model(model, index)
+    prepare(plan)
+    assert plan["buffers"][plan["steps"][0]["output"]]["dtype"] == "i64"
+    assert [step["kernel"] for step in plan["backward"]["steps"]] == ["embedding_grad"]
+    reference = CPUReference(plan, extract_weights(model, plan))
+    torch.testing.assert_close(reference.forward((index,))[plan["outputs"][0]], model(index), rtol=0, atol=0)

@@ -96,6 +96,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     from .kernels_ragged import RAGGED_OPS, emit_ragged_kernel
     if op in RAGGED_OPS:
         return emit_ragged_kernel(op, inputs, output, attrs)
+    from .kernels_indexing import INDEXING_OPS, emit_indexing_kernel
+    if op in INDEXING_OPS:
+        return emit_indexing_kernel(op, inputs, output, attrs)
     from .kernels_semantics import SEMANTIC_OPS, emit_semantic_kernel
     if op in SEMANTIC_OPS:
         return emit_semantic_kernel(op, inputs, output, attrs)
@@ -317,30 +320,33 @@ def prepare(plan):
     expected_domains=[]
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
-        if step.get('kernel') in ('embedding','embedding_bag'):
-            index,weight=step['inputs'][0],step['inputs'][-1]
-            if step.get('kernel') == 'embedding_bag':
+        op = step.get('kernel')
+        if op in ('embedding','embedding_bag','gather'):
+            if op == 'gather':
+                from .kernels_indexing import gather_axis
+                source, index = step['inputs']
+                axis = gather_axis(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
+                upper = specs[source]['shape'][axis]
+            else:
+                index = step['inputs'][0]
+                upper = specs[step['inputs'][-1]]['shape'][0]
+            if op == 'embedding_bag':
                 if index not in external_inputs:
                     raise ValueError('embedding indices must be external validated inputs')
-                domain={'name':index,'lower':0,'upper':specs[weight]['shape'][0]}
+            elif specs[index].get('dtype') != 'i64':
+                raise ValueError(f'{op} indices must have i64 dtype')
+            if index in external_inputs:
+                domain={'name':index,'lower':0,'upper':upper}
                 if domain not in expected_domains:expected_domains.append(domain)
-            else:
-                if specs[index].get('dtype') != 'i64':
-                    raise ValueError('embedding indices must have i64 dtype')
-                upper = specs[weight]['shape'][0]
-                if index in external_inputs:
-                    domain={'name':index,'lower':0,'upper':upper}
-                    if domain not in expected_domains:expected_domains.append(domain)
-                elif index.startswith('constant:') and index in plan.get('constants', {}):
-                    import base64
-                    raw = base64.b64decode(plan['constants'][index])
-                    count = math.prod(specs[index]['shape'])
-                    if len(raw) != 8 * count:
-                        raise ValueError('constant embedding index byte count mismatch')
-                    vals = struct.unpack(f'<{count}q', raw)
-                    if any(v < 0 or v >= upper for v in vals):
-                        raise ValueError(f'{index}: embedding index outside [0, {upper})')
-    if plan.get('index_domains',[])!=expected_domains:raise ValueError('embedding index domains differ from executable graph')
+            elif index.startswith('constant:') and index in plan.get('constants', {}):
+                import base64
+                raw = base64.b64decode(plan['constants'][index])
+                count = math.prod(specs[index]['shape'])
+                if len(raw) != 8 * count:
+                    raise ValueError(f'constant {op} index byte count mismatch')
+                if any(v < 0 or v >= upper for (v,) in struct.iter_unpack('<q', raw)):
+                    raise ValueError(f'{index}: {op} index outside [0, {upper})')
+    if plan.get('index_domains',[])!=expected_domains:raise ValueError('index domains differ from executable graph')
     from .kernels_ragged import ragged_domains
     if plan.get('ragged_domains', []) != ragged_domains(plan, specs):
         raise ValueError('EmbeddingBag offset domains differ from executable graph')

@@ -259,3 +259,64 @@ def test_zero_toml_bf16_matrix_training_and_replay_on_a100(tmp_path):
         checks = [check["name"] for check in report["checks"]]
         assert any("/gradient/inputs/" in check for check in checks)
         assert any("/gradient/parameters/" in check and "project.weight" in check for check in checks)
+
+
+def test_zero_toml_gather_training_and_replay_on_a100(tmp_path):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "selected_scores"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(12, 257)\n"
+        "    def forward(self, features, index):\n"
+        "        return self.project(features).gather(-1, index)\n"
+    )
+    paths = []
+    for shift in range(3):
+        data = ((np.arange(41 * 12).reshape(41, 12) % 15) - 7).astype(np.float32) / 64
+        index = ((np.arange(41 * 37).reshape(41, 37) % 7) * 41 + shift).astype(np.int64)
+        target = ((index % 13) - 6).astype(np.float32) / 32
+        path = repo / f"batch{shift}.npz"
+        np.savez(path, input_0=data, input_1=index, target=target)
+        paths.extend(["--example-batch", str(path)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--train", "--verify", *paths]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": 257}]
+    assert any(step["kernel"] == "gather" for step in plan["steps"])
+    assert any(step["kernel"] == "gather_backward" and step["attrs"].get("shared_fiber") is True
+               for step in plan["backward"]["steps"])
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        checks = [check["name"] for check in report["checks"]]
+        assert any("/input_gradient/features" in check for check in checks)
+        assert any("/gradient/parameter:project.weight" in check for check in checks)
+
+    if A100_BACKEND == "local":
+        import torch
+        from openassembler.modelfront.runtime import Runtime
+
+        # Change the indices without changing their address after a valid replay.
+        # The cached launch graph must still check the new values and recover.
+        features = torch.from_numpy(data).cuda()
+        ids = torch.from_numpy(index).cuda()
+        output = plan["loss_output"]
+        with Runtime.load(out) as runtime:
+            valid = runtime.forward((features, ids))[output].clone()
+            runtime.synchronize()
+            ids[0, 0] = 1 << 32
+            invalid = runtime.forward((features, ids))[output]
+            with pytest.raises(ValueError, match="gather index"):
+                runtime.synchronize()
+            assert torch.isnan(invalid[0, 0])
+            torch.testing.assert_close(invalid[1:], valid[1:], rtol=0, atol=0)
+            ids[0, 0] = index[0, 0].item()
+            recovered = runtime.forward((features, ids))[output]
+            runtime.synchronize()
+            torch.testing.assert_close(recovered, valid, rtol=0, atol=0)

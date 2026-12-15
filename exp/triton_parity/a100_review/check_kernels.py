@@ -13,7 +13,7 @@ from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
-def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None):
+def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None):
     if cubin is None:
         source = directory / (kernel.name + '.ptx')
         source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
@@ -30,7 +30,12 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
         args = [ctypes.c_uint64(x.data_ptr()) for x in [*inputs, actual]]
         if tokens is not None:
             args.append(ctypes.c_uint32(tokens))
+        if index_status is not None:
+            status = torch.zeros(1, dtype=torch.int32, pin_memory=True)
+            args.append(ctypes.c_uint64(status.data_ptr()))
         poisons = (float('nan'), -123.5) if expected.is_floating_point() else (0x5a5a, -0x1111)
+        if expected.dtype == torch.bool:
+            poisons = (True, False)
         for poison in poisons:
             actual.fill_(poison)
             torch.cuda.synchronize()
@@ -39,7 +44,10 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
             # Inputs to this gate are binary fractions. Bag sizes in mean
             # mode can still require a rounded division.
             tolerance = {'atol': 2e-6, 'rtol': 1e-6} if expected.is_floating_point() else {'atol': 0, 'rtol': 0}
-            torch.testing.assert_close(actual.cpu(), expected, **tolerance)
+            if index_status is not None:
+                assert status.item() == index_status
+                status.zero_()
+            torch.testing.assert_close(actual.cpu(), expected, equal_nan=index_status == 1, **tolerance)
     finally:
         driver.unload(module)
 
@@ -127,6 +135,33 @@ def check_bf16_tiles(driver, root):
     return cases
 
 
+def check_gather(driver, root):
+    cases = []
+    x = torch.randint(-8, 9, (4, 11, 17))
+    index = torch.randint(11, (3, 5, 13))
+    broken = index.clone()
+    broken[0, 0, 0], broken[-1, -1, -1] = -1, 1 << 32
+    for dtype, value in (('f32', x.float() / 8), ('i64', x * (1 << 33)), ('bool', x > 0)):
+        output = {'shape': list(index.shape), 'dtype': dtype}
+        specs = [{'shape': list(x.shape), 'dtype': dtype}, {'shape': list(index.shape), 'dtype': 'i64'}]
+        kernel = emit_kernel('gather', specs, output, {'dim': 1})
+        expected = value.gather(1, index)
+        check(driver, root, kernel, (value, index), expected, index_status=0)
+        expected[0, 0, 0] = expected[-1, -1, -1] = float('nan') if dtype == 'f32' else 0
+        check(driver, root, kernel, (value, broken), expected, index_status=1)
+        cases.extend([['gather', dtype, 'valid'], ['gather', dtype, 'invalid']])
+    for shape, ids, axis, opts in (
+            ((4, 11, 17), index, 1, {}),
+            ((64, 257), torch.randint(257, (64, 137)), 1, {'shared_fiber': True})):
+        seed = torch.randint(-8, 9, ids.shape).float() / 8
+        expected = torch.zeros(shape).scatter_add_(axis, ids, seed)
+        kernel = emit_kernel('gather_backward', [{'shape': list(ids.shape)}, {'shape': list(ids.shape), 'dtype': 'i64'}],
+                             {'shape': shape}, {'dim': axis, **opts})
+        check(driver, root, kernel, (seed, ids), expected)
+        cases.append(['gather_backward', list(shape), list(ids.shape), opts])
+    return cases
+
+
 def main():
     torch.manual_seed(19)
     torch.cuda.init()
@@ -156,6 +191,7 @@ def main():
             check(driver, root, kernel, (x,), expected)
             cases.append(['pack_bf16_rne', [3, 5], list(padded), transpose, tiled])
         cases.extend(check_bf16_tiles(driver, root))
+        cases.extend(check_gather(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

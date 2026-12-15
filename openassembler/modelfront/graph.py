@@ -381,6 +381,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean",
+        torch.gather: "gather",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
@@ -423,7 +424,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
-               "tril", "triu", "repeat", "repeat_interleave"}
+               "tril", "triu", "repeat", "repeat_interleave", "gather"}
     shape_ops = {operator.getitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
@@ -1456,7 +1457,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
-        if op in ("to", "float", "long", "bool", "type_as"):
+        if op in ("to", "float", "long", "bool", "type_as", "gather"):
             buf_dtype = out_dtype_meta
         elif op in ("reshape", "view", "flatten", "contiguous", "clone", "transpose", "t", "permute",
                     "expand", "tril", "triu", "repeat", "repeat_interleave"):
@@ -1595,6 +1596,24 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             domain = {"name": x, "lower": 0, "upper": plan["buffers"][w]["shape"][0]}
             if domain not in plan.setdefault("index_domains", []): plan["index_domains"].append(domain)
             plan["ragged_domains"] = ragged_domains(plan, plan["buffers"])
+        elif op == "gather":
+            from .kernels_indexing import gather_axis
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            src, idx = tensor(get(0, "input"), node), tensor(get(2, "index"), node)
+            source, indices = plan["buffers"][src], plan["buffers"][idx]
+            if get(3, "sparse_grad", False) is not False or get(4, "out") is not None:
+                fail(node, "gather requires dense gradients and an implicit output")
+            if indices["dtype"] != "i64":
+                fail(node, "gather indices must be int64")
+            try:
+                axis = gather_axis(source["shape"], indices["shape"], resolve(get(1, "dim")))
+            except ValueError as exc:
+                fail(node, str(exc))
+            emit("gather", [src, idx], name, {"dim": axis})
+            if idx in {v["name"] for v in plan["inputs"]}:
+                domain = {"name": idx, "lower": 0, "upper": source["shape"][axis]}
+                if domain not in plan.setdefault("index_domains", []):
+                    plan["index_domains"].append(domain)
         elif op == "embedding":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             if module is not None:
@@ -2261,6 +2280,10 @@ def _differentiate(plan, trainable):
             accumulate(args[2], emit("embedding_bag_grad", [args[0],args[1],dy], shapes[2], attrs))
         elif op == "embedding":
             accumulate(args[1], emit("embedding_grad", [args[0],dy], shapes[1]))
+        elif op == "gather":
+            from .kernels_indexing import prefer_shared_gather
+            policy = {"shared_fiber": True} if prefer_shared_gather(*shapes, attrs["dim"]) else {}
+            accumulate(args[0], emit("gather_backward", [dy, args[1]], shapes[0], {**attrs, **policy}))
         elif op == "broadcast_to":
             accumulate(args[0], emit("sum_to", [dy], shapes[0]))
         elif op == "sum_to":

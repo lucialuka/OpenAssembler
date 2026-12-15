@@ -154,6 +154,7 @@ up to $2^{28}$ elements per tensor.
 | Reductions and normalization | Static-axis `sum`/`mean`, last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation. Module and functional forms are supported. |
 | Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
+| Gather | `torch.gather` and `Tensor.gather` accept FP32, int64 or Boolean source tensors and int64 indices. Both tensors have the same positive rank. The index shape gives the output shape and fits the source on every axis except the selected axis. The axis is a static integer and may be negative. FP32 backward sums repeated indices in index order. |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
 | Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
 
@@ -295,10 +296,11 @@ from the saved plan. The forward pass still validates these values on the host,
 so its wall time includes synchronization. Rebuild existing bundles to adopt changed
 kernel source contracts, including the FP32 GEMM final-tile fix.
 
-Index and label checks are exact: an out-of-range embedding index or class label
-produces NaN for that row (never an out-of-bounds read) and the runtime raises
-`ValueError` at its next call or `synchronize()`. `EmbeddingBag` indices and
-offsets are validated on the host before every launch.
+Out-of-range gather or embedding indices and class labels are checked on the
+device before using them as addresses. Invalid floating-point results become
+NaN. Invalid integer and Boolean gather results become zero. The runtime
+raises `ValueError` at its next call or `synchronize()`. `EmbeddingBag`
+indices and offsets are validated on the host before every launch.
 
 ## Execution and performance
 

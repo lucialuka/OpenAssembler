@@ -501,6 +501,42 @@ for suite in linear models training; do
 done
 ```
 
+## Checked gather and its dense gradient
+
+PyTorch `gather` now lowers to one OpenAssembler launch. For each result,
+the kernel checks the full int64 index on the device before loading the
+source value. The dense FP32 derivative adds contributions in index order.
+For sufficiently large final-axis gathers with matching outer shapes, a
+block stages one fiber in shared memory, accumulates its gradient, and
+writes the row. Other shapes use a parallel search over the index tensor.
+
+The A100 run compared preallocated outputs under eight calls per CUDA graph
+and nine randomized samples per shape. The derivative includes writing the
+entire dense input gradient, including zero-valued entries. PyTorch used
+eager `gather` or zeroing followed by `scatter_add_`. Inductor compiled those
+same calls with fixed shapes. All outputs matched the independent CPU
+reference exactly for the binary-fraction inputs. The table shows a subset of
+the benchmark shapes and the schedule selected by the model frontend.
+
+| Source → index shape and dimension | OA forward (µs) | Inductor forward (µs) | OA backward (µs) | PyTorch backward (µs) | Inductor backward (µs) |
+|---|---:|---:|---:|---:|---:|
+| `[512, 2048] → [512, 16]`, last | 3.20 | 3.33 | 8.70 | 11.39 | 11.78 |
+| `[512, 4096] → [512, 128]`, last | 4.22 | 4.22 | 26.75 | 13.95 | 19.07 |
+| `[512, 1024] → [512, 512]`, last | 5.63 | 4.74 | 73.34 | 14.46 | 17.28 |
+| `[64, 197, 64] → [64, 37, 64]`, middle | 5.38 | 5.50 | 93.44 | 12.67 | 14.98 |
+
+Shared accumulation reduced the first case's derivative from 57.22 to
+8.70 µs. That schedule also improved all of the measured final-axis shapes
+inside its dispatch rule. Dense and middle-axis backward cases still trail
+the baselines. [Timings, boundary sweep and memory checks](gather-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --inductor \
+  --out /tmp/oa-gather.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --boundary-sweep \
+  --out /tmp/oa-gather-boundaries.json
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -585,6 +621,15 @@ transpose with partial tiles across two batches and the promoted long-K GEMM.
 The zero-TOML tabular regressor also passed 156 A100 checks. A mocked Nemotron
 response recovered a missing constructor contract and passed three A100
 inference checks. [Timing and test record](bf16-tiling-results.json)
+
+The gather update passed 5,727 local tests. An additional gather unit test
+verified an int64 lookup from a registered buffer feeding an embedding.
+All twelve GPU-only repository integrations passed on A100. The new
+zero-TOML case covers training and replay with repeated indices and verifies
+device error reporting and recovery when indices change at the same address.
+Compute Sanitizer reported zero errors across 74 cases, including oversized
+and negative indices for FP32, int64, and Boolean gathers and both derivative
+kernels. [Gather validation record](gather-results.json)
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

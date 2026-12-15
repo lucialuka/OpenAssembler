@@ -159,6 +159,10 @@ class CPUReference:
             elif op == "embedding_grad":
                 result = torch.zeros(dims)
                 result.index_add_(0,xs[0].reshape(-1),xs[1].reshape(-1,dims[1]))
+            elif op == "gather":
+                result = torch.gather(xs[0], attrs["dim"], xs[1])
+            elif op == "gather_backward":
+                result = xs[0].new_zeros(dims).scatter_add_(attrs["dim"], xs[1], xs[0])
             elif op == "sum_to":
                 result = xs[0].sum_to_size(dims)
             elif op == "broadcast_to":

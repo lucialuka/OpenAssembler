@@ -702,7 +702,7 @@ class Runtime:
         devices = {self._check(values[s["name"]], s, s["name"]) for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
         if len(devices) != 1:
             raise ValueError("native graph needs tensors on exactly one CUDA device")
-        # Embedding indices are range-checked on the device (see check_status).
+        # Dense embedding and gather indices are range-checked on the device.
         # EmbeddingBag indices and offsets have no device check yet, so ragged
         # plans validate them on the host before any launch or state mutation.
         if self.plan.get("ragged_domains"):
@@ -800,17 +800,17 @@ class Runtime:
             self.check_status()
 
     def check_status(self):
-        """Raise for out-of-range embedding indices or cross-entropy labels.
+        """Raise for out-of-range gather or embedding indices or cross-entropy labels.
 
         Kernels check them on the device without a host round trip: the
-        affected rows become NaN and a status word is set. The error surfaces
+        affected floating-point results become NaN and a status word is set. The error surfaces
         at the next runtime call or ``synchronize()`` after that kernel ran,
         like an asynchronous CUDA device assertion.
         """
         if self._status is not None and self._status[0].item():
             self._status.zero_()
-            raise ValueError("embedding index or cross_entropy label outside its valid range "
-                             "(checked on the device; the affected results are NaN)")
+            raise ValueError("gather index, embedding index or cross_entropy label outside its valid range "
+                             "(checked on the device)")
 
     def backward(self, seeds=None, *, zero_missing=False):
         if self._last is None or not self._backward_ready:
