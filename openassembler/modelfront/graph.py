@@ -286,7 +286,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     Supported operations include Linear, FP32 convolutions, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
     affine LayerNorm, rank-two through rank-four batch-broadcast matmul, reshape,
     rank-two through rank-four permutation and concatenation, broadcast arithmetic,
-    dense int64 embeddings and Boolean/causal SDPA. Linear accepts
+    dense int64 embeddings and Boolean, additive or causal SDPA. Linear accepts
     any positive leading dimensions; flattening is explicit in the plan.
     Storage, scalar arithmetic and gradients are FP32. The explicit FP16 and
     BF16 modes round the operands of each forward or backward matrix product.
@@ -314,8 +314,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     if not example_inputs:
         raise ModelGraphError("capture requires at least one tensor input")
     model_state = [*model.named_parameters(), *model.named_buffers()]
-    for label, tensor in [*(('input', x) for x in example_inputs), *model_state]:
-        is_param = label != "input" and isinstance(tensor, torch.nn.Parameter)
+    mask_candidates = set()
+    for position, (label, tensor) in enumerate([*(('input', x) for x in example_inputs), *model_state]):
+        is_example = position < len(example_inputs)
+        is_param = not is_example and isinstance(tensor, torch.nn.Parameter)
         allowed_dtypes = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype not in allowed_dtypes or tensor.layout != torch.strided
@@ -323,7 +325,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             dtypes = "FP32" if is_param else "FP32, int64 index or Boolean mask"
             raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
         if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
-            raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+            if not is_example or not bool((torch.isfinite(tensor) | torch.isneginf(tensor)).all()):
+                raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
+            mask_candidates.add(position)
     spans = []
     for name, tensor in model_state:
         begin, end = tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
@@ -371,6 +375,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         where = f' at {frames[-1].filename}:{frames[-1].lineno} in {frames[-1].name}' if frames else ''
         raise ModelGraphError(f"FX capture failed{where}: {exc}") from exc
     functional = torch.nn.functional
+    if mask_candidates:
+        placeholders = [node for node in traced.graph.nodes if node.op == "placeholder"]
+        for position in sorted(mask_candidates):
+            node = placeholders[position]
+            for user in node.users:
+                if user.target != functional.scaled_dot_product_attention:
+                    break
+                mask = user.args[3] if len(user.args) > 3 else user.kwargs.get("attn_mask")
+                if mask is not node or node in user.args[:3] or any(
+                    user.kwargs.get(key) is node for key in ("query", "key", "value")
+                ):
+                    break
+            else:
+                if node.users:
+                    continue
+            raise ModelGraphError(f"{node.name}: capture requires finite FP32 values outside direct additive SDPA masks")
     function_ops = {
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
         operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
@@ -1676,7 +1696,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             # Keep original batch rank for mask broadcasting; views never reinterpret dtype.
             sdims=[*qs[:-2],length,width]
             scored=view([scaled],fresh("attention_scores",sdims))
-            args=[scored] if mask is None else [scored,tensor(mask,node)]
+            args = [scored]
+            if mask is not None:
+                mask_name = tensor(mask, node)
+                mask_dtype = plan["buffers"][mask_name]["dtype"]
+                if mask_dtype == "f32":
+                    args = [emit("broadcast_add", [scored, mask_name], fresh("attention_masked", sdims))]
+                    plan["contract"]["exceptional_values"] = (
+                        "Additive SDPA masks may contain negative infinity. Other NaN/Inf and overflow are outside the contract."
+                    )
+                elif mask_dtype == "bool":
+                    args.append(mask_name)
+                else:
+                    fail(node, "SDPA needs a Boolean mask or an FP32 additive mask")
             probs=emit("masked_softmax",args,fresh("probabilities",sdims),{"causal":causal})
             if dropout_p > 0 and dropout == "rng":
                 dropout_salt += 1

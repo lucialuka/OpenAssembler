@@ -114,6 +114,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     from .kernels_batched import BATCHED_OPS, emit_batched_kernel
     if op in BATCHED_OPS:
         return emit_batched_kernel(op, inputs, output, attrs)
+    from .kernels_attention import ATTENTION_PRODUCTS, emit_attention_product
+    if op in ATTENTION_PRODUCTS:
+        return emit_attention_product(op, inputs, output, attrs)
     from .kernels_nn import NN_OPS, emit_nn_kernel
     if op in NN_OPS:
         return emit_nn_kernel(op,inputs,output,attrs)

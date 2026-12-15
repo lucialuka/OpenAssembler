@@ -379,3 +379,43 @@ def test_zero_toml_selected_projection_on_a100(tmp_path, training):
             checks = [check["name"] for check in report["checks"]]
             assert any("/input_gradient/features" in check for check in checks)
             assert any("/gradient/parameter:project.weight" in check for check in checks)
+
+
+def test_zero_toml_additive_and_grouped_attention_training_on_a100(tmp_path):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "attention"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "from torch.nn.functional import scaled_dot_product_attention\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.out = torch.nn.Linear(32, 32)\n"
+        "    def forward(self, query, key, value, mask):\n"
+        "        causal = scaled_dot_product_attention(query, key, value, is_causal=True, enable_gqa=True)\n"
+        "        additive = scaled_dot_product_attention(query, key, value, attn_mask=mask, enable_gqa=True)\n"
+        "        return self.out(causal + additive)\n"
+    )
+    examples = []
+    for i in range(2):
+        rng = np.random.default_rng(41 + i)
+        shape = (2, 6, 35, 32)
+        kv_shape = (2, 2, 67, 32)
+        query, key, value, target = (rng.normal(0, 0.1, dims).astype(np.float32)
+                                     for dims in (shape, kv_shape, kv_shape, shape))
+        mask = rng.normal(0, 0.1, (1, 35, 67)).astype(np.float32)
+        mask[:, i] = -np.inf
+        path = repo / f"batch{i}.npz"
+        np.savez(path, input_0=query, input_1=key, input_2=value, input_3=mask, target=target)
+        examples.extend(["--example-batch", str(path)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--train", "--verify", *examples]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    assert {"attention_scores", "attention_values", "broadcast_add"}.issubset(step["kernel"] for step in plan["steps"])
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        assert any("/input_gradient/mask" in check["name"] for check in report["checks"])

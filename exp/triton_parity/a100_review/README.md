@@ -682,6 +682,68 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py --
   --sgd --out /tmp/oa-shortlist-sgd.json
 ```
 
+## Compact FP32 attention
+
+The FP32 score product applies the scaling factor in its epilogue and reads
+keys in their original layout. In causal mode it skips blocks entirely in
+the future. The softmax still writes a dense probability matrix. The grouped
+score and value products read the corresponding compact key/value head
+directly. Copies needed by the derivative graph run when backward runs.
+
+The benchmark captures the full selected attention operation and three large
+models. It compares the previous graph, the compact graph and Inductor in
+paired CUDA-event samples from CUDA graph replay with FP32 and TF32 disabled.
+The native variants check full outputs against PyTorch and record bitwise
+agreement against the previous OpenAssembler graph. Reported latencies
+exclude compilation and device transfers.
+
+The compact path matched the previous OpenAssembler output bits on all six
+attention shapes and all three full models. It reduced grouped attention
+from seven launches to three and beat Inductor on all four grouped shapes.
+The two equal-head cases still trail Inductor. The Triton control uses a
+fused IEEE FP32 kernel with online softmax and direct grouped-head loads.
+The table shows the lowest median of its three tested tiles. Triton was
+faster on five of the six shapes. The standalone comparisons and the
+full-model runs each used an A100 SXM4 40 GB.
+
+| Batch × query heads × KV heads | Query × key length | Head width | Previous OA (µs) | Compact OA (µs) | Inductor (µs) | Triton (µs) |
+|---|---|---:|---:|---:|---:|---:|
+| `8×8×4` | `128×128` | 64 | 102.53 | 61.95 | 80.13 | 51.71 |
+| `8×8×8` | `256×256` | 64 | 377.73 | 163.33 | 84.74 | 159.87 |
+| `2×8×2` | `512×512` | 64 | 302.98 | 182.02 | 223.87 | 178.18 |
+| `3×4×2` | `65×97` | 40 | 31.49 | 28.54 | 58.75 | 19.84 |
+| `4×8×2` | `64×64` | 32 | 27.26 | 17.15 | 31.87 | 9.86 |
+| `16×6×6` | `197×197` | 64 | 392.06 | 211.71 | 123.26 | 279.55 |
+
+| Large model | Previous OA (µs) | Compact OA (µs) | Inductor (µs) | Native forward launches |
+|---|---:|---:|---:|---:|
+| Llama Mini LM | 4,368.77 | 4,249.98 | 2,432.90 | 246 → 230 |
+| Causal Decoder | 1,890.69 | 1,721.60 | 1,291.39 | 24 → 22 |
+| ViT Encoder | 3,470.72 | 3,406.21 | 1,939.71 | 177 → 165 |
+
+The separate ten-repository large inference runner passed every
+OpenAssembler correctness gate. CNN Energy and Geometric Attention were
+faster than Inductor in this run. Llama Mini LM had the largest absolute gap
+at 4.31 ms versus 2.56 ms. The evidence file records the timings, compile
+times and correctness results for each workload.
+
+The full local suite passed 5,747 tests with 16 hardware-only skips. All 16
+zero-TOML A100 repository cases passed. The added case trains and
+replays a model with both causal GQA and an additive FP32 mask, including a
+fully masked query row. Verification checks the mask gradient as well as
+the query, key, value and trainable projection. Compute Sanitizer reported
+zero memory errors across 98 kernel cases. Racecheck and Synccheck passed
+the compact attention cases with partial tiles and three query
+heads per key/value head.
+[Paired samples, tile sweep and hardware checks](compact-attention-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_attention.py --inductor --triton \
+  --out /tmp/oa-attention.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_attention.py --inductor \
+  --models --out /tmp/oa-attention-models.json
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced

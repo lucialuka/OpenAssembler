@@ -105,6 +105,27 @@ def check_grouped_convolution(driver, root):
     return cases
 
 
+def check_attention_products(driver, root):
+    cases = []
+    q = torch.randint(-4, 5, (6, 35, 40)).float() / 8
+    k = torch.randint(-4, 5, (2, 1, 67, 40)).float() / 8
+    v = torch.randint(-4, 5, (2, 1, 67, 23)).float() / 8
+    scores = (q @ k.flatten(0, 1).repeat_interleave(3, dim=0).transpose(-2, -1)) / 4
+    values = scores.tril() @ v.flatten(0, 1).repeat_interleave(3, dim=0)
+    for causal in (False, True):
+        expected = scores.tril() if causal else scores
+        kernel = emit_kernel('attention_scores', [{'shape': list(t.shape)} for t in (q, k)],
+                             {'shape': list(expected.shape)},
+                             {'repeat': 3, 'tile': '32x32', 'scale': 0.25, 'causal': causal})
+        check(driver, root, kernel, (q, k), expected)
+        cases.append(['attention_scores', list(q.shape), list(k.shape), causal])
+    kernel = emit_kernel('attention_values', [{'shape': list(t.shape)} for t in (scores, v)],
+                         {'shape': list(values.shape)}, {'repeat': 3, 'tile': '64x64'})
+    check(driver, root, kernel, (scores.tril(), v), values)
+    cases.append(['attention_values', list(scores.shape), list(v.shape)])
+    return cases
+
+
 def check_bf16_tiles(driver, root):
     from openassembler.modelfront.kernels_tensor import TensorRecipe, build_tensor_kernels
     from openassembler.modelfront.kernels_tensor_batched import batched_stage
@@ -270,6 +291,7 @@ def main():
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         cases.extend(check_grouped_convolution(driver, root))
+        cases.extend(check_attention_products(driver, root))
         from openassembler.modelfront.kernels_tensor_bf16 import pack, transpose_pack
         for transpose, tiled in ((False, False), (True, False), (True, True)):
             bits = [0, 0x80000000, 0x00008000, 0x00008001, 0x00018000, 0x3f808000,

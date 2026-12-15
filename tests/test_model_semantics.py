@@ -34,6 +34,31 @@ def test_attention(causal,width,qlen,views,reuse):
     mask=torch.rand(qlen,width)>.4;mask[0]=False
     compare(Attention(causal),(torch.randn(2,2,qlen,5),torch.randn(2,2,width,5),torch.randn(2,2,width,3),mask),views,reuse)
 
+
+def test_additive_attention_mask_with_negative_infinity_and_broadcast_gradient():
+    mask = torch.randn(1, 35, 37) / 4
+    mask[:, 0] = -float("inf")
+    mask[:, 1, 2] = -float("inf")
+    args = (torch.randn(2, 3, 35, 32), torch.randn(2, 3, 37, 32), torch.randn(2, 3, 37, 16), mask)
+    compare(Attention(), args)
+    with pytest.raises(ValueError, match="finite FP32"):
+        capture_model(torch.nn.Identity(), mask)
+
+
+@pytest.mark.parametrize("views", [True, False])
+def test_compact_causal_grouped_attention_preserves_gradients(views):
+    class Grouped(torch.nn.Module):
+        def forward(self, q, k, v):
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+
+    args = (torch.randn(2, 6, 35, 32) / 4, torch.randn(2, 2, 67, 32) / 4, torch.randn(2, 2, 67, 16) / 4)
+    plan = optimize_plan(capture_model(Grouped(), args), storage_views=views, reuse_storage=True)
+    forward = [step["kernel"] for step in plan["steps"]]
+    assert "attention_scores" in forward and "attention_values" in forward
+    assert "broadcast_to" not in forward and "permute" not in forward
+    assert any(step["kernel"] == "permute" for step in plan["backward"]["steps"])
+    compare(Grouped(), args, views=views)
+
 def compare(model,args,views=True,reuse=True):
     args=tuple(x.detach().clone().requires_grad_(x.dtype==torch.float32) for x in args)
     plan=capture_model(model,args);frozen=copy.deepcopy(plan)

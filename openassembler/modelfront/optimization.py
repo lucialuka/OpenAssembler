@@ -128,6 +128,8 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
     if result.get('aliases') or result.get('storage'):
         raise ValueError('optimize a captured plan before introducing storage metadata')
     _fuse_selected_linear(result)
+    from .optimization_attention import compact_attention_products
+    compact_attention_products(result)
     if not storage_views:
         if reuse_storage:
             result['storage'] = storage_layout(result)

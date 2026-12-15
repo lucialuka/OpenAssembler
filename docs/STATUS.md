@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The shortlist training update passed 5,744 local tests and all 15 GPU-only repository cases on Modal A100. Compute Sanitizer reported zero memory errors across 95 kernel cases. Racecheck and Synccheck also passed the new gradient cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The compact attention update passed 5,747 local tests and all 16 GPU-only repository cases on Modal A100. Compute Sanitizer reported zero memory errors across 98 kernel cases. Racecheck and Synccheck passed the compact attention cases. | [Attention verification](../exp/triton_parity/a100_review/README.md#compact-fp32-attention) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, and assisted discovery | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -118,6 +118,27 @@ with Inductor at 1.70 ms. Standard MobileNet training took 2.20 ms versus
 Inductor, after 7.89 ms in the prior OpenAssembler run. The new run checked
 the running buffers and batch counts. Strided stem gradients still trail cuDNN.
 [Kernel and training measurements](../exp/triton_parity/a100_review/README.md#convolution-gradients)
+
+### Compact FP32 attention
+
+Scaled dot-product attention accepts FP32 additive masks, including negative
+infinity in directly supplied mask inputs. In eligible FP32 attention plans,
+the score product applies scaling and skips fully masked causal tiles. The
+grouped products read compact keys and values directly. A100 grouped-query
+attention with eight query heads, four key/value heads and 128 tokens took
+61.95 µs, down from 102.53 µs, with Inductor at 80.13 µs and the fastest
+tested IEEE Triton tile at 51.71 µs. Four measured grouped shapes beat
+Inductor. The compact path beat the fastest tested Triton tile on one of
+the six attention shapes.
+
+All three large model outputs matched the previous OpenAssembler bits.
+Causal Decoder inference fell from 1.89 to 1.72 ms with Inductor at 1.29 ms.
+Llama Mini LM and ViT Encoder also improved and remain behind Inductor. The
+score and probability matrices remain materialized. In the separate current
+ten-repository large inference run, all ten correctness gates passed. CNN
+Energy and Geometric Attention beat Inductor. Llama Mini LM still had the
+largest absolute gap at 4.31 ms versus 2.56 ms.
+[Attention and full-model timings](../exp/triton_parity/a100_review/README.md#compact-fp32-attention)
 
 ### Dense FP32 inference tuning
 
@@ -357,7 +378,8 @@ was unsupported then) and has now been verified across variable-length batches.
 - Tuned native tensor GEMM policies cover measured contracts. The FP32
   convolution and projection rules cover measured shape ranges. Untuned
   shapes use the reference policy.
-- Attention is decomposed and materializes the score matrix (no fused attention).
+- Attention materializes the score and probability matrices. The compact FP32
+  products fuse score scaling and avoid expanding keys and values in forward.
 - Whole-model fusion and cost-based scheduling remain open. The existing
   compiler fuses specific patterns and still launches many small kernels.
 - Removing unused scalar scheduler work reduced code-generation time by
@@ -454,7 +476,7 @@ The original 51-item review is tracked in
 | G24 | Arbitrary strides, aliases and mutation | Partial: `allow_inplace = true` lowers inplace activations and `+=`/`-=`/`*=`/`/=` in SSA form |
 | G25 | Broadcast batched matmul | Resolved for rank 2–4 `matmul`; `bmm` needs equal batches |
 | G26 | Resource bounds excluding large ML shapes | Mostly resolved: any shape up to 2^28 elements per tensor |
-| G27–G28 | Attention features; decomposed attention materializes scores | G27 Partial (`nn.MultiheadAttention` and SDPA `enable_gqa=True` supported); G28 Open (scores remain materialized) |
+| G27–G28 | Attention features and materialized score matrices | G27 partial. `nn.MultiheadAttention` and grouped-query SDPA support Boolean masks, and SDPA also accepts FP32 additive masks with gradients. G28 partial. Eligible FP32 attention combines score scaling with the product, skips fully masked causal tiles and reads compact grouped keys and values. Scores and probabilities still use global buffers. |
 | G29 | General gather/scatter | Partial. Supports dense `torch.gather` with an arbitrary fixed axis, full int64 device bounds checks, FP32/int64/Boolean values, and deterministic FP32 backward. General scatter and tensor indexing expressions remain open. [Model operators](MODELS.md#supported-operations) |
 | G30 | Embedding-gradient and reduction scaling | Partial. Large dense bag gradients use tiled accumulation in token order. Larger vocabularies, long bags and skewed indices need additional dispatch evidence. |
 | G31 | Loss functions | Partial: MSE and N-D mean cross-entropy with `ignore_index` and `label_smoothing` |
@@ -472,11 +494,11 @@ The original 51-item review is tracked in
 | G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather and skip zero contributions in the input and weight gradients. Gather backward groups neighboring coordinates and uses a separate schedule for wide last-axis rows. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers fifteen zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, gather training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers 16 zero-TOML cases, including additive attention masks with gradients, supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, gather training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. The selected input and weight gradients also have hardware checks for partial tiles and dense fallback with nonfinite values. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
-| G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The [shortlist comparison](../exp/triton_parity/a100_review/README.md#shortlist-training-on-a100) covers isolated kernels and a full SGD step with matching weight updates. Require both isolated and full-operator results before broadening a dispatch rule. Add automated acceptance across matched Triton and Inductor optimization levels, transfer and serving workloads. |
+| G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The shortlist comparison covers a full SGD step with matching updates. The [attention comparison](../exp/triton_parity/a100_review/README.md#compact-fp32-attention) includes direct Triton, Inductor and full models. Extend paired tests to automated acceptance, transfers and serving workloads. |
 | G55 | Assisted discovery for complex repositories | Partial. Compilation reports live stages. Optional Nemotron discovery proposes model metadata for an incomplete local contract and records its provenance. Measure recovered repositories, incorrect proposals, abstentions, and added compile time on a held-out corpus with known contracts. [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |
 
 ### What needs to close for SM80 repository use

@@ -101,8 +101,9 @@ class Strided:
     batch_period = None
     load_width = 1
 
-    def __init__(self, param, rs, ks, sb, extent):
+    def __init__(self, param, rs, ks, sb, extent, *, batch_repeat=1):
         self.param, self.rs, self.ks, self.sb, self.extent = param, rs, ks, sb, extent
+        self.batch_repeat = batch_repeat
         # The contiguous global dimension varies fastest across threads.
         self.row_fast = not (ks == 1 or rs != 1)
 
@@ -113,6 +114,8 @@ class Strided:
         if batch is not None and self.sb:
             if self.batch_period is not None:
                 _, batch = _divmod(P, batch, self.batch_period)
+            if self.batch_repeat != 1:
+                batch, _ = _divmod(P, batch, self.batch_repeat)
             wide, moved = P.fresh("rd"), P.fresh("rd")
             P(f"mul.wide.u32 {wide},{batch},{self.sb*4}; add.u64 {moved},{base},{wide};")
             base = moved
@@ -300,7 +303,8 @@ def _both(P, a, b):
     return both
 
 
-def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias_groups=1, vector_loads=False):
+def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias_groups=1, vector_loads=False,
+               scale=None, causal=False):
     """Register-tiled FP32 GEMM ``C[b] = A[b] (M x K) * B[b]^T (N x K)``.
 
     ``A`` and ``B`` gather operand tiles (row = M or N index, k = K index);
@@ -382,6 +386,8 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
     stage = [[f"%f{448+which*8+s}" for s in range(len(offsets))] for which, (_, offsets) in enumerate(stores)]
     acc = [[f"%f{i*TN+j}" for j in range(TN)] for i in range(TM)]
     P(*[f"mov.f32 {acc[i][j]},0f00000000;" for i in range(TM) for j in range(TN)])
+    if causal:
+        P(f"add.u32 %r30,%r3,{BM}; setp.ge.u32 %p2,%r4,%r30; @%p2 bra gemm_epilogue;")
     # Fragment bases: A rows ty*VM (+ group * BM/GM), B cols tx*VN (+ group * BN/GN).
     P(f"and.b32 %r30,%r0,{TX-1}; shr.u32 %r31,%r0,{int(math.log2(TX))};",
       f"mad.lo.u32 %r32,%r31,{VM*4},%r5;",
@@ -432,6 +438,8 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
     # Epilogue: rows row0 + ty*VM + g*BM/GM + v, cols col0 + tx*VN + g*BN/GN + v.
     # Recompute CTA/thread coordinates here so %r3, %r4, %r6, %r30, %r31 are not
     # live across gemm_loop, keeping 128x128 FP32 GEMM within 128 registers (2 CTAs/SM).
+    if causal:
+        P("gemm_epilogue:")
     tid, bx, by = P.fresh("r"), P.fresh("r"), P.fresh("r")
     row0, col0, tx, ty = P.fresh("r"), P.fresh("r"), P.fresh("r"), P.fresh("r")
     if flatten_batch:
@@ -481,10 +489,16 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
     for i, ro in enumerate(row_offsets):
         if not full_m:
             P(f"add.u32 %r60,%r36,{ro}; setp.lt.u32 %p3,%r60,{M};")
+        elif causal:
+            P(f"add.u32 %r60,%r36,{ro};")
         for j, co in enumerate(col_offsets):
             value = acc[i][j]
             if bias is not None:
                 P(f"add.rn.f32 {value},{value},{biases[j if bias[1] == 'col' else i]};")
+            if scale is not None:
+                P(f"mul.rn.f32 {value},{value},{scale};")
+            if causal:
+                P(f"add.u32 %r39,%r37,{co}; setp.gt.u32 %p2,%r39,%r60; @%p2 mov.f32 {value},0f00000000;")
             g, v = divmod(ro, BM // GM)
             address = f"[%rd{150+g}+{(v*N + co)*4}]"
             if full_m and full_n:
@@ -492,7 +506,10 @@ def tiled_gemm(name, batch, M, N, K, A, B, *, tile=None, params, bias=None, bias
             elif full_n:
                 P(f"@%p3 st.global.f32 {address},{value};")
             else:
-                P(f"add.u32 %r39,%r37,{co}; setp.lt.u32 %p2,%r39,{N};")
+                if causal:
+                    P(f"setp.lt.u32 %p2,%r39,{N};")
+                else:
+                    P(f"add.u32 %r39,%r37,{co}; setp.lt.u32 %p2,%r39,{N};")
                 if not full_m:
                     P("and.pred %p2,%p2,%p3;")
                 P(f"@%p2 st.global.f32 {address},{value};")

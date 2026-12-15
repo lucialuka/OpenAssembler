@@ -155,7 +155,7 @@ up to $2^{28}$ elements per tensor.
 | Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
 | Gather | `torch.gather` and `Tensor.gather` accept FP32, int64 or Boolean source tensors and int64 indices. Both tensors have the same positive rank. The index shape gives the output shape and fits the source on every axis except the selected axis. The axis is a static integer and may be negative. FP32 backward sums repeated indices in index order. |
-| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
+| Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean or FP32 additive broadcast mask, causal mode, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
 | Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
 
 For large gather gradients with matching non-gather dimensions, the compiler
@@ -197,6 +197,25 @@ covers 128 through 512 rows. Both schedules cover 4,096 through 32,768 output
 classes, 128 through 512 input features, and four through 32 picks per row.
 The model, indices and training command use the ordinary PyTorch interface.
 [A100 shortlist gradient measurements](../exp/triton_parity/a100_review/README.md#shortlist-training-on-a100)
+
+### Attention masks and grouped-query attention
+
+SDPA adds an FP32 mask to the scaled scores before softmax. The mask can be
+broadcast across batch and head dimensions. Its gradient reduces those
+broadcast dimensions back to the original input shape. An example batch can
+supply `-inf` in a tensor used directly and exclusively as an SDPA mask.
+Softmax produces zero for a row whose mask blocks every key. Boolean masks
+continue to select keys with `True` entries.
+
+In eligible FP32 plans, the score kernel reads the original key layout and
+applies the SDPA scale when it writes the scores. A causal kernel skips
+whole tiles above the causal diagonal. For grouped queries, the score and
+value kernels map each query head to its key/value head. The forward pass
+keeps one copy of each key and value head. If a derivative needs the expanded
+layout, the runtime builds it when backward runs. The compiler records the
+schedule for query and key lengths from 32 through 1,024 and query head
+widths from 32 through 128. Other supported shapes use the general products.
+[A100 attention and model measurements](../exp/triton_parity/a100_review/README.md#compact-fp32-attention)
 
 Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
 dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),
