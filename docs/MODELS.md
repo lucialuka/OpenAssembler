@@ -166,6 +166,17 @@ order. Cropped shapes use the general kernel. The compiler records the chosen
 schedule in the model bundle.
 [A100 gather measurements](../exp/triton_parity/a100_review/README.md#middle-axis-gather-gradients)
 
+An eligible FP32 `Linear` followed by a last-axis `gather` compiles as one
+selected projection. Write the normal PyTorch pair, such as
+`self.project(features).gather(-1, shortlist)`. The compiler can fuse it
+when the complete projection has a single consumer and the shortlist is
+small enough for the measured kernel policy. Matching leading dimensions
+can pass through a contiguous view, so batched token and recommendation
+models can use the same path. The fused kernel checks the int64 indices,
+evaluates selected rows with FP32 accumulation, and adds the corresponding
+bias after each dot product. Training computes dense projection gradients.
+[A100 selected projection measurements](../exp/triton_parity/a100_review/README.md#selected-fp32-projection)
+
 Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
 dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),
 and omitted optional `forward` kwargs (`targets=None`, `attention_mask=None`) trace

@@ -143,3 +143,72 @@ def test_integer_gather_can_feed_an_embedding_from_a_registered_buffer():
     assert [step["kernel"] for step in plan["backward"]["steps"]] == ["embedding_grad"]
     reference = CPUReference(plan, extract_weights(model, plan))
     torch.testing.assert_close(reference.forward((index,))[plan["outputs"][0]], model(index), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("whole_depth", [False, True])
+def test_selected_linear_handles_tile_tails_and_full_width_index_checks(whole_depth):
+    import math
+
+    torch = pytest.importorskip("torch")
+    x = (torch.arange(3 * 64).reshape(3, 64) % 7 - 3).float() / 8
+    weight = (torch.arange(17 * 64).reshape(17, 64) % 19 - 9).float() / 16
+    bias = torch.arange(17).float() / 16
+    index = (torch.arange(2 * 13).reshape(2, 13) * 7 % 17).long()
+    index[0, 0], index[1, -1] = -1, 1 << 32
+    tensors = (x, weight, bias, index)
+    specs = [{"shape": list(t.shape), "dtype": "i64" if t is index else "f32"} for t in tensors]
+    opts = {"picks_per_block": 4, "whole_depth": True} if whole_depth else {"picks_per_block": 8}
+    kernel = emit_kernel("linear_gather", specs, {"shape": [2, 13]}, opts)
+    packed = [struct.pack(f"<{t.numel()}{'q' if t is index else 'f'}", *t.flatten().tolist()) for t in tensors]
+    data, status = _emulate(kernel, packed, 26 * 4, status=True)
+    got = struct.unpack("<26f", data)
+    expected = torch.nn.functional.linear(x, weight, bias)[:2].gather(1, index.clamp(0, 16))
+    assert status == 1 and math.isnan(got[0]) and math.isnan(got[-1])
+    assert got[1:-1] == tuple(expected.flatten().tolist()[1:-1])
+
+
+@pytest.mark.parametrize("shape,expose,math_mode", [
+    ((4, 128), False, "fp32"),
+    ((2, 3, 128), False, "fp32"),
+    ((2, 3, 128), True, "fp32"),
+    ((2, 3, 128), False, "bf16_rne_f32_accum"),
+])
+def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, expose, math_mode):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.optimization import optimize_plan
+    from openassembler.modelfront.reference import CPUReference
+
+    class Shortlist(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = torch.nn.Linear(128, 1024)
+
+        def forward(self, features, index):
+            scores = self.project(features)
+            selected = scores.gather(-1, index)
+            return (selected, scores) if expose else selected
+
+    model = Shortlist()
+    generator = torch.Generator().manual_seed(7)
+    x = torch.randn(shape, generator=generator)
+    index = torch.randint(1024, (*shape[:-1], 7), generator=generator)
+    captured = capture_model(model, (x, index), math_mode=math_mode)
+    plan = optimize_plan(captured, reuse_storage=True)
+    _, steps, _ = prepare(plan)
+    fused = not expose and math_mode == "fp32"
+    assert any(step["kernel"] == "linear_gather" for step in steps) is fused
+    if fused:
+        assert not any(step["phase"] == "forward" and step["kernel"] == "linear" for step in steps)
+        assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": 1024}]
+        assert plan["backward"] == captured["backward"]
+        original = {step["output"] for step in captured["steps"] if step["kernel"] == "linear"}
+        assert not original & plan["buffers"].keys()
+
+    weights = extract_weights(model, plan)
+    before, after = CPUReference(captured, weights), CPUReference(plan, weights)
+    expected, actual = before.forward((x, index)), after.forward((x, index))
+    torch.testing.assert_close(actual, expected)
+    seeds = {name: torch.ones_like(tensor) for name, tensor in expected.items()}
+    torch.testing.assert_close(after.backward(seeds), before.backward(seeds))

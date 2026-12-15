@@ -97,6 +97,11 @@ class CPUReference:
                 result = self._matrix(xs[0], xs[1].t())
                 if len(xs) == 3:
                     result = result + xs[2]
+            elif op == "linear_gather":
+                bias = xs[2] if len(xs) == 4 else None
+                dense = torch.nn.functional.linear(xs[0], xs[1], bias)
+                rows = math.prod(dims[:-1])
+                result = dense[:rows].reshape(*dims[:-1], dense.shape[-1]).gather(-1, xs[-1])
             elif op == "linear_dx":
                 result = self._matrix(xs[0], xs[1])
             elif op == "linear_dw":

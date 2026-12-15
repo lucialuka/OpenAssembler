@@ -572,6 +572,54 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --column-sweep
   --out /tmp/oa-gather-columns.json
 ```
 
+## Selected FP32 projection
+
+Many scoring models use a linear layer followed by a last-axis gather of a
+shortlist. When the gather is the sole consumer of the dense scores, the
+compiler can replace both forward steps with one kernel. The kernel stages
+selected weight rows in shared memory and accumulates each dot product in
+the same FP32 FMA order as the general projection. It checks indices before
+loading a weight row and applies the normal bias. The full forward logits
+tensor is removed from the compiled plan. Training computes dense input and
+weight gradients.
+
+The model compiler admits measured FP32 shapes with an input width from 128
+through 1,024 in multiples of 32, an output width of at least 512, and at
+most 64 selected values per row. The full output width must be at least 16
+times the shortlist width. Small batches can stage complete weight rows.
+Larger batches use 32-element depth tiles with the number of selected rows
+per block chosen from the shortlist and shape.
+
+The paired benchmark measures the two-operator inference boundary. It uses
+preallocated result buffers, nine randomized samples of eight calls in a
+CUDA graph, and disables TF32 in the PyTorch and Inductor controls. The
+report records CPU reference errors and bitwise agreement between the two
+OpenAssembler paths.
+
+| Rows × output width × input width | Picks per row | OA dense and gather (µs) | Selected OA (µs) | PyTorch (µs) | Inductor (µs) |
+|---|---:|---:|---:|---:|---:|
+| `512×8192×512` | 16 | 391.55 | 30.59 | 336.13 | 326.14 |
+| `512×4096×1024` | 32 | 408.83 | 81.15 | 360.45 | 351.49 |
+| `256×16384×256` | 8 | 281.34 | 12.67 | 178.43 | 169.73 |
+| `128×2048×256` | 63 | 35.84 | 17.54 | 32.90 | 26.75 |
+| `1×32768×1024` | 4 | 1,063.30 | 33.02 | 103.68 | 103.55 |
+| `1×4096×256` | 16 | 26.50 | 8.32 | 6.78 | 6.53 |
+
+The 512-row, 8,192-output case removes a 16 MiB FP32 forward tensor and
+produces a 32 KiB shortlist. All selected candidates reproduced the unfused
+OpenAssembler bits across all 14 measured shapes. The batch-one 256-feature
+case still trails both baselines. At `512×1024×4096` with 64 picks, the dense
+OpenAssembler projection and gather took 505.34 µs and the fastest selected
+candidate took 606.08 µs. That input depth is outside the dispatch rule.
+[Paired timings, boundary results and test evidence](selected-linear-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py --inductor \
+  --out /tmp/oa-selected-linear.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py --inductor \
+  --boundary-sweep --out /tmp/oa-selected-linear-boundary.json
+```
+
 ## Scalar compile time
 
 Removing unused instruction classification from the scalar scheduler reduced
@@ -673,6 +721,14 @@ gather integrations again, including training and replay with repeated indices
 and a 35-column tail. Compute Sanitizer reported zero memory errors across
 77 cases. Racecheck and Synccheck also passed the eleven gather cases.
 [Shared-column validation record](gather-column-results.json)
+
+The selected projection update passed 5,737 local tests and 117 focused
+tests after final tuning. All fifteen A100 repository integrations passed.
+The two new cases compile and replay a zero-TOML rank-three model in inference
+and training. Both passed again with the final whole-depth kernel. Compute
+Sanitizer reported zero errors across 85 memory checks. Racecheck and Synccheck
+passed eight selected projection cases covering biased and bias-free kernels
+with valid and invalid full-width indices. [Selected projection validation](selected-linear-results.json)
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

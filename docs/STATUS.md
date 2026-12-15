@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The shared-column update passed 5,731 tests in the full local suite and 111 focused tests after grouped reads were added. All thirteen GPU-only cases passed on Modal A100. Both gather integrations passed again after the final tuning change. Compute Sanitizer reported zero errors across 77 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The selected projection update passed 5,737 tests in the full local suite and 117 focused tests after final tuning. All fifteen GPU-only cases passed on Modal A100. The selected projection cases passed again with the final kernel. Compute Sanitizer reported zero errors across 85 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, and assisted discovery | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -68,6 +68,17 @@ with bit-identical first-step GPU results across the two
 kernel policies. Independent CPU verification still found 72 prediction
 values outside tolerance in that model.
 [BF16 benchmarks and numeric limits](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling)
+
+### Selected FP32 projection on A100
+
+Eligible last-axis shortlists fuse `Linear` and `gather` in the compiled
+forward graph. For `512×8192×512` with 16 picks per row, the paired A100
+inference took 30.59 µs versus 391.55 µs for the unfused OpenAssembler
+graph and 326.14 µs for Inductor. That case removes a 16 MiB forward tensor.
+At batch one, four picks from a `32768×1024` weight matrix took 33.02 µs
+versus 103.55 µs for Inductor. Some smaller decode cases still trail
+Inductor, and training computes dense projection gradients.
+[Selected projection benchmark and guard](../exp/triton_parity/a100_review/README.md#selected-fp32-projection)
 
 ### Checked gather on A100
 
@@ -444,10 +455,10 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Gather backward groups neighboring coordinates on eligible shapes. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile and reduce the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather. Gather backward groups neighboring coordinates on eligible shapes. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile and reduce the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers thirteen zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, and last-axis and middle-axis gather training with repeated indices. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers fifteen zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, gather training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |

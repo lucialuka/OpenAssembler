@@ -331,3 +331,44 @@ def test_zero_toml_gather_training_and_replay_on_a100(tmp_path, middle_axis):
             recovered = runtime.forward((feature_tensor, ids))[output]
             runtime.synchronize()
             torch.testing.assert_close(recovered, valid, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("training", [False, True], ids=["inference", "training"])
+def test_zero_toml_selected_projection_on_a100(tmp_path, training):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "shortlist"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(128, 1024)\n"
+        "    def forward(self, features, index):\n"
+        "        return self.project(features).gather(-1, index)\n"
+    )
+    examples = []
+    for step in range(3):
+        x = ((np.arange(4 * 9 * 128).reshape(4, 9, 128) + step) % 17 - 8).astype(np.float32) / 64
+        index = ((np.arange(4 * 9 * 7).reshape(4, 9, 7) % 4) * 203 + step).astype(np.int64)
+        extra = {"target": ((index % 9) - 4).astype(np.float32) / 16} if training else {}
+        path = repo / f"batch{step}.npz"
+        np.savez(path, input_0=x, input_1=index, **extra)
+        examples.extend(["--example-batch", str(path)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--train" if training else "--infer", "--verify", *examples]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    fused, = (step for step in plan["steps"] if step["kernel"] == "linear_gather")
+    assert fused["attrs"]["whole_depth"] is True
+    assert all(step["kernel"] != "linear" for step in plan["steps"])
+    assert not any(plan["buffers"][step["output"]]["shape"][-1] == 1024 for step in plan["steps"])
+    assert any(step["kernel"] == "gather_backward" for step in plan["backward"]["steps"])
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        if training:
+            checks = [check["name"] for check in report["checks"]]
+            assert any("/input_gradient/features" in check for check in checks)
+            assert any("/gradient/parameter:project.weight" in check for check in checks)

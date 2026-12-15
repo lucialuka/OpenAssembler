@@ -165,6 +165,28 @@ def check_gather(driver, root):
     return cases
 
 
+def check_selected_linear(driver, root):
+    data = torch.randint(-8, 9, (5, 64)).float() / 8
+    weight = torch.randint(-8, 9, (17, 64)).float() / 8
+    picks = torch.randint(17, (2, 2, 13))
+    invalid = picks.clone()
+    invalid[0, 0, 0], invalid[-1, -1, -1] = -(1 << 32), 1 << 32
+    cases = []
+    for use_bias in (False, True):
+        bias = torch.arange(17).float() / 16 if use_bias else None
+        matrix = (data, weight, bias) if use_bias else (data, weight)
+        specs = [{'shape': list(t.shape)} for t in matrix] + [{'shape': list(picks.shape), 'dtype': 'i64'}]
+        dense = torch.nn.functional.linear(data, weight, bias)[:4].reshape(2, 2, 17)
+        for attrs in ({'picks_per_block': 8}, {'picks_per_block': 4, 'whole_depth': True}):
+            kernel = emit_kernel('linear_gather', specs, {'shape': list(picks.shape)}, attrs)
+            expected = dense.gather(-1, picks)
+            check(driver, root, kernel, (*matrix, picks), expected, index_status=0)
+            expected[0, 0, 0] = expected[-1, -1, -1] = float('nan')
+            check(driver, root, kernel, (*matrix, invalid), expected, index_status=1)
+            cases.extend([['linear_gather', use_bias, 'valid', attrs], ['linear_gather', use_bias, 'invalid', attrs]])
+    return cases
+
+
 def main():
     torch.manual_seed(19)
     torch.cuda.init()
@@ -195,6 +217,7 @@ def main():
             cases.append(['pack_bf16_rne', [3, 5], list(padded), transpose, tiled])
         cases.extend(check_bf16_tiles(driver, root))
         cases.extend(check_gather(driver, root))
+        cases.extend(check_selected_linear(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

@@ -1,28 +1,98 @@
-"""Immutable storage views and guarded lifetime planning above the machine backend.
+"""Graph rewrites, immutable storage views and guarded lifetime planning.
 
 Only capture-tagged, contiguous, immutable shape reinterpretations are admitted.
 Explicit clones retain their allocation and updateable parameter storage never
-backs an exposed alias. No arithmetic, precision or reduction order changes.
+backs an exposed alias. Arithmetic and reduction order for live values are preserved.
 """
 from __future__ import annotations
 
 import copy
 import math
+from collections import Counter
+
+
+def _fuse_selected_linear(plan):
+    """Keep only projections whose captured scores are used in one shortlist."""
+    if plan.get("math", "fp32") != "fp32":
+        return
+    steps, specs = plan.get("steps", []), plan.get("buffers", {})
+    backward = plan.get("backward", {})
+    uses = Counter(name for step in [*steps, *backward.get("steps", [])] for name in step.get("inputs", []))
+    exposed = set(plan.get("outputs", [])) | set(plan.get("state_updates", {}).values())
+    exposed.update(backward.get("grad_inputs", {}).values())
+    exposed.update(backward.get("grad_parameters", {}).values())
+    producers = {step["output"]: step for step in steps}
+    removed = set()
+    from .kernels_selected_linear import selected_linear_policy
+
+    def single_producer(name):
+        return producers.get(name) if uses[name] == 1 and name not in exposed else None
+
+    for gather in steps:
+        if gather["kernel"] != "gather":
+            continue
+        dense, index = gather["inputs"]
+        logical = specs[dense]["shape"]
+        indices = specs[index]["shape"]
+        if gather["attrs"]["dim"] != len(logical) - 1:
+            continue
+        linear = single_producer(dense)
+        replaced = [dense]
+        if linear is not None and linear["kernel"] == "copy" and linear.get("view") is True:
+            # Linear flattens leading dimensions and restores them with a
+            # contiguous view. Keep the original rank on the selected output.
+            if logical[:-1] != indices[:-1] or linear.get("attrs"):
+                continue
+            flat, = linear["inputs"]
+            linear = single_producer(flat)
+            if linear is None or specs[flat]["shape"] != [math.prod(logical[:-1]), logical[-1]]:
+                continue
+            replaced.append(flat)
+        if linear is None or linear["kernel"] != "linear":
+            continue
+        source, weight = linear["inputs"][:2]
+        data_shape, weight_shape = specs[source]["shape"], specs[weight]["shape"]
+        policy = selected_linear_policy(data_shape, weight_shape, indices)
+        if policy is None:
+            continue
+        geometry = {"m": data_shape[0], "n": weight_shape[0], "k": data_shape[1]}
+        tuning = {"forward_tile", "vector_loads"}
+        if any(attr not in tuning and (attr not in geometry or geometry[attr] != value)
+               for attr, value in linear.get("attrs", {}).items()):
+            continue
+        gather.update(kernel="linear_gather", inputs=[*linear["inputs"], index], attrs=policy)
+        removed.update(replaced)
+    if removed:
+        plan["steps"] = [step for step in steps if step["output"] not in removed]
+        for name in removed:
+            del specs[name]
 
 
 def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool = False) -> dict:
     result = copy.deepcopy(plan)
     if result.get('aliases') or result.get('storage'):
         raise ValueError('optimize a captured plan before introducing storage metadata')
+    _fuse_selected_linear(result)
     if not storage_views:
         if reuse_storage:
             result['storage'] = storage_layout(result)
         return result
-    specs = result.get('buffers', {})
-    parameters = {x['name'] for x in result.get('parameters', [])}
+    aliases = _derive_views(result)
+    if aliases:
+        result['aliases'] = aliases
+    result['optimization'] = {'storage_views': storage_views, 'aliased_copies': len(aliases),
+                              'numerical_transformations': False}
+    if reuse_storage:
+        result['storage'] = storage_layout(result)
+    return result
+
+
+def _derive_views(plan: dict) -> dict:
+    specs = plan.get('buffers', {})
+    parameters = {x['name'] for x in plan.get('parameters', [])}
     aliases = {}
-    for phase, steps in (('forward', result.get('steps', [])),
-                         ('backward', result.get('backward', {}).get('steps', []))):
+    for phase, steps in (('forward', plan.get('steps', [])),
+                         ('backward', plan.get('backward', {}).get('steps', []))):
         for step in steps:
             if (step.get('kernel') != 'copy' or step.get('view') is not True
                     or len(step.get('inputs', [])) != 1 or step.get('attrs')):
@@ -43,13 +113,7 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
             if root in parameters:
                 continue
             aliases[output] = {'source': source, 'shape': list(right['shape']), 'phase': phase}
-    if aliases:
-        result['aliases'] = aliases
-    result['optimization'] = {'storage_views': storage_views, 'aliased_copies': len(aliases),
-                              'numerical_transformations': False}
-    if reuse_storage:
-        result['storage'] = storage_layout(result)
-    return result
+    return aliases
 
 
 def validate_aliases(plan: dict) -> dict:
@@ -57,8 +121,7 @@ def validate_aliases(plan: dict) -> dict:
     aliases = plan.get('aliases', {})
     if not isinstance(aliases, dict):
         raise ValueError('native plan storage aliases must be a mapping')
-    captured = {key: value for key, value in plan.items() if key not in ('aliases', 'optimization', 'storage')}
-    expected = optimize_plan(captured).get('aliases', {})
+    expected = _derive_views(plan)
     if aliases and aliases != expected:
         raise ValueError('native plan storage aliases differ from the captured immutable views')
     return aliases

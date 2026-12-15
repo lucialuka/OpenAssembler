@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    if op == "linear_gather":
+        from .kernels_selected_linear import emit_selected_linear
+        return emit_selected_linear(inputs, output, attrs)
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
     if op in ("ce_rows", "ce_grad") and inputs and len(inputs[0].get("shape",[]))>=2 and inputs[0]["shape"][-1]>1024:
         return emit_wide_cross_entropy(op,inputs,output,attrs)
@@ -321,12 +324,17 @@ def prepare(plan):
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
         op = step.get('kernel')
-        if op in ('embedding','embedding_bag','gather'):
+        if op in ('embedding','embedding_bag','gather','linear_gather'):
             if op == 'gather':
                 from .kernels_indexing import gather_axis
                 source, index = step['inputs']
                 axis = gather_axis(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
                 upper = specs[source]['shape'][axis]
+            elif op == 'linear_gather':
+                if plan.get('math', 'fp32') != 'fp32':
+                    raise ValueError('selected linear requires FP32 model math')
+                index = step['inputs'][-1]
+                upper = specs[step['inputs'][1]]['shape'][0]
             else:
                 index = step['inputs'][0]
                 upper = specs[step['inputs'][-1]]['shape'][0]
