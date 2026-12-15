@@ -115,7 +115,7 @@ def storage_layout(plan: dict) -> dict:
         for name in [*step.get('inputs', []), step['output']]:
             touch(name, point)
     exposed = [*plan.get('outputs', []), *backward.get('grad_inputs', {}).values(),
-               *backward.get('grad_parameters', {}).values()]
+               *backward.get('grad_parameters', {}).values(), *plan.get('state_updates', {}).values()]
     for name in exposed:
         touch(name, end)
     for name in private:

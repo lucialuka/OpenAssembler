@@ -135,6 +135,24 @@ def test_commit_rng_failure_rolls_back_before_any_bindings_change(monkeypatch):
     unchanged(r,before)
 
 
+def test_checkpoint_stages_new_guarded_buffers_on_the_runtime_stream(tmp_path):
+    r = runtime()
+    r.plan['parameters'][1]['dtype'] = 'i64'
+    r.weights['b'] = torch.tensor([37], dtype=torch.int64)
+    path = tmp_path / 'checkpoint'
+    checkpoint.save_checkpoint(r, path, include_rng=False)
+    streams = []
+    r.torch.cuda = SimpleNamespace(current_stream=r.torch.cuda.current_stream,
+                                   device=lambda _: nullcontext(), stream=lambda _: nullcontext())
+    r._stream = SimpleNamespace(synchronize=lambda: streams.append('synchronized'))
+    r._context_scope = nullcontext
+    r._driver = SimpleNamespace(memset_async=lambda _, __, ___, stream: streams.append(stream))
+    staged = checkpoint.stage_checkpoint(r, path, restore_rng=False)
+    assert streams == [r._stream_id] * (2 * len(staged.guards)) + ['synchronized']
+    assert staged.weights['b'].dtype == torch.int64 and staged.weights['b'].item() == 37
+    assert staged.weights['b'].data_ptr() != r.weights['b'].data_ptr()
+
+
 def test_complete_checkpoint_preserves_owned_ieee_bits_including_nan_payloads(tmp_path):
     r=runtime()
     raw=torch.tensor([0x7fc00123,-0x3ffedd, -2147483648],dtype=torch.int32).view(torch.float32)

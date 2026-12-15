@@ -48,7 +48,7 @@ class TrainingReplay:
             with torch.no_grad():
                 # Initialize functions/workspaces on the caller's chosen stream;
                 # warm the forward path without changing parameters.
-                output = self.runtime.forward(self.inputs)
+                output = self.runtime.forward(self.inputs, _commit_state=False)
                 loss_name = self._plan.get('loss_output') or (next(iter(output)) if len(output) == 1 else None)
                 if loss_name is None:
                     raise ValueError('training replay requires one model output')
@@ -120,6 +120,8 @@ class TrainingReplay:
         with torch.cuda.device(runtime._device), runtime._context_scope():
             self._graph.replay()
         for name in self._plan['backward']['grad_parameters']:
+            torch.autograd.graph.increment_version(self._weights[name])
+        for name in self._plan.get('state_updates', {}):
             torch.autograd.graph.increment_version(self._weights[name])
         self._versions = {n: t._version for n, t in self._weights.items()}
         if owner is not None:

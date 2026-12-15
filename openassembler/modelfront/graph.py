@@ -142,6 +142,7 @@ def _make_oa_tracer(torch, example_inputs, root_module):
         def __init__(self, node, tracer, meta=None):
             super().__init__(node, tracer)
             self._oa_meta = meta
+            self._oa_tuple_meta = None
 
         def size(self, dim=None):
             if self._oa_meta is not None:
@@ -180,9 +181,15 @@ def _make_oa_tracer(torch, example_inputs, root_module):
         def __init__(self):
             super().__init__()
             self.record_stack_traces = True
+            self.proxy_buffer_attributes = True
             self._example_inputs = example_inputs
             self._placeholder_idx = 0
             self._meta_root = copy.deepcopy(root_module).to("meta")
+            for module in self._meta_root.modules():
+                if isinstance(module, torch.nn.modules.batchnorm._BatchNorm) and module.momentum is None:
+                    # Cumulative normalization reads the counter as a host int.
+                    # Its momentum does not affect the output shape or dtype.
+                    module.momentum = 0.1
 
         def is_leaf_module(self, m, module_qualified_name):
             if isinstance(m, torch.nn.MultiheadAttention):
@@ -430,7 +437,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         elif node.op == "call_method":
             supported = node.target in methods
         if not supported:
-            raise ModelGraphError(_node_error(node, f"unsupported native model node {node.format_node()}"))
+            reason = "unsupported native model node"
+            if (node.op == "call_method" and node.target.endswith("_") and isinstance(node.args[0], torch.fx.Node)
+                    and node.args[0].op == "get_attr"):
+                reason = "unsupported model state mutation in native model node"
+            raise ModelGraphError(_node_error(node, f"{reason} {node.format_node()}"))
     try:
         from torch.fx.passes.shape_prop import ShapeProp
         with torch.no_grad():
@@ -439,18 +450,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         # ShapeProp retains the failing node in its error. Its stack_trace now
         # also identifies the user's call site, including call_module nodes.
         raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
-    # Training-mode BatchNorm updates its running statistics while shapes propagate;
-    # the compiled step uses batch statistics and leaves those buffers alone.
-    statistics = {f"{prefix}.{stat}" if prefix else stat
-                  for prefix, layer in captured.named_modules()
-                  if isinstance(layer, torch.nn.modules.batchnorm._BatchNorm) and layer.training
-                  for stat in ("running_mean", "running_var", "num_batches_tracked")}
-    for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
-        if name in statistics:
-            continue
-        if name not in before_state or not torch.equal(value.detach(), before_state[name].to(value.dtype)):
-            raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
-
     plan = {"schema": 1, "arch": "sm_80", "math": math_mode, "inputs": [], "parameters": [],
             "buffers": {}, "steps": [], "outputs": [],
             "contract": {"backend": "openassembler-native", "device_compute": "OA-emitted SASS only",
@@ -468,6 +467,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     if autograd_functions:
         plan["autograd_functions"] = autograd_functions
     values, constants, aliases = {}, {}, {}
+    owned_buffers = dict(model.named_buffers(remove_duplicate=False))
+    state_versions = {}
     trainable = set()
     reserved_names = {node.name for node in traced.graph.nodes}
     serial = 0
@@ -584,7 +585,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
 
     def resolve(value):
         if isinstance(value, torch.fx.Node):
-            return values.get(value, constants.get(value))
+            resolved = values.get(value, constants.get(value))
+            if isinstance(resolved, str):
+                return state_versions.get(resolved, resolved)
+            return resolved
         if isinstance(value, (tuple, list)):
             return type(value)(resolve(x) for x in value)
         return value
@@ -713,14 +717,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         total = emit("sum_to", [x], fresh(label + "_sum", kept))
         return emit("mul", [total], fresh(label + "_mean", kept), {"scalar": 1.0 / count})
 
-    def normalized(x, kept, eps, label, *, centre=True):
+    def normalized(x, kept, eps, label, *, centre=True, update_statistics=None):
         """(x - mean) * rsqrt(mean((x - mean)^2) + eps) over the axes where kept is 1
         (RMS form when centre is False); every step has a native derivative."""
         xs = plan["buffers"][x]["shape"]
         if centre:
-            shift = emit("mul", [mean_to(x, kept, label)], fresh(label + "_shift", kept), {"scalar": -1.0})
+            mean = mean_to(x, kept, label)
+            shift = emit("mul", [mean], fresh(label + "_shift", kept), {"scalar": -1.0})
             x = emit("broadcast_add", [x, shift], fresh(label + "_centered", xs))
         variance = mean_to(emit("mul", [x, x], fresh(label + "_square", xs)), kept, label + "_variance")
+        if update_statistics is not None:
+            update_statistics(mean, variance)
         inverse = emit("rsqrt", [emit("add", [variance], fresh(label + "_eps", kept), {"scalar": float(eps)})],
                        fresh(label + "_inverse", kept))
         return emit("broadcast_mul", [x, inverse], fresh(label + "_normalized", xs))
@@ -736,6 +743,52 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if bias is not None:
             y = emit("broadcast_add", [y, view([bias], fresh(label + "_bias", shape))], fresh(label + "_shifted", ys))
         return y
+
+    def batch_norm_updates(node, module, get, channels, samples):
+        if module is not None:
+            if not module.training or not module.track_running_stats:
+                return None
+            targets = [node.target + "." + key for key in ("running_mean", "running_var", "num_batches_tracked")]
+            momentum = module.momentum
+        else:
+            stats = [get(i, key) for i, key in ((1, "running_mean"), (2, "running_var"))]
+            if stats == [None, None]:
+                return None
+            if any(not isinstance(stat, torch.fx.Node) or stat.op != "get_attr" for stat in stats):
+                fail(node, "training BatchNorm needs running statistics in registered model buffers")
+            targets = [stat.target for stat in stats]
+            momentum = resolve(get(6, "momentum", 0.1))
+            if momentum is None:
+                fail(node, "functional BatchNorm needs a static numeric momentum")
+        if samples < 2 or not (momentum is None or type(momentum) in (float, int) and math.isfinite(momentum)):
+            fail(node, "BatchNorm running updates need at least two samples per channel and finite momentum")
+        specs = [([channels], "f32"), ([channels], "f32"), ([], "i64")]
+        for target, (dims, dtype) in zip(targets, specs):
+            value = owned_buffers.get(target)
+            if (value is None or list(value.shape) != dims
+                    or value.dtype != {"f32": torch.float32, "i64": torch.int64}[dtype]):
+                fail(node, f"BatchNorm running state {target!r} must be a registered {dtype} buffer of shape {dims}")
+        mean_state, var_state, *counter = [parameter(target, node) for target in targets]
+        if len(set([mean_state, var_state, *counter])) != len(targets):
+            fail(node, "BatchNorm running mean, variance and count require separate buffers")
+
+        def update(batch_mean, batch_var):
+            count = []
+            if counter:
+                name, = counter
+                next_count = emit("batch_norm_counter", [state_versions.get(name, name)],
+                                  fresh("bn_count", [], dtype="i64"))
+                state_versions[name] = next_count
+                if momentum is None:
+                    count.append(next_count)
+            for name, value, correction in ((mean_state, batch_mean, 1.0),
+                                            (var_state, batch_var, samples / (samples - 1))):
+                vector = view([value], fresh("bn_stat", [channels]))
+                state_versions[name] = emit("batch_norm_running", [state_versions.get(name, name), vector, *count],
+                                            fresh("bn_running", [channels]),
+                                            {"momentum": momentum, "correction": correction})
+
+        return update
 
     def lower_convolution(op, node, module, dims, name):
         rank = 1 if op.endswith("1d") else 2
@@ -910,16 +963,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             y = view([y], fresh(op + "_restored", xs))
             y = affine(y, weight, bias, [1, xs[1]] + [1] * (len(xs) - 2), op)
         elif op == "batch_norm":
-            if len(xs) < 2 or len(xs) > 4:
-                fail(node, "training-mode BatchNorm needs [N, C, ...] input of rank 2 to 4")
+            if len(xs) < 2 or len(xs) > 5:
+                fail(node, "training-mode BatchNorm needs [N, C, ...] input of rank 2 to 5")
             weight = state("weight") if module is not None else (tensor(get(3, "weight"), node) if get(3, "weight") is not None else None)
             bias = state("bias") if module is not None else (tensor(get(4, "bias"), node) if get(4, "bias") is not None else None)
             eps = module.eps if module is not None else resolve(get(7, "eps", 1e-5))
-            plan.setdefault("notes", []).append(
-                f"{node.name}: training-mode BatchNorm normalizes with batch statistics; its running mean/variance "
-                "are not updated by the compiled step")
             kept = [1, xs[1]] + [1] * (len(xs) - 2)
-            y = affine(normalized(x, kept, eps, "bn"), weight, bias, kept, "bn")
+            update = batch_norm_updates(node, module, get, xs[1], math.prod(xs) // xs[1])
+            y = affine(normalized(x, kept, eps, "bn", update_statistics=update), weight, bias, kept, "bn")
         if plan["buffers"][y]["shape"] != list(dims):
             return view([y], name)
         emit("copy", [y], name)
@@ -1420,7 +1471,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             values[node] = lower_convolution(op, node, module, dims, name)
             continue
         if op in ("rms_norm", "group_norm", "instance_norm") or (
-                op == "batch_norm" and (module.training if module is not None
+                op == "batch_norm" and ((module.training or not module.track_running_stats) if module is not None
                                         else resolve(node.args[5] if len(node.args) > 5 else node.kwargs.get("training", False)))):
             values[node] = lower_layer(op, node, module, dims, name)
             continue
@@ -1900,6 +1951,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     affine_targets = [node.target + "." + n if module.affine else None for n in ("weight", "bias")]
                     epsilon = module.eps
                     mean, var = [parameter(t, node) if s is not None else None for t, s in zip(targets, stats)]
+                    mean, var = [state_versions.get(stat, stat) for stat in (mean, var)]
                     weight, bias = [parameter(t, node) if t else None for t in affine_targets]
                 else:
                     mean, var = [tensor(get(i, k), node) if get(i, k) is not None else None
@@ -1908,8 +1960,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                                     for i, k in ((3, "weight"), (4, "bias"))]
                     training, epsilon = resolve(get(5, "training", False)), scalar(get(7, "eps", 1e-5), node)
                 if training or mean is None or var is None or len(xs) < 2:
-                    fail(node, "BatchNorm is supported in eval mode with running statistics "
-                               "(training-mode batch statistics and running-stat updates are not lowered yet)")
+                    fail(node, "eval BatchNorm needs running mean and variance and rank-two or higher input")
                 channel = [1, xs[1]] + [1] * (len(xs) - 2)
                 as_channel = lambda value, stem: view([value], fresh(stem, channel))
                 inverse = emit("rsqrt", [emit("add", [as_channel(var, "bn_var")], fresh("bn_var_eps", channel),
@@ -2042,13 +2093,37 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         plan["loss_output"] = items[output_index]["tensor"]
     elif len(plan["outputs"]) == 1:
         plan["loss_output"] = plan["outputs"][0]
+    if state_versions:
+        plan["state_updates"] = state_versions
+        # A derivative may need an earlier read of a running buffer after the
+        # live buffer has advanced. Preserve such reads in this forward tape.
+        state_ops = {"batch_norm_running", "batch_norm_counter"}
+        read = {name for step in plan["steps"] if step["kernel"] not in state_ops for name in step["inputs"]}
+        snapshots, copies = {}, []
+        for name in state_versions:
+            if name in read:
+                spec = plan["buffers"][name]
+                snapshot = fresh("state_snapshot", spec["shape"], dtype=spec["dtype"])
+                snapshots[name] = snapshot
+                copies.append({"kernel": "copy", "inputs": [name], "output": snapshot, "attrs": {}})
+        for step in plan["steps"]:
+            if step["kernel"] not in state_ops:
+                step["inputs"] = [snapshots.get(name, name) for name in step["inputs"]]
+        plan["steps"][:0] = copies
+    updated = {id(owned_buffers[spec["target"]]) for spec in plan["parameters"] if spec["name"] in state_versions}
+    for name, value in [*captured.named_parameters(), *captured.named_buffers()]:
+        if id(owned_buffers.get(name)) in updated:
+            continue
+        if name not in before_state or not torch.equal(value.detach(), before_state[name].to(value.dtype)):
+            raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
     _differentiate(plan, trainable)
     return plan
 
 
 _MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill", "logical_not", "logical_and",
                        "logical_or", "sin", "cos", "zeros_like", "ones_like", "full_like"})
-_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast"})
+_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast",
+                          "batch_norm_running"})
 
 UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
                              "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
@@ -2084,9 +2159,11 @@ def _differentiate(plan, trainable):
             grads[name] = value
 
     def convolution_weight_gradient(gradient, image, shape, attrs):
-        from .kernels_conv import weight_gradient_splits
+        from .kernels_conv import weight_gradient_policy
 
-        splits = weight_gradient_splits(plan["buffers"][gradient]["shape"], shape, attrs.get("groups", 1))
+        splits, tile = weight_gradient_policy(plan["buffers"][gradient]["shape"], shape, attrs.get("groups", 1))
+        if tile is not None:
+            attrs = {**attrs, "gradient_tile": tile}
         if splits == 1:
             return emit("conv2d_dw", [gradient, image], shape, attrs)
         partials = emit("conv2d_dw", [gradient, image], [splits, *shape], {**attrs, "splits": splits})
@@ -2116,7 +2193,11 @@ def _differentiate(plan, trainable):
             accumulate(args[1], emit("bmm_dw", [dy, args[0]], shapes[1]))
         elif op == "conv2d":
             attrs = {key: value for key, value in attrs.items() if key != "forward_tile"}
-            accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], attrs))
+            from .kernels_conv import input_gradient_tile
+
+            tile = input_gradient_tile(shapes[1], shapes[0], attrs)
+            dx_attrs = attrs if tile is None else {**attrs, "gradient_tile": tile}
+            accumulate(args[0], emit("conv2d_dx", [dy, args[1]], shapes[0], dx_attrs))
             accumulate(args[1], convolution_weight_gradient(dy, args[0], shapes[1], attrs))
             if len(args) == 3:
                 reduced = emit("sum_to", [dy], [1, shapes[1][0], 1, 1])

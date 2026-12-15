@@ -232,7 +232,8 @@ def stage_checkpoint(runtime,path,*,device=None,restore_rng=True):
         raise ValueError('checkpoint device differs from initialized runtime')
     # Reuse the runtime's guarded allocator on a separate ownership ledger.
     from .runtime import Runtime
-    staged=SimpleNamespace(torch=torch,_device=runtime._device,_driver=runtime._driver,_allocations=[],_guards=[])
+    staged=SimpleNamespace(torch=torch,_device=runtime._device,_driver=runtime._driver,
+                           _stream_id=runtime._stream_id,_allocations=[],_guards=[])
     dtype_str={torch.float32:'f32',torch.int64:'i64',torch.bool:'bool'}
     def allocate(value):
         tensor=Runtime._allocate(staged,list(value.shape),dtype=dtype_str[value.dtype]);tensor.copy_(value);return tensor

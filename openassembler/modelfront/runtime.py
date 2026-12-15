@@ -244,7 +244,9 @@ class Runtime:
         self._tensor_bindings = {}
         self._packed_ready = set()
         self._tensor_schedule = None
-        self._external_names = [s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])]
+        self._state_updates = self.plan.get("state_updates", {})
+        self._external_names = [s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])
+                                if s["name"] not in self._state_updates]
         self._external_names += [name for name in self.plan.get("outputs", []) if name not in self._external_names]
         self._prepared = {}
         self._checked = {}
@@ -670,7 +672,15 @@ class Runtime:
                 else:
                     self._launch(self.kernels[step["entry"]], [values[x] for x in step["inputs"]], values[step["output"]])
 
-    def forward(self, inputs, parameters=None, *, require_tape=False):
+    def _commit_state(self, values):
+        if not self._state_updates:
+            return
+        with self._launching("state"):
+            self._run("state", values)
+        for name in self._state_updates:
+            self.torch.autograd.graph.increment_version(values[name])
+
+    def forward(self, inputs, parameters=None, *, require_tape=False, _commit_state=True):
         if self._tape is not None:
             raise RuntimeError("native runtime has an outstanding backward tape; finish backward or discard_tape first")
         if parameters is not None:
@@ -736,6 +746,8 @@ class Runtime:
             externals = {s["name"] for s in self.plan.get("inputs", []) + self.plan.get("parameters", [])}
             self._fast_forward = (key, graph, {k: v for k, v in values.items() if k not in externals},
                                   list(self.launches)) if (graph is not None and not self._has_rng_steps) else None
+        if _commit_state:
+            self._commit_state(values)
         self._last = values
         self._forward_epoch += 1
         # Inputs, weights and returned outputs are the tensors user code can
@@ -991,7 +1003,7 @@ class Runtime:
         if training:
             values = dict(inputs)
             values[training["target"]] = target
-            outputs = self.forward(values, require_tape=True)
+            outputs = self.forward(values, require_tape=True, _commit_state=False)
             loss_name = training["loss_output"]
             # A model output can remain exposed for diagnostics, but only the
             # scalar loss seeds its compiled backward graph.
@@ -1012,7 +1024,7 @@ class Runtime:
             input_values=inputs.values() if isinstance(inputs,dict) else inputs
             if any(value.device != target.device for value in input_values):
                 raise ValueError("target and model inputs must share the CUDA device")
-            outputs = self.forward(inputs, require_tape=True)
+            outputs = self.forward(inputs, require_tape=True, _commit_state=False)
             prediction = outputs[name]
             scratch = self._training[name]
             with self._launching():
@@ -1046,6 +1058,7 @@ class Runtime:
             gradients = self.backward({name: scratch["seed"]}, zero_missing=(len(self.plan.get("outputs", [])) > 1))
             loss, rate = scratch["loss"], 0.01 if lr is None else lr
         self.update(rate)
+        self._commit_state(self._last)
         return {"loss": loss, "outputs": outputs, "prediction": prediction, "gradients": gradients}
 
     def close(self):

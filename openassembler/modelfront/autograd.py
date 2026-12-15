@@ -42,7 +42,11 @@ class _NativeCall(torch.autograd.Function):
         ctx.runtime = runtime
         ctx.owner = owner
         ctx.set_materialize_grads(False)
-        ctx.save_for_backward(*tensors)  # preserve PyTorch's in-place version checks
+        # Mutable buffers used by derivatives are snapshotted by the plan.
+        # A second forward can advance BatchNorm statistics before backward.
+        mutable = owner.plan.get("state_updates", {})
+        ctx.save_for_backward(*inputs, *(tensor for name, tensor in zip(owner._state_names, states)
+                                         if name not in mutable))
         return tuple(values[name] for name in owner.plan["outputs"])
 
     @staticmethod

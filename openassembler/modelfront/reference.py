@@ -188,6 +188,13 @@ class CPUReference:
                     result[index] = xs[0]
             elif op == "copy":
                 result = xs[0].reshape(dims).contiguous().clone()
+            elif op == "batch_norm_counter":
+                result = xs[0] + 1
+            elif op == "batch_norm_running":
+                momentum = attrs["momentum"]
+                if momentum is None:
+                    momentum = 1 / int(xs[2])
+                result = xs[0] * (1 - momentum) + (xs[1] * attrs["correction"]) * momentum
             elif op == "transpose2d":
                 result = xs[0].t().contiguous()
             elif op == "permute":
@@ -292,6 +299,8 @@ class CPUReference:
                           **{s["name"]: self._check(inputs[s["name"]], s, allow_ragged_1d=s["name"] in ragged_indices)
                              for s in self.plan["inputs"]}}
             self._steps(self.plan["steps"])
+            for name, updated in self.plan.get("state_updates", {}).items():
+                self.weights[name].copy_(self.state[updated])
         return {name: self.state[name] for name in self.plan["outputs"]}
 
     def backward(self, seeds=None, *, zero_missing=False):

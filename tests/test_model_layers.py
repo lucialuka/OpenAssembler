@@ -6,6 +6,7 @@ plan interpreter and compared with PyTorch, forward and backward."""
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -13,7 +14,7 @@ torch = pytest.importorskip("torch")
 from torch import nn  # noqa: E402
 
 from openassembler.modelfront.graph import ModelGraphError, capture_model, extract_weights  # noqa: E402
-from openassembler.modelfront.kernels import prepare  # noqa: E402
+from openassembler.modelfront.kernels import canonical, prepare  # noqa: E402
 from openassembler.modelfront.optimization import optimize_plan  # noqa: E402
 from openassembler.modelfront.reference import CPUReference  # noqa: E402
 
@@ -56,11 +57,68 @@ def test_norm_layers_and_convolutions():
             return self.rms(h.reshape(2, 4, 16))
 
     plan = check(Net().train(), torch.randn(2, 3, 16))
-    assert any("BatchNorm" in note for note in plan["notes"])
+    assert set(plan["state_updates"]) == {
+        "parameter:batch.running_mean", "parameter:batch.running_var", "parameter:batch.num_batches_tracked"
+    }
     assert [step["attrs"].get("groups") for step in plan["steps"] if step["kernel"] == "conv2d"] == [None, 8, 2]
     assert [step["attrs"]["groups"] for step in plan["backward"]["steps"]
             if step["kernel"] == "conv2d_dw" and "groups" in step["attrs"]] == [2, 8]
     assert sum(step["kernel"] == "layernorm" for step in plan["steps"]) == 2
+
+
+@pytest.mark.parametrize("momentum", [0.0, 0.2, None])
+def test_running_batch_norm_matches_pytorch_over_repeated_calls(momentum):
+    class Network(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.norm = nn.BatchNorm2d(4, momentum=momentum)
+            self.norm.num_batches_tracked.fill_(3)
+            self.norm.running_mean.fill_(0.3)
+            self.norm.running_var.fill_(1.25)
+
+        def forward(self, x):
+            early = x * self.norm.running_mean.reshape(1, 4, 1, 1)
+            y = self.norm(x)
+            return self.norm(y + early)
+
+    model = Network()
+    initial = {name: value.clone() for name, value in model.named_buffers()}
+    x = torch.linspace(-2, 3, 96).reshape(2, 4, 3, 4)
+    plan = optimize_plan(capture_model(model, x), reuse_storage=True)
+    _, steps, _ = prepare(plan)
+    assert prepare(json.loads(canonical(plan)))[1] == steps
+    assert sum(step["phase"] == "state" for step in steps) == 3
+    for name, before in initial.items():
+        assert torch.equal(dict(model.named_buffers())[name], before)
+    reference = CPUReference(plan, extract_weights(model, plan))
+    for shift in (0.0, -0.7, 1.5):
+        sample = (x + shift).requires_grad_()
+        output = model(sample)
+        got = reference.forward([sample])[plan["outputs"][0]]
+        torch.testing.assert_close(got, output, atol=1e-5, rtol=1e-4)
+        seed = (sample.detach() + 0.1).contiguous()
+        output.backward(seed)
+        grads = reference.backward({plan["outputs"][0]: seed})
+        torch.testing.assert_close(grads["inputs"][plan["inputs"][0]["name"]], sample.grad,
+                                   atol=1e-5, rtol=1e-4)
+        for name, expected in model.named_buffers():
+            torch.testing.assert_close(reference.weights[f"parameter:{name}"], expected, atol=1e-6, rtol=1e-5)
+
+
+def test_functional_batch_norm_uses_latest_running_state_for_eval():
+    class Network(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("mean", torch.zeros(2))
+            self.register_buffer("var", torch.ones(2))
+            self.without_stats = nn.BatchNorm1d(2, track_running_stats=False).eval()
+
+        def forward(self, x):
+            x = self.without_stats(x)
+            first = torch.nn.functional.batch_norm(x + 1, self.mean, self.var, training=True, momentum=0.4)
+            return torch.nn.functional.batch_norm(first, self.mean, self.var, training=False)
+
+    check(Network(), torch.tensor([[1., 2.], [0., 7.], [3., -2.], [6., 4.]]))
 
 
 def test_functional_forms():

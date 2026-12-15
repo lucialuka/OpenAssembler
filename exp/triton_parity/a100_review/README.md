@@ -5,6 +5,8 @@ results are local files in the `openassembler_performance_benchmark` worktree.
 The reviewed files include `exp/full_ml_benchmark/repo_audit.md`,
 `results/repos/repos_results.json`, `results/repos/processes_results.json`,
 `results/ops/summary.json` and the prototypes in `exp/perf_research/`.
+The [ten-repository runner and its model fixtures](../../full_ml_benchmark/README.md)
+are now available from `main`.
 
 The repository sweep used an A100-SXM4-40GB, CUDA 13.0, PyTorch 2.14.1+cu130 and
 Triton 3.8.0. It used FP32 with TF32 disabled. It records cold-compile measurements
@@ -325,6 +327,28 @@ For `512×4096×1024` it took 213.5 µs versus 386.6 µs for OA FP32 in that run
 For `512×1024×4096`, 374 output elements on random inputs failed the FP32
 check (`rtol=1e-4`, `atol=1e-5`). The FP32 route retains ordered FP32 FMA.
 [Raw samples, trace results and numerical checks](dense-fp32-results.json)
+
+## Convolution gradients
+
+The compiler records a tile choice in new plans for selected large FP32
+input and weight gradients. The input gradient keeps the original ordered
+FP32 products. The weight-gradient policy splits the spatial and batch
+reduction into shorter chunks and then sums the partial results in a fixed
+order. For selected depthwise layers, each thread computes one input-gradient
+pixel. For their weight gradients, a block reduces one filter element over
+a chunk instead of padding the work to a matrix-multiply tile.
+
+The isolated benchmark compares the old policy, the selected policy, and
+cuDNN on the same A100. It checks both native versions against the PyTorch
+result and checks bitwise agreement for the input gradients. Weight-gradient
+timings include the final split reduction. Each number is a median of nine
+randomized CUDA-event samples, and each captured graph performs 16 calls
+with TF32 disabled.
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_conv_gradients.py \
+  --out /tmp/oa-conv-gradients.json
+```
 
 ## Scalar compile time
 

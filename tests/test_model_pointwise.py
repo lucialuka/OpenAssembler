@@ -189,4 +189,7 @@ def test_eval_batchnorm_and_pooling_cnn_matches_pytorch_forward_and_autograd():
 
 def test_training_mode_batchnorm_uses_batch_statistics():
     plan = capture_model(ConvNet(), (torch.randn(2, 3, 6, 7),))
-    assert any("batch statistics" in note for note in plan["notes"])
+    assert set(plan["state_updates"]) == {
+        f"parameter:{norm}.{stat}" for norm in ("norm", "norm1d")
+        for stat in ("running_mean", "running_var", "num_batches_tracked")
+    }

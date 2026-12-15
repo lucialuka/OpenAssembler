@@ -145,13 +145,13 @@ up to $2^{28}$ elements per tensor.
 | Family | Coverage |
 |---|---|
 | Matrix products | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches). Dense FP32 projections select a register tile at capture. Eligible layouts use vector loads for aligned pointers and scalar loads for unaligned contiguous views. |
-| Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch. Small depthwise filters use a direct spatial kernel. Backward includes split-K weight gradients. |
+| Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch. Small depthwise filters use a direct spatial kernel. Backward includes tiled dense gradients, split-K weight gradients, and direct depthwise gradients for selected shapes. |
 | Transposed convolution | `ConvTranspose1d`, `ConvTranspose2d`, `F.conv_transpose1d` and `F.conv_transpose2d` accept batched and unbatched FP32 input, groups, stride, dilation, numeric zero padding and static output padding. Modules accept a static `output_size`. Input, weight and bias gradients are available. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
 | Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
 | Comparisons, casts and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
-| Reductions and normalization | Static-axis `sum`/`mean`; last-axis softmax and affine LayerNorm of any width; `RMSNorm`, `GroupNorm`, `InstanceNorm` (input statistics) and `BatchNorm1d/2d` (eval mode with running statistics; training mode with batch statistics, running statistics not updated), modules and functional forms. |
+| Reductions and normalization | Static-axis `sum`/`mean`, last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation. Module and functional forms are supported. |
 | Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean broadcast mask or causal, any sequence length, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
@@ -168,10 +168,25 @@ or `output_key` selecting the training loss tensor. Tensors created inside `forw
 is refused in training unless it is registered as a custom op (its backward would otherwise be
 ignored) or `autograd_functions = "differentiate"` is set.
 
+### BatchNorm running state
+
+Training uses the current batch's mean and biased variance to normalize
+activations. Layers with `track_running_stats=True` update the running mean,
+unbiased running variance, and `num_batches_tracked` on the device. Both fixed
+momentum and `momentum=None` (a cumulative average) are supported. Functional
+training calls can supply registered FP32 running mean and variance buffers
+with a fixed momentum. A layer with tracking disabled uses batch statistics
+in both modes.
+
+The saved plan fixes the training or evaluation mode at compile time. Native
+checkpoints include the running buffers and counters. To create an evaluation
+build from trained state, load that state into the original PyTorch model,
+call `eval()`, then compile the evaluation graph.
+
 Not yet supported: gather/scatter and advanced indexing, data-dependent control flow
 (`while` loops or tensor-value `if`), dynamic shapes per build, `nn.MultiheadAttention`
-`bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes, running-statistic updates for
-training BatchNorm, embedding padding/max-norm/sparse options, cross-entropy class weights or
+`bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes, arbitrary mutable buffers,
+embedding padding/max-norm/sparse options, cross-entropy class weights or
 other loss functions, parameter groups, and compute dtypes other than FP32 and the FP16 matrix
 mode.
 

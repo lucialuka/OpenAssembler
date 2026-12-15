@@ -19,6 +19,42 @@ def dense_forward_tile(batch, channels, pixels, reduction):
     return None
 
 
+def input_gradient_tile(weight_shape, image_shape, attrs):
+    batch, channels, h, w = image_shape
+    outputs, _, kh, kw = weight_shape
+    groups = attrs.get("groups", 1)
+    if (groups == channels == outputs and kh * kw <= 25 and attrs["stride"] == [1, 1]
+            and h * w >= 256):
+        return "depthwise"
+    if batch < 7 or h * w < 1024:
+        return None
+    if groups > 1:
+        return None
+    if kh == kw == 3 and channels <= 8 and 48 <= outputs <= 128:
+        return "32x64"
+    if kh == kw == 3 and 32 <= channels <= 128 and 48 <= outputs <= 128:
+        return "64x64"
+    if kh == kw == 1 and 32 <= channels <= 64 and 64 <= outputs <= 128:
+        return "64x32"
+    return None
+
+
+def weight_gradient_policy(gradient_shape, weight_shape, groups):
+    batch, outputs, h, w = gradient_shape
+    _, channels, kh, kw = weight_shape
+    terms = batch * h * w
+    if groups == outputs and channels == 1 and kh * kw <= 25 and terms >= 4096:
+        return min(32, terms // 4096), "depthwise"
+    if groups == 1 and batch >= 8 and terms >= 16384:
+        split_target = math.ceil(terms / 1024)
+        splits = min(64, 1 << (split_target - 1).bit_length())
+        if kh == kw == 3 and 48 <= channels <= 96 and 64 <= outputs <= 128:
+            return splits, "64x64"
+        if kh == kw == 1 and 32 <= channels <= 64 and 64 <= outputs <= 128:
+            return splits, "32x64"
+    return weight_gradient_splits(gradient_shape, weight_shape, groups), None
+
+
 def emit_conv_kernel(op, inputs, output, attrs=None):
     from .kernels import KernelSpec, canonical, shape_of
 
@@ -27,15 +63,17 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
     groups = attrs.pop("groups", 1)
     splits = attrs.pop("splits", 1) if op == "conv2d_dw" else 1
-    tile = attrs.pop("forward_tile", None) if op == "conv2d" else None
+    tile_attr = "forward_tile" if op == "conv2d" else "gradient_tile"
+    tile = attrs.pop(tile_attr, None)
     if op not in CONV_OPS or set(attrs) != {"stride", "padding", "dilation"}:
         raise ValueError("convolution requires a supported operator and static attributes")
     if type(splits) is not int or splits < 1:
         raise ValueError("conv2d_dw splits must be a positive integer")
     if type(groups) is not int or groups < 1:
         raise ValueError("convolution groups must be a positive integer")
-    if tile is not None and (groups != 1 or tile not in ("32x32", "64x64")):
-        raise ValueError("forward_tile requires dense convolution and a 32x32 or 64x64 tile")
+    dense_tiles = ("32x32", "64x64") if op == "conv2d" else ("32x32", "32x64", "64x32", "64x64")
+    if tile is not None and tile != "depthwise" and (groups != 1 or tile not in dense_tiles):
+        raise ValueError(f"{tile_attr} requires a supported dense convolution tile")
     if any(not isinstance(attrs[key], (tuple, list)) for key in ("stride", "padding", "dilation")):
         raise ValueError("convolution attributes must be integer pairs")
     stride, padding, dilation = (tuple(attrs[key]) for key in ("stride", "padding", "dilation"))
@@ -96,20 +134,30 @@ def emit_conv_kernel(op, inputs, output, attrs=None):
     if groups > 1:
         attrs["groups"] = groups
     if tile is not None:
-        attrs["forward_tile"] = tile
+        attrs[tile_attr] = tile
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
     name = "oa_conv_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     kernel = KernelSpec(name, op, shapes, out, attrs, (1, 1, 1), 1, "")
+    if tile == "depthwise":
+        if (op == "conv2d" or not groups == channels == output_channels or kh * kw > 25
+                or (op == "conv2d_dx" and stride != (1, 1))):
+            raise ValueError("direct depthwise gradients require one output per input channel and a small filter; "
+                             "the input gradient also needs unit stride")
+        return depthwise_weight_gradient(kernel, splits) if op == "conv2d_dw" else depthwise_forward(kernel, backward=True)
     if op == "conv2d" and groups > 1 and channels == groups and kh * kw <= 25:
         return depthwise_forward(kernel)
     return implicit_gemm(kernel, tile=tile)
 
 
-def depthwise_forward(kernel):
+def depthwise_forward(kernel, *, backward=False):
     """Map contiguous output pixels to lanes, with no shared-memory staging."""
     g = geometry(kernel)
     input_pixels = g["H"] * g["W"]
     output_pixels = g["OH"] * g["OW"]
+    if backward:
+        g = {**g, "H": g["OH"], "W": g["OW"], "OH": g["H"], "OW": g["W"],
+             "ph": -g["ph"], "pw": -g["pw"], "dh": -g["dh"], "dw": -g["dw"]}
+        input_pixels, output_pixels = output_pixels, input_pixels
     taps = g["KH"] * g["KW"]
     groups = g["groups"]
     multiplier = g["O"]
@@ -138,12 +186,12 @@ def depthwise_forward(kernel):
     for tap_x in range(g["KW"]):
         coordinate = P.fresh("r")
         P(f"add.u32 {coordinate},%r5,{tap_x*g['dw']};")
-        valid = _in_range(P, coordinate, g["W"]) if g["pw"] else None
+        valid = _in_range(P, coordinate, g["W"]) if backward or g["pw"] else None
         columns.append((coordinate, valid))
     for tap_y in range(g["KH"]):
         y = P.fresh("r")
         P(f"add.u32 {y},%r4,{tap_y*g['dh']};")
-        valid_y = _in_range(P, y, g["H"]) if g["ph"] else None
+        valid_y = _in_range(P, y, g["H"]) if backward or g["ph"] else None
         for tap_x, (x, valid_x) in enumerate(columns):
             P(f"mad.lo.u32 %r6,{y},{g['W']},{x}; mul.wide.u32 %rd5,%r6,4; add.u64 %rd5,%rd5,%rd3;",
               f"ld.global.f32 %f1,[%rd4+{(tap_y*g['KW']+tap_x)*4}];")
@@ -160,6 +208,57 @@ def depthwise_forward(kernel):
       "done: ret;", "}")
     return replace(kernel, ptx="\n".join(P.lines) + "\n",
                    grid=(-(-elements // threads), 1, 1), threads=threads)
+
+
+def depthwise_weight_gradient(kernel, splits):
+    """Each CTA reduces one filter element over a contiguous part of N*OH*OW."""
+    from .kernels_general import _warp_tree
+
+    g = geometry(kernel)
+    channels = g["groups"]
+    taps = g["KH"] * g["KW"]
+    output_pixels = g["OH"] * g["OW"]
+    terms = g["N"] * output_pixels
+    chunk = math.ceil(terms / splits)
+    elements = channels * taps
+    threads = 128
+    if splits > 65535 or max(splits * chunk, splits * elements, *(math.prod(s) for s in kernel.inputs)) >= 2**31:
+        raise ValueError("depthwise weight gradient exceeds its index domain")
+    P = _Ptx()
+    P(f".visible .entry {kernel.name}(.param .u64 a0,.param .u64 a1,.param .u64 output) {{",
+      ".reg .b32 %r<256>; .reg .b64 %rd<256>; .reg .f32 %f<4>; .reg .pred %p<128>;",
+      f".shared .align 4 .b8 partials[{threads // 32 * 4}];",
+      "ld.param.u64 %rd0,[a0]; ld.param.u64 %rd1,[a1]; ld.param.u64 %rd2,[output];",
+      "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mov.u32 %r2,%ctaid.y;",
+      f"mul.lo.u32 %r3,%r2,{chunk}; add.u32 %r4,%r3,{chunk}; min.u32 %r4,%r4,{terms};",
+      "add.u32 %r5,%r3,%r0; mov.f32 %f0,0f00000000;")
+    channel, tap = _divmod(P, "%r1", taps)
+    ky, kx = _divmod(P, tap or "0", g["KW"])
+    P(f"mad.lo.u32 %r6,{ky},{g['dh']},{-g['ph']};",
+      f"mad.lo.u32 %r7,{kx or '0'},{g['dw']},{-g['pw']};",
+      "accumulate:", "setp.ge.u32 %p0,%r5,%r4; @%p0 bra reduce;")
+    image, pixel = _divmod(P, "%r5", output_pixels)
+    y, x = _divmod(P, pixel or "0", g["OW"])
+    P(f"mad.lo.u32 %r8,{y},{g['sh']},%r6; mad.lo.u32 %r9,{x or '0'},{g['sw']},%r7;",
+      f"mad.lo.u32 %r10,{image},{channels},{channel};")
+    valid = _both(P, _in_range(P, "%r8", g["H"]), _in_range(P, "%r9", g["W"]))
+    P(f"@!{valid} bra next;",
+      f"mad.lo.u32 %r11,%r10,{output_pixels},{pixel or '0'};",
+      f"mad.lo.u32 %r12,%r10,{g['H']},%r8; mad.lo.u32 %r12,%r12,{g['W']},%r9;",
+      "mul.wide.u32 %rd3,%r11,4; add.u64 %rd3,%rd3,%rd0; ld.global.f32 %f1,[%rd3];",
+      "mul.wide.u32 %rd4,%r12,4; add.u64 %rd4,%rd4,%rd1; ld.global.f32 %f2,[%rd4];",
+      "fma.rn.f32 %f0,%f1,%f2,%f0;",
+      "next:", f"add.u32 %r5,%r5,{threads}; bra accumulate;", "reduce:")
+    _warp_tree(P.lines, "%f0", "%f1")
+    P("and.b32 %r13,%r0,31; shr.u32 %r14,%r0,5; mov.u32 %r15,partials;",
+      "mad.lo.u32 %r16,%r14,4,%r15; setp.eq.u32 %p1,%r13,0; @%p1 st.shared.f32 [%r16],%f0; bar.sync 0;",
+      "setp.ne.u32 %p1,%r14,0; @%p1 bra done;",
+      f"setp.lt.u32 %p1,%r13,{threads // 32}; mad.lo.u32 %r16,%r13,4,%r15; mov.f32 %f0,0f00000000;",
+      "@%p1 ld.shared.f32 %f0,[%r16];")
+    _warp_tree(P.lines, "%f0", "%f1")
+    P(f"mad.lo.u32 %r17,%r2,{elements},%r1; mul.wide.u32 %rd5,%r17,4; add.u64 %rd5,%rd5,%rd2;",
+      "setp.eq.u32 %p1,%r0,0; @%p1 st.global.f32 [%rd5],%f0;", "done: ret;", "}")
+    return replace(kernel, ptx="\n".join(P.lines) + "\n", grid=(elements, splits, 1), threads=threads)
 
 
 class _ConvInput(Gather):

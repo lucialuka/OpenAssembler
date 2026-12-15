@@ -42,6 +42,7 @@ def check_grouped_convolution(driver, root):
     cases = []
     for channels, outputs, groups, taps, stride, padding, dilation in (
             (6, 8, 2, 3, 2, 1, 1), (3, 6, 3, 3, 1, 2, 2), (48, 48, 48, 3, 1, 1, 1),
+            (7, 7, 7, 3, 1, 0, 2), (9, 9, 9, 3, 2, 1, 1),
             (6, 8, 2, 1, 1, 0, 1)):
         x = torch.randint(-2, 3, (2, channels, 9, 17)).float().requires_grad_()
         weight = torch.randint(-2, 3, (outputs, channels // groups, taps, taps)).float().requires_grad_()
@@ -57,6 +58,12 @@ def check_grouped_convolution(driver, root):
                                  {"shape": list(expected.shape)}, attrs)
             check(driver, root, kernel, inputs, expected)
             cases.append([op, list(x.shape), list(weight.shape), attrs])
+            if groups == channels == outputs and (op == 'conv2d_dw' or op == 'conv2d_dx' and stride == 1):
+                direct_attrs = {**attrs, "gradient_tile": "depthwise"}
+                direct = emit_kernel(op, [{"shape": list(t.shape)} for t in inputs],
+                                     {"shape": list(expected.shape)}, direct_attrs)
+                check(driver, root, direct, inputs, expected)
+                cases.append([op, list(x.shape), list(weight.shape), direct_attrs])
 
         # Each split owns a contiguous part of the N*OH*OW reduction.
         splits = 3
@@ -75,6 +82,12 @@ def check_grouped_convolution(driver, root):
                              {"shape": list(expected.shape)}, {**attrs, "splits": splits})
         check(driver, root, kernel, (dy, x), expected)
         cases.append(["conv2d_dw_split", list(x.shape), list(weight.shape), attrs])
+        if groups == channels == outputs:
+            direct_attrs = {**attrs, "gradient_tile": "depthwise", "splits": splits}
+            direct = emit_kernel("conv2d_dw", [{"shape": list(t.shape)} for t in (dy, x)],
+                                 {"shape": list(expected.shape)}, direct_attrs)
+            check(driver, root, direct, (dy, x), expected)
+            cases.append(["conv2d_dw_split", list(x.shape), list(weight.shape), direct_attrs])
     return cases
 
 

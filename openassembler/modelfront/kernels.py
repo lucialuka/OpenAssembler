@@ -88,6 +88,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     from .kernels_pool import POOL_OPS, emit_pool_kernel
     if op in POOL_OPS:
         return emit_pool_kernel(op, inputs, output, attrs)
+    from .kernels_state import STATE_OPS, emit_state_kernel
+    if op in STATE_OPS:
+        return emit_state_kernel(op, inputs, output, attrs)
     from .kernels_ragged import RAGGED_OPS, emit_ragged_kernel
     if op in RAGGED_OPS:
         return emit_ragged_kernel(op, inputs, output, attrs)
@@ -336,6 +339,12 @@ def prepare(plan):
     available = {s["name"] for s in plan.get("inputs", []) + plan.get("parameters", [])}
     steps = []
     kernels = {}
+    state_updates = plan.get("state_updates", {})
+    if not isinstance(state_updates, dict):
+        raise ValueError("native state updates must map owned buffers to forward values")
+    owned = {spec["name"] for spec in plan.get("parameters", [])
+             if spec.get("requires_grad") is False and spec["name"].startswith("parameter:")}
+    external = available.copy()
     for phase, raw_steps in (("forward", plan.get("steps", [])),
                              ("backward", plan.get("backward", {}).get("steps", []))):
         if phase == "backward":
@@ -372,8 +381,23 @@ def prepare(plan):
                 kernels[kernel.name] = kernel
                 steps.append({**step, "phase": phase, "entry": kernel.name})
             available.add(output)
-        if phase == "forward" and any(x not in available for x in plan.get("outputs", [])):
-            raise ValueError("native plan output is not defined")
+        if phase == "forward":
+            if any(x not in available for x in plan.get("outputs", [])):
+                raise ValueError("native plan output is not defined")
+            if any(name not in owned or not isinstance(value, str) or value not in available - external
+                   for name, value in state_updates.items()):
+                raise ValueError("native state updates need owned buffers and distinct forward values")
+    if state_updates:
+        from .kernels_semantics import STATUS_OPS
+        checked = plan.get("loss") == "cross_entropy" or any(k.op in STATUS_OPS for k in kernels.values())
+        op = "state_commit_checked" if checked else "copy"
+        for name, value in sorted(state_updates.items()):
+            kinds = ("f32", "i64")
+            if shape_of(specs[name], dtypes=kinds) != shape_of(specs[value], dtypes=kinds):
+                raise ValueError("native state updates must preserve tensor shape")
+            kernel = emit_kernel(op, [specs[value]], specs[name])
+            kernels[kernel.name] = kernel
+            steps.append({"kernel": op, "phase": "state", "entry": kernel.name, "inputs": [value], "output": name})
     backward = plan.get("backward", {})
     for output, seed in backward.get("seed_grads", {}).items():
         if output not in plan.get("outputs", []) or seed not in specs or shape_of(specs[output]) != shape_of(specs[seed]):

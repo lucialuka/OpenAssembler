@@ -183,3 +183,36 @@ def test_zero_toml_transposed_convolution_training_on_a100(tmp_path):
         checks = [check["name"] for check in record["checks"]]
         assert any("/input_gradient/" in check for check in checks)
         assert any("/gradient/" in check and "up.weight" in check for check in checks)
+
+
+def test_zero_toml_batch_norm_updates_running_state_on_a100(tmp_path):
+    repo = tmp_path / "batch_norm"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.norm = torch.nn.BatchNorm2d(4, momentum=None)\n"
+        "        self.fixed = torch.nn.BatchNorm2d(4, momentum=0.25)\n"
+        "        self.register_buffer('mean', torch.zeros(4))\n"
+        "        self.register_buffer('var', torch.ones(4))\n"
+        "    def forward(self, x):\n"
+        "        x = self.norm(x + 0.5)\n"
+        "        x = self.norm(self.fixed(x) + x)\n"
+        "        return torch.nn.functional.batch_norm(x - 0.25, self.mean, self.var,\n"
+        "                                              training=True, momentum=0.4)\n"
+        "example_inputs = (torch.randn(2, 4, 9, 7),)\n"
+    )
+    out = tmp_path / "output"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--train", "--verify"]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    assert len(plan["state_updates"]) == 8
+    for name in ("model-build-report", "model-run"):
+        record = json.loads((out / f"{name}.json").read_text())
+        assert record["passed"] and record["verified"] and record["vendor_compute_launches"] == 0
+        checked = {entry["name"].split("/parameter/")[-1] for entry in record["checks"]
+                   if "/parameter/" in entry["name"] and entry["passed"]}
+        assert set(plan["state_updates"]) <= checked

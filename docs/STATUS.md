@@ -1,6 +1,6 @@
 # OpenAssembler status
 
-Last reviewed 2026-12-14. Target: NVIDIA A100 (SM80) only. Every launched GPU
+Last reviewed 2026-12-15. Target: NVIDIA A100 (SM80) only. Every launched GPU
 kernel is OpenAssembler-generated SASS; there is no Triton, Inductor, ptxas or
 cuBLAS fallback in the production route.
 
@@ -50,6 +50,15 @@ The follow-up large inference run passed all ten OpenAssembler correctness
 gates on Modal A100. All paired Inductor medians were lower. The new trace
 data locates the largest gaps in dense FP32 convolution and matrix products.
 [Large inference timings](../exp/triton_parity/a100_review/README.md#large-inference-suite)
+
+### Convolution gradients on A100
+
+For the large CNN Energy layer, the tuned FP32 weight gradient fell from
+878 µs to 423 µs, with cuDNN at 518 µs in the same test. The selected
+MobileNet depthwise input gradient fell from 735 µs to 49 µs. Large CNN Energy
+training fell from 4.26 ms in the prior sweep to 2.81 ms in the first gradient
+rerun, with Inductor at 1.71 ms. Strided stem gradients still trail cuDNN.
+[Kernel and training measurements](../exp/triton_parity/a100_review/README.md#convolution-gradients)
 
 ### Dense FP32 inference tuning
 
@@ -212,7 +221,8 @@ was unsupported then) and has now been verified across variable-length batches.
   incl. `inplace=True` SSA lowering, arithmetic with broadcasting and augmented
   ops, sin/cos, comparisons, casts, `where`, `masked_fill`, `tril`/`triu`, `F.pad`,
   `stack`/`repeat`/`repeat_interleave`, reductions, softmax,
-  LayerNorm/RMSNorm/GroupNorm/InstanceNorm, BatchNorm in eval and training mode,
+  LayerNorm/RMSNorm/GroupNorm/InstanceNorm, BatchNorm in eval and training mode
+  with running statistics,
   Dropout in eval or training via stateless Philox-4x32-10 `dropout = "rng"`,
   layout ops and `bool`/`i64` buffer slicing, embeddings, `EmbeddingBag`,
   `nn.MultiheadAttention`, SDPA with masked/causal/GQA, forward constants in
@@ -296,7 +306,7 @@ was unsupported then) and has now been verified across variable-length batches.
   [Compile samples](../exp/triton_parity/a100_review/compiler-timings.json)
 
 ### Model coverage
-- Running-statistic updates for training-mode BatchNorm.
+- General mutable buffers beyond the supported running state and RNG contracts.
 - General gather/scatter and advanced indexing; data-dependent control flow
   (`while` loops and runtime tensor-value `if`).
 - `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; non-constant
@@ -390,7 +400,7 @@ The original 51-item review is tracked in
 | G30 | Embedding-gradient and reduction scaling | Partial. Large dense bag gradients use tiled accumulation in token order. Larger vocabularies, long bags and skewed indices need additional dispatch evidence. |
 | G31 | Loss functions | Partial: MSE and N-D mean cross-entropy with `ignore_index` and `label_smoothing` |
 | G32 | Higher-order / external autograd | Open |
-| G33 | RNG, training dropout, mutable buffers | Partial: stateless Philox-4x32-10 `dropout = "rng"` supported (with checkpointing); training BatchNorm uses batch statistics (running statistics not updated) |
+| G33 | RNG, training dropout, mutable buffers | Partial. Training BatchNorm updates running mean, unbiased variance and batch count with fixed or cumulative momentum. Training dropout uses checkpointed Philox-4x32-10. General buffer mutation remains open. |
 | G34 | Optimizer families and options | Partial: SGD variants, Adam, AdamW, LR schedules; no parameter groups |
 | G35 | Complete application checkpoints | Partial: owned native program state |
 | G36 | Adaptive/indexed training under CUDA-graph replay | Partial: indexed and CE plans replay; non-default optimizers and ragged plans run direct |
@@ -400,14 +410,14 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 forward convolution and `Linear` plus wide eval normalization. Normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models; whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 forward convolution, its gradients, `Linear`, and wide eval normalization. Normalization fuses broadcast affine work. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
 | G50 | Independent test breadth | Partial. The selectable A100 gate covers nine zero-TOML runs, including replay with supplied masks and labels and training with transposed convolution. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, grouped, depthwise and split-K convolution, wide reductions and ragged gradients. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
-| G54 | Reproducible performance acceptance | Partial. The A100 convolution and [dense FP32 sweeps](../exp/triton_parity/a100_review/README.md#dense-fp32-kernels-and-model-rerun) have runnable timing code and raw samples. Extend this to a broader suite that preserves rejected cases and tracks cold compilation, warm wall time and kernel-only throughput separately. |
+| G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and retains failed cases, cold compile times and warm timings. The isolated [FP32 kernel sweeps](../exp/triton_parity/a100_review/README.md#dense-fp32-kernels-and-model-rerun) record raw samples. Add automated acceptance across matched Triton and Inductor optimization levels, transfer and serving workloads. |
 
 ### What needs to close for SM80 repository use
 
@@ -432,7 +442,7 @@ The original 51-item review is tracked in
    prefill at several context lengths and tail shapes.
 3. **Reduce repo adaptation.** Use representative batches to exercise
    unchanged repositories and prioritize model BF16/AMP, guarded multi-shape
-   specialization, advanced indexing and BatchNorm running-stat updates.
+   specialization and advanced indexing.
    Record the exact CLI flags, TOML entries or source edits each case needs.
 4. **Finish ragged performance and measure hardware coverage.** Add device
    validation for complete int64 offsets and indices, including empty and
