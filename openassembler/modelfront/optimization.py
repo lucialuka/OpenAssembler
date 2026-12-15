@@ -23,6 +23,7 @@ def _fuse_selected_linear(plan):
     exposed.update(backward.get("grad_parameters", {}).values())
     producers = {step["output"]: step for step in steps}
     removed = set()
+    shortlist_operands = set()
     from .kernels_selected_linear import selected_linear_policy
 
     def single_producer(name):
@@ -62,10 +63,64 @@ def _fuse_selected_linear(plan):
             continue
         gather.update(kernel="linear_gather", inputs=[*linear["inputs"], index], attrs=policy)
         removed.update(replaced)
+        shortlist_operands.update((("linear_dx", weight, index), ("linear_dw", source, index)))
     if removed:
         plan["steps"] = [step for step in steps if step["output"] not in removed]
         for name in removed:
             del specs[name]
+        _specialize_selected_linear_backward(backward, specs, shortlist_operands)
+
+
+def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
+    from .kernels_selected_backward import nonfinite_tile_shape, nonzero_row_shape, selected_gradient_policy
+
+    steps = backward.get("steps", [])
+    producers = {step["output"]: step for step in steps}
+    rewritten, flags, masks = [], {}, {}
+
+    def emit(op, operand, shape, dtype):
+        name = f"_oa_{op}_{len(rewritten)}"
+        while name in specs:
+            name += "_"
+        specs[name] = {"shape": list(shape), "dtype": dtype}
+        rewritten.append({"kernel": op, "inputs": [operand], "output": name, "attrs": {}})
+        return name
+
+    for step in steps:
+        op = step["kernel"]
+        if op not in ("linear_dx", "linear_dw"):
+            rewritten.append(step)
+            continue
+        gradient, operand = step["inputs"]
+        scatter = producers.get(gradient)
+        if scatter and scatter["kernel"] == "copy" and scatter.get("view") and not scatter["attrs"]:
+            scatter = producers.get(scatter["inputs"][0])
+        if not scatter or scatter["kernel"] != "gather_backward":
+            rewritten.append(step)
+            continue
+        _, index = scatter["inputs"]
+        dense_shape = specs[scatter["output"]]["shape"]
+        index_shape = specs[index]["shape"]
+        operand_shape = specs[operand]["shape"]
+        gradient_shape = specs[gradient]["shape"]
+        # A sum between the gather derivative and projection could introduce
+        # values outside the shortlist. A contiguous reshape preserves them.
+        if ((op, operand, index) in shortlist_operands
+                and scatter["attrs"]["dim"] == len(dense_shape) - 1
+                and dense_shape[:-1] == index_shape[:-1]
+                and gradient_shape == [math.prod(dense_shape[:-1]), dense_shape[-1]]
+                and selected_gradient_policy(op, gradient_shape, operand_shape, index_shape)):
+            if operand not in flags:
+                flags[operand] = emit("nonfinite_tiles", operand, nonfinite_tile_shape(operand_shape), "bool")
+            metadata = index
+            if op == "linear_dw":
+                if gradient not in masks:
+                    masks[gradient] = emit("nonzero_rows", gradient, nonzero_row_shape(gradient_shape), "i64")
+                metadata = masks[gradient]
+            step.update(kernel=f"{op}_selected", inputs=[gradient, operand, metadata, flags[operand]], attrs={})
+        rewritten.append(step)
+    if flags:
+        backward["steps"] = rewritten
 
 
 def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool = False) -> dict:

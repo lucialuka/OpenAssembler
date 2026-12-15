@@ -102,9 +102,20 @@ class CPUReference:
                 dense = torch.nn.functional.linear(xs[0], xs[1], bias)
                 rows = math.prod(dims[:-1])
                 result = dense[:rows].reshape(*dims[:-1], dense.shape[-1]).gather(-1, xs[-1])
-            elif op == "linear_dx":
+            elif op == "nonfinite_tiles":
+                from .kernels_selected_backward import NONFINITE_TILE_ELEMENTS
+
+                result = torch.stack([(~tile.isfinite()).any()
+                                      for tile in xs[0].flatten().split(NONFINITE_TILE_ELEMENTS)])
+            elif op == "nonzero_rows":
+                rows, width = xs[0].shape
+                groups = dims[0]
+                nonzero = torch.nn.functional.pad(xs[0] != 0, (0, 0, 0, groups * 32 - rows))
+                bits = (1 << torch.arange(32, dtype=torch.int64)).view(1, 32, 1)
+                result = (nonzero.reshape(groups, 32, width) * bits).sum(1)
+            elif op in ("linear_dx", "linear_dx_selected"):
                 result = self._matrix(xs[0], xs[1])
-            elif op == "linear_dw":
+            elif op in ("linear_dw", "linear_dw_selected"):
                 result = self._matrix(xs[0].t(), xs[1])
             elif op == "bmm":
                 result = self._matrix(xs[0], xs[1])

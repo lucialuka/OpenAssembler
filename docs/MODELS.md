@@ -160,11 +160,14 @@ up to $2^{28}$ elements per tensor.
 
 For large gather gradients with matching non-gather dimensions, the compiler
 can keep independent FP32 sums in shared memory. Last-axis gathers can use one
-block per row. Other axes can group eight contiguous output coordinates in a
-block and read contributions in groups of four before adding them in index
-order. Cropped shapes use the general kernel. The compiler records the chosen
-schedule in the model bundle.
-[A100 gather measurements](../exp/triton_parity/a100_review/README.md#middle-axis-gather-gradients)
+block per row. When there are at least 32 rows, at least 8,192 columns and four
+through 32 picks per row, each block zeros its output row and keeps only the
+picked indices and values in shared memory. The first pick for each output
+position owns the write and adds all matching contributions in index order.
+Other axes can group eight contiguous output coordinates in a block and read
+contributions in groups of four before adding them in index order. Cropped
+shapes use the general kernel. The bundle records the chosen schedule.
+[A100 gather measurements](../exp/triton_parity/a100_review/README.md#checked-gather-and-its-dense-gradient)
 
 An eligible FP32 `Linear` followed by a last-axis `gather` compiles as one
 selected projection. Write the normal PyTorch pair, such as
@@ -174,8 +177,26 @@ small enough for the measured kernel policy. Matching leading dimensions
 can pass through a contiguous view, so batched token and recommendation
 models can use the same path. The fused kernel checks the int64 indices,
 evaluates selected rows with FP32 accumulation, and adds the corresponding
-bias after each dot product. Training computes dense projection gradients.
+bias after each dot product.
 [A100 selected projection measurements](../exp/triton_parity/a100_review/README.md#selected-fp32-projection)
+
+For eligible FP32 training shapes, the compiler traces the gradient back to
+an uncropped gather derivative, including through a contiguous reshape. The
+input gradient visits unique class IDs in ascending order and reads the sum
+for each class from the gather gradient. The weight gradient builds a mask
+of nonzero gradient rows for each class and visits those rows in ascending
+order. It writes a dense weight gradient for the existing optimizer. Bias
+gradients keep the original reduction.
+
+On-device scans check the current weights and features for NaN and infinity
+on each backward pass. A kernel uses the dense reduction when its scanned
+operand contains a nonfinite value. It also uses that reduction when skipping
+zero terms could change the sign of an underflowed zero. The selected input
+gradient covers 32 through 512 input rows and the selected weight gradient
+covers 128 through 512 rows. Both schedules cover 4,096 through 32,768 output
+classes, 128 through 512 input features, and four through 32 picks per row.
+The model, indices and training command use the ordinary PyTorch interface.
+[A100 shortlist gradient measurements](../exp/triton_parity/a100_review/README.md#shortlist-training-on-a100)
 
 Capture uses a meta-backed FX tracer (`OAFxTracer`) that tracks concrete shapes and
 dtypes during tracing, so `x.size()`, `C // n_head`, buffer slicing (`self.bias[:, :, :T, :T]`),

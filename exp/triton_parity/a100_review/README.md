@@ -580,8 +580,7 @@ compiler can replace both forward steps with one kernel. The kernel stages
 selected weight rows in shared memory and accumulates each dot product in
 the same FP32 FMA order as the general projection. It checks indices before
 loading a weight row and applies the normal bias. The full forward logits
-tensor is removed from the compiled plan. Training computes dense input and
-weight gradients.
+tensor is removed from the compiled plan.
 
 The model compiler admits measured FP32 shapes with an input width from 128
 through 1,024 in multiples of 32, an output width of at least 512, and at
@@ -618,6 +617,69 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py --ind
   --out /tmp/oa-selected-linear.json
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py --inductor \
   --boundary-sweep --out /tmp/oa-selected-linear-boundary.json
+```
+
+## Shortlist training on A100
+
+The wide last-axis gather derivative retains the dense output buffer. Each
+block zeros one row, stages the selected gradient values and indices, and
+writes each selected destination once after summing duplicate contributions
+in pick order. It checks the full int64 index before using it. The schedule
+uses vector stores to zero rows whose length is a multiple of four and
+scalar stores for other widths.
+
+For eligible selected projections, the input-gradient kernel sorts each row's
+class IDs in shared memory and uses the existing gather gradient values.
+The FMA sequence follows the original ascending class order. The weight
+gradient uses one 32-bit occupancy mask per class and group of 32 input rows.
+It follows the original ascending row order and returns the full matrix.
+Separate on-device scans check current weights and features on each backward
+pass. Nonfinite operands and a possible change in the sign of zero trigger
+the dense reduction. These stages run on the same CUDA stream.
+
+The forward-and-backward run on A100 80 GB PCIe uses a supplied gradient and
+one duplicate class per row. The PyTorch and Inductor controls differentiate
+the original `Linear` followed by `gather` with `torch.func.vjp`. All 11 shapes
+passed the numerical comparison, and the OpenAssembler outputs and gradients
+matched the previous OpenAssembler bits. The `512×8192×512` case took
+279.30 µs, down from 1,716.22 µs, with Inductor at 807.04 µs. Isolated gather
+backward went from 168.45 to 20.35 µs. Including preprocessing, the input
+gradient went from 1,106.56 to 45.06 µs and the weight gradient from 421.76
+to 108.54 µs. The compiled forward and backward beat Inductor in eight of 11
+cases. The paths for widths 4,095 and 2,048 kept the standard dense
+derivatives under the current policy and trailed Inductor.
+
+The separate A100 SXM4 40 GB run captures the PyTorch model, builds an
+OpenAssembler bundle, and times `Runtime.train_step` with MSE and plain SGD.
+The controls compute the same loss, predictions, input and parameter
+gradients, and in-place updates. The checks compare the first step and the
+final weights after replay. Both runs use static shapes, FP32 with TF32
+disabled, and nine paired CUDA-event samples with eight calls per CUDA graph.
+
+| Rows × classes × features | Picks | OpenAssembler (µs) | PyTorch (µs) | Inductor (µs) |
+|---|---:|---:|---:|---:|
+| `512×8192×512` | 16 | 326.40 | 907.65 | 860.42 |
+| `128×8193×256` | 13 | 110.21 | 189.70 | 156.54 |
+| `256×16384×256` | 8 | 213.50 | 541.70 | 487.94 |
+| `128×32768×128` | 32 | 252.42 | 318.98 | 275.20 |
+| `32×8192×128` | 4 | 75.52 | 83.20 | 61.95 |
+| `256×7999×256` | 32 | 143.23 | 285.82 | 270.85 |
+| `512×4096×512` | 32 | 239.10 | 491.01 | 467.46 |
+
+The published compiler passed 5,744 local tests with 15 hardware-only skips.
+All 15 repository cases passed separately on Modal A100. The zero-TOML
+shortlist training case checks the actual input and parameter gradients and
+optimizer weights over three representative batches. Compute Sanitizer
+reported zero memory errors across 95 cases. Racecheck and Synccheck also
+passed the new gradient cases, including duplicate indices, partial tiles,
+and dense fallback for NaN and infinity.
+[Raw timings, dispatch choices, numerical checks and sanitizer evidence](shortlist-training-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py --inductor \
+  --out /tmp/oa-shortlist-backward.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py --inductor \
+  --sgd --out /tmp/oa-shortlist-sgd.json
 ```
 
 ## Scalar compile time

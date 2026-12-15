@@ -79,6 +79,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "linear_gather":
         from .kernels_selected_linear import emit_selected_linear
         return emit_selected_linear(inputs, output, attrs)
+    if op in ("nonfinite_tiles", "nonzero_rows", "linear_dx_selected", "linear_dw_selected"):
+        from .kernels_selected_backward import emit_selected_backward
+        return emit_selected_backward(op, inputs, output, attrs)
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
     if op in ("ce_rows", "ce_grad") and inputs and len(inputs[0].get("shape",[]))>=2 and inputs[0]["shape"][-1]>1024:
         return emit_wide_cross_entropy(op,inputs,output,attrs)

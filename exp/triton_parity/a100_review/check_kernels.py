@@ -13,7 +13,7 @@ from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
-def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None):
+def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None, equal_nan=False):
     if cubin is None:
         source = directory / (kernel.name + '.ptx')
         source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
@@ -47,7 +47,7 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
             if index_status is not None:
                 assert status.item() == index_status
                 status.zero_()
-            torch.testing.assert_close(actual.cpu(), expected, equal_nan=index_status == 1, **tolerance)
+            torch.testing.assert_close(actual.cpu(), expected, equal_nan=equal_nan or index_status == 1, **tolerance)
     finally:
         driver.unload(module)
 
@@ -165,6 +165,80 @@ def check_gather(driver, root):
     return cases
 
 
+def check_wide_gather(driver, root):
+    cases = []
+    for width in (8192, 8193):
+        shape = (4, 9, width)
+        index = torch.randint(width, (4, 9, 13))
+        seed = torch.randint(-8, 9, index.shape).float() / 8
+        index[0, 0, :5] = torch.tensor([width - 1, 1 << 32, width - 1, -(1 << 32), width - 1])
+        seed[0, 0, :5] = torch.tensor([1e20, 17, -1e20, 19, 1])
+        valid = (index >= 0) & (index < width)
+        expected = torch.zeros(shape).scatter_add_(-1, index.masked_fill(~valid, 0), seed.masked_fill(~valid, 0))
+        kernel = emit_kernel('gather_backward', [{'shape': list(index.shape)},
+                                                 {'shape': list(index.shape), 'dtype': 'i64'}],
+                             {'shape': shape}, {'dim': -1, 'wide_fiber': True})
+        check(driver, root, kernel, (seed, index), expected)
+        cases.append(['gather_backward_wide', list(shape), list(index.shape)])
+    return cases
+
+
+def check_selected_input_gradient(driver, root):
+    from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape
+
+    grad = torch.zeros(2, 1025)
+    grad[:, [1, 3, 5]] = 1
+    index = torch.tensor([[5, 3, 1, 1, 1 << 32], [3, 5, 1, -1, 5]])
+    weight = torch.zeros(1025, 5)
+    weight[[1, 3, 5], 0] = torch.tensor([1e20, -1e20, 1])
+    flags = torch.tensor([False, False])
+    flag_spec = {'shape': nonfinite_tile_shape(weight.shape), 'dtype': 'bool'}
+    weight_spec = {'shape': list(weight.shape)}
+    scan = emit_kernel('nonfinite_tiles', [weight_spec], flag_spec)
+    derivative = emit_kernel('linear_dx_selected', [{'shape': list(grad.shape)}, weight_spec,
+                                                     {'shape': list(index.shape), 'dtype': 'i64'}, flag_spec],
+                             {'shape': [2, 5]})
+    expected = torch.tensor([[1., 0., 0., 0., 0.]]).expand(2, 5).clone()
+    check(driver, root, scan, (weight,), flags)
+    check(driver, root, derivative, (grad, weight, index, flags), expected)
+    weight[-1, -2:] = torch.tensor([float('inf'), float('nan')])
+    flags[-1] = True
+    expected[:, -2:] = float('nan')
+    check(driver, root, scan, (weight,), flags)
+    check(driver, root, derivative, (grad, weight, index, flags), expected, equal_nan=True)
+    return [['nonfinite_tiles', 'finite'], ['linear_dx_selected', 'sparse'],
+            ['nonfinite_tiles', 'nonfinite tile tail'], ['linear_dx_selected', 'dense fallback']]
+
+
+def check_selected_weight_gradient(driver, root):
+    from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape, nonzero_row_shape
+
+    grad = torch.zeros(35, 5)
+    features = torch.zeros(35, 3)
+    grad[[1, 31, 34], 0] = 1
+    grad[34, 4] = 2
+    features[[1, 31, 34], 0] = torch.tensor([1e20, -1e20, 1])
+    flags = torch.tensor([False])
+    mask = torch.tensor([[2 + (1 << 31), 0, 0, 0, 0], [4, 0, 0, 0, 4]])
+    grad_spec, feature_spec = {'shape': list(grad.shape)}, {'shape': list(features.shape)}
+    mask_spec = {'shape': nonzero_row_shape(grad.shape), 'dtype': 'i64'}
+    flag_spec = {'shape': nonfinite_tile_shape(features.shape), 'dtype': 'bool'}
+    scan = emit_kernel('nonfinite_tiles', [feature_spec], flag_spec)
+    rows = emit_kernel('nonzero_rows', [grad_spec], mask_spec)
+    derivative = emit_kernel('linear_dw_selected', [grad_spec, feature_spec, mask_spec, flag_spec], {'shape': [5, 3]})
+    expected = torch.zeros(5, 3)
+    expected[0, 0], expected[-1, 0] = 1., 2.
+    check(driver, root, rows, (grad,), mask)
+    check(driver, root, derivative, (grad, features, mask, flags), expected)
+    features[33, -2:] = torch.tensor([float('inf'), float('nan')])
+    flags[0] = True
+    expected[:, -2:] = float('nan')
+    check(driver, root, scan, (features,), flags)
+    check(driver, root, derivative, (grad, features, mask, flags), expected, equal_nan=True)
+    return [['nonzero_rows', 'partial group'], ['linear_dw_selected', 'sparse'],
+            ['nonfinite_tiles', 'feature NaN and infinity'], ['linear_dw_selected', 'dense fallback']]
+
+
 def check_selected_linear(driver, root):
     data = torch.randint(-8, 9, (5, 64)).float() / 8
     weight = torch.randint(-8, 9, (17, 64)).float() / 8
@@ -217,7 +291,10 @@ def main():
             cases.append(['pack_bf16_rne', [3, 5], list(padded), transpose, tiled])
         cases.extend(check_bf16_tiles(driver, root))
         cases.extend(check_gather(driver, root))
+        cases.extend(check_wide_gather(driver, root))
         cases.extend(check_selected_linear(driver, root))
+        cases.extend(check_selected_input_gradient(driver, root))
+        cases.extend(check_selected_weight_gradient(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

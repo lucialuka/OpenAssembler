@@ -336,6 +336,8 @@ def test_zero_toml_gather_training_and_replay_on_a100(tmp_path, middle_axis):
 @pytest.mark.parametrize("training", [False, True], ids=["inference", "training"])
 def test_zero_toml_selected_projection_on_a100(tmp_path, training):
     np = pytest.importorskip("numpy")
+    width = 8193 if training else 1024
+    tokens = 32 if training else 9
     repo = tmp_path / "shortlist"
     repo.mkdir()
     (repo / "model.py").write_text(
@@ -343,14 +345,14 @@ def test_zero_toml_selected_projection_on_a100(tmp_path, training):
         "class Model(torch.nn.Module):\n"
         "    def __init__(self):\n"
         "        super().__init__()\n"
-        "        self.project = torch.nn.Linear(128, 1024)\n"
+        f"        self.project = torch.nn.Linear(128, {width})\n"
         "    def forward(self, features, index):\n"
         "        return self.project(features).gather(-1, index)\n"
     )
     examples = []
     for step in range(3):
-        x = ((np.arange(4 * 9 * 128).reshape(4, 9, 128) + step) % 17 - 8).astype(np.float32) / 64
-        index = ((np.arange(4 * 9 * 7).reshape(4, 9, 7) % 4) * 203 + step).astype(np.int64)
+        x = ((np.arange(4 * tokens * 128).reshape(4, tokens, 128) + step) % 17 - 8).astype(np.float32) / 64
+        index = ((np.arange(4 * tokens * 7).reshape(4, tokens, 7) % 4) * (width // 5) + step).astype(np.int64)
         extra = {"target": ((index % 9) - 4).astype(np.float32) / 16} if training else {}
         path = repo / f"batch{step}.npz"
         np.savez(path, input_0=x, input_1=index, **extra)
@@ -363,8 +365,13 @@ def test_zero_toml_selected_projection_on_a100(tmp_path, training):
     fused, = (step for step in plan["steps"] if step["kernel"] == "linear_gather")
     assert fused["attrs"]["whole_depth"] is True
     assert all(step["kernel"] != "linear" for step in plan["steps"])
-    assert not any(plan["buffers"][step["output"]]["shape"][-1] == 1024 for step in plan["steps"])
-    assert any(step["kernel"] == "gather_backward" for step in plan["backward"]["steps"])
+    assert not any(plan["buffers"][step["output"]]["shape"][-1] == width for step in plan["steps"])
+    scatter, = (step for step in plan["backward"]["steps"] if step["kernel"] == "gather_backward")
+    assert scatter["attrs"].get("wide_fiber", False) is training
+    backward_ops = [step["kernel"] for step in plan["backward"]["steps"]]
+    if training:
+        assert backward_ops.count("nonfinite_tiles") == 2
+        assert {"linear_dx_selected", "linear_dw_selected", "nonzero_rows"}.issubset(backward_ops)
     for name in ("model-build-report", "model-run"):
         report = json.loads((out / f"{name}.json").read_text())
         assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0

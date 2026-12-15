@@ -24,12 +24,14 @@ def gather_axis(source, indices, dim):
 
 
 def gather_backward_policy(source, indices, axis):
-    """Select the measured shared-memory policies for uncropped fibers."""
+    """Select a row or column schedule for uncropped fibers."""
     if source[:axis] != indices[:axis] or source[axis + 1:] != indices[axis + 1:]:
         return {}
     outer = math.prod(source[:axis])
     width, picks = source[axis], indices[axis]
     if axis == len(source) - 1:
+        if outer >= 32 and width >= 8192 and 4 <= picks <= 32:
+            return {"wide_fiber": True}
         if outer >= 32 and width * picks >= 8192 and width + 2 * picks <= 8192:
             return {"shared_fiber": True}
         return {}
@@ -104,6 +106,57 @@ def _gather_backward_rows(name, first, source, attrs):
         "}",
     ]
     return KernelSpec(name, "gather_backward", (first, first), source, attrs,
+                      (math.prod(source[:-1]), 1, 1), 128, "\n".join(lines) + "\n")
+
+
+def _gather_backward_wide_rows(name, indices, source, attrs):
+    """Initialize one row per CTA, then write each selected value once."""
+    width, picks = source[-1], indices[-1]
+    lines = [
+        f".visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 output) {{",
+        ".reg .b32 %r<12>; .reg .b64 %d<8>; .reg .f32 %f<3>; .reg .pred %p<4>;",
+        f".shared .align 4 .b8 ordered_index[{picks * 4}];",
+        f".shared .align 4 .b8 ordered_seed[{picks * 4}];",
+        "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[output];",
+        "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x;",
+        f"mul.lo.u32 %r2,%r1,{width}; mul.wide.u32 %d3,%r2,4; add.u64 %d2,%d2,%d3;",
+        "mov.u32 %r3,ordered_index; mov.u32 %r4,ordered_seed;",
+        f"setp.ge.u32 %p0,%r0,{picks}; @%p0 bra zero_start;",
+        f"mad.lo.u32 %r5,%r1,{picks},%r0;",
+        "mul.wide.u32 %d3,%r5,8; add.u64 %d3,%d1,%d3; ld.global.u64 %d4,[%d3];",
+        "mul.wide.u32 %d3,%r5,4; add.u64 %d3,%d0,%d3; ld.global.f32 %f0,[%d3];",
+        f"setp.lt.u64 %p1,%d4,{width}; cvt.u32.u64 %r6,%d4; selp.u32 %r6,%r6,{width},%p1;",
+        "mad.lo.u32 %r5,%r0,4,%r3; st.shared.u32 [%r5],%r6;",
+        "mad.lo.u32 %r5,%r0,4,%r4; st.shared.f32 [%r5],%f0;",
+        "zero_start: mov.u32 %r7,%r0; mov.u32 %r8,0;",
+    ]
+    if width % 4 == 0:
+        lines += [
+            f"zero: setp.ge.u32 %p2,%r7,{width // 4}; @%p2 bra ready;",
+            "mul.wide.u32 %d3,%r7,16; add.u64 %d3,%d2,%d3;",
+            "st.global.v4.u32 [%d3],{%r8,%r8,%r8,%r8};",
+        ]
+    else:
+        lines += [
+            f"zero: setp.ge.u32 %p2,%r7,{width}; @%p2 bra ready;",
+            "mul.wide.u32 %d3,%r7,4; add.u64 %d3,%d2,%d3; st.global.u32 [%d3],%r8;",
+        ]
+    lines += [
+        "add.u32 %r7,%r7,128; bra zero;",
+        "ready: bar.sync 0; @%p0 bra done; @!%p1 bra done;",
+        "mov.u32 %r7,0; mov.f32 %f1,0f00000000;",
+        # After the initialization barrier, a destination is owned by its
+        # first occurrence. Every owner sums matching seeds in picked order.
+        "sum: mad.lo.u32 %r5,%r7,4,%r3; ld.shared.u32 %r9,[%r5];",
+        "setp.ge.u32 %p3,%r7,%r0; setp.eq.u32 %p2,%r6,%r9;",
+        "@%p3 bra add_seed; @%p2 bra done; add_seed:",
+        "mad.lo.u32 %r5,%r7,4,%r4; @%p2 ld.shared.f32 %f2,[%r5];",
+        "@%p2 add.rn.f32 %f1,%f1,%f2;",
+        f"add.u32 %r7,%r7,1; setp.lt.u32 %p2,%r7,{picks}; @%p2 bra sum;",
+        "mul.wide.u32 %d3,%r6,4; add.u64 %d3,%d2,%d3; st.global.f32 [%d3],%f1;",
+        "done: ret;", "}",
+    ]
+    return KernelSpec(name, "gather_backward", (indices, indices), source, attrs,
                       (math.prod(source[:-1]), 1, 1), 128, "\n".join(lines) + "\n")
 
 
@@ -196,6 +249,7 @@ def _gather_backward_columns(name, indices, source, attrs):
 def emit_indexing_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
     shared = attrs.pop("shared_fiber", None)
+    wide = attrs.pop("wide_fiber", None)
     columns = attrs.pop("shared_columns", None)
     unroll = attrs.pop("column_unroll", None)
     if len(inputs) != 2 or set(attrs) != {"dim"}:
@@ -218,6 +272,11 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
                 or source[-1] + 2 * indices[-1] > 8192):
             raise ValueError("gather shared fibers need a final-axis gather with matching outer shapes and at most 32 KiB")
         attrs["shared_fiber"] = True
+    if wide is not None:
+        if (wide is not True or shared is not None or columns is not None or not backward
+                or axis != len(source) - 1 or source[:-1] != indices[:-1] or indices[-1] > 32):
+            raise ValueError("gather wide fibers need matching outer dimensions and at most 32 final-axis picks")
+        attrs["wide_fiber"] = True
     if columns is not None:
         if (shared is not None or not backward or type(columns) is not int or columns not in COLUMN_TILES
                 or axis == len(source) - 1
@@ -230,6 +289,8 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     name = "oa_model_" + hashlib.sha256(canonical([op, first, indices, out, attrs])).hexdigest()[:20]
     if shared:
         return _gather_backward_rows(name, first, out, attrs)
+    if wide:
+        return _gather_backward_wide_rows(name, first, out, attrs)
     if columns is not None:
         return _gather_backward_columns(name, first, out, attrs)
     params = ".param .u64 a0,.param .u64 a1,.param .u64 output"

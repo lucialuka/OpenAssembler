@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | The selected projection update passed 5,737 tests in the full local suite and 117 focused tests after final tuning. All fifteen GPU-only cases passed on Modal A100. The selected projection cases passed again with the final kernel. Compute Sanitizer reported zero errors across 85 kernel cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
+| Tests | The shortlist training update passed 5,744 local tests and all 15 GPU-only repository cases on Modal A100. Compute Sanitizer reported zero memory errors across 95 kernel cases. Racecheck and Synccheck also passed the new gradient cases. | [Testing and environments](../exp/triton_parity/a100_review/README.md#testing-and-environments) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, and assisted discovery | [Known gaps](#known-gaps) |
 
 ## Whole-model results
@@ -76,9 +76,23 @@ forward graph. For `512×8192×512` with 16 picks per row, the paired A100
 inference took 30.59 µs versus 391.55 µs for the unfused OpenAssembler
 graph and 326.14 µs for Inductor. That case removes a 16 MiB forward tensor.
 At batch one, four picks from a `32768×1024` weight matrix took 33.02 µs
-versus 103.55 µs for Inductor. Some smaller decode cases still trail
-Inductor, and training computes dense projection gradients.
+versus 103.55 µs for Inductor. Some smaller decode cases still trail Inductor.
 [Selected projection benchmark and guard](../exp/triton_parity/a100_review/README.md#selected-fp32-projection)
+
+### FP32 shortlist training on A100
+
+The compiled input and weight gradients skip zero contributions for eligible
+shortlists. With 512 input rows, 8,192 classes, 512 features and 16 picks per
+row, the forward and backward took 279.30 µs, down from 1,716.22 µs, with
+Inductor at 807.04 µs in the same run. The compiler retained the original
+OpenAssembler results bit for bit across 11 measured shapes.
+
+With MSE and the SGD update included, OpenAssembler beat Inductor on six of
+seven shapes. The 512-row case took 326.40 µs versus 860.42 µs. In the 32-row
+case, OpenAssembler took 75.52 µs versus 61.95 µs. The small-batch weight
+gradient keeps its dense schedule, and both selected derivatives are still
+limited to the measured shape range.
+[Paired measurements and controls](../exp/triton_parity/a100_review/README.md#shortlist-training-on-a100)
 
 ### Checked gather on A100
 
@@ -455,14 +469,14 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather. Gather backward groups neighboring coordinates on eligible shapes. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile and reduce the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather and skip zero contributions in the input and weight gradients. Gather backward groups neighboring coordinates and uses a separate schedule for wide last-axis rows. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
 | G50 | Independent test breadth | Partial. The selectable A100 gate covers fifteen zero-TOML cases, including supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 training with matrix-shape tails, gather training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
-| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
+| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. The selected input and weight gradients also have hardware checks for partial tiles and dense fallback with nonfinite values. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
-| G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) pairs old and new kernels and includes conversion, padding and cropping in the linear timing. Require both isolated and full-operator results before broadening a dispatch rule. Add automated acceptance across matched Triton and Inductor optimization levels, transfer and serving workloads. |
+| G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The [shortlist comparison](../exp/triton_parity/a100_review/README.md#shortlist-training-on-a100) covers isolated kernels and a full SGD step with matching weight updates. Require both isolated and full-operator results before broadening a dispatch rule. Add automated acceptance across matched Triton and Inductor optimization levels, transfer and serving workloads. |
 | G55 | Assisted discovery for complex repositories | Partial. Compilation reports live stages. Optional Nemotron discovery proposes model metadata for an incomplete local contract and records its provenance. Measure recovered repositories, incorrect proposals, abstentions, and added compile time on a held-out corpus with known contracts. [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |
 
 ### What needs to close for SM80 repository use

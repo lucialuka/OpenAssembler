@@ -67,6 +67,42 @@ def test_gather_gradient_accumulates_duplicates_and_zeros_unselected_cells():
     assert struct.unpack("<12f", data) == (0, 5, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0)
 
 
+@pytest.mark.parametrize("width", [516, 517])
+def test_gather_wide_fibers_preserve_order_and_zero_each_row(width):
+    index_shape = [2, 1, 7]
+    output_shape = [2, 1, width]
+    specs = [{"shape": index_shape}, {"shape": index_shape, "dtype": "i64"}]
+    kernel = emit_kernel("gather_backward", specs, {"shape": output_shape}, {"dim": -1, "wide_fiber": True})
+    indices = (width - 1, -1, width - 1, 1 << 32, width - 1, 0, width) * 2
+    values = (1e20, 17, -1e20, 19, 1, 2, 23, 3, 41, 5, 43, 7, 11, 47)
+    data, _ = _emulate(kernel, [struct.pack("<14f", *values), struct.pack("<14q", *indices)], 8 * width)
+    assert struct.unpack(f"<{2 * width}f", data) == (2, *([0] * (width - 2)), 1,
+                                                    11, *([0] * (width - 2)), 15)
+
+
+def test_wide_gather_plan_only_applies_to_uncropped_final_axis():
+    from openassembler.modelfront.kernels_indexing import gather_backward_policy
+
+    assert gather_backward_policy((2, 32, 8192), (2, 32, 16), 2) == {"wide_fiber": True}
+    assert gather_backward_policy((2, 32, 8192), (2, 31, 16), 2) == {}
+    assert gather_backward_policy((2, 32, 8192), (2, 32, 33), 2) == {}
+
+
+def test_selected_input_gradient_retains_fma_order_and_falls_back_for_negative_zero():
+    gradient = [0.0] * 17
+    gradient[1], gradient[3], gradient[5], gradient[7] = 1.0, 1.0, 1.0, 0.25
+    weight = [0.0] * (17 * 2)
+    tiny = struct.unpack("<f", b"\x01\x00\x00\x80")[0]
+    weight[2], weight[6], weight[10], weight[15] = 1e20, -1e20, 1.0, tiny
+    index = (5, 3, 1, 1, 7, 1 << 32, -1)
+    gradient_spec, weight_spec, out = {"shape": [1, 17]}, {"shape": [17, 2]}, {"shape": [1, 2]}
+    kernel = emit_kernel("linear_dx_selected", [gradient_spec, weight_spec, {"shape": [1, 7], "dtype": "i64"},
+                                                {"shape": [1], "dtype": "bool"}], out)
+    data, _ = _emulate(kernel, [struct.pack("<17f", *gradient), struct.pack("<34f", *weight),
+                                struct.pack("<7q", *index), b"\0"], 8)
+    assert data == struct.pack("<2f", 1, 0)
+
+
 @pytest.mark.parametrize("tile,unroll", [(8, None), (16, None), (32, None), (8, 4)])
 def test_gather_shared_columns_preserve_order_and_guard_the_suffix_tail(tile, unroll):
     shape = [2, 3, 9]
@@ -167,13 +203,15 @@ def test_selected_linear_handles_tile_tails_and_full_width_index_checks(whole_de
     assert got[1:-1] == tuple(expected.flatten().tolist()[1:-1])
 
 
-@pytest.mark.parametrize("shape,expose,math_mode", [
-    ((4, 128), False, "fp32"),
-    ((2, 3, 128), False, "fp32"),
-    ((2, 3, 128), True, "fp32"),
-    ((2, 3, 128), False, "bf16_rne_f32_accum"),
+@pytest.mark.parametrize("shape,width,expose,math_mode", [
+    ((4, 128), 1024, False, "fp32"),
+    ((2, 3, 128), 1024, False, "fp32"),
+    ((2, 3, 128), 1024, True, "fp32"),
+    ((2, 3, 128), 1024, False, "bf16_rne_f32_accum"),
+    ((4, 32, 128), 8193, False, "fp32"),
+    ((4, 9, 128), 8193, True, "fp32"),
 ])
-def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, expose, math_mode):
+def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, width, expose, math_mode):
     torch = pytest.importorskip("torch")
     from openassembler.modelfront.graph import capture_model, extract_weights
     from openassembler.modelfront.kernels import prepare
@@ -183,7 +221,7 @@ def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, e
     class Shortlist(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.project = torch.nn.Linear(128, 1024)
+            self.project = torch.nn.Linear(128, width)
 
         def forward(self, features, index):
             scores = self.project(features)
@@ -193,16 +231,19 @@ def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, e
     model = Shortlist()
     generator = torch.Generator().manual_seed(7)
     x = torch.randn(shape, generator=generator)
-    index = torch.randint(1024, (*shape[:-1], 7), generator=generator)
+    index = torch.randint(width, (*shape[:-1], 7), generator=generator)
     captured = capture_model(model, (x, index), math_mode=math_mode)
     plan = optimize_plan(captured, reuse_storage=True)
     _, steps, _ = prepare(plan)
     fused = not expose and math_mode == "fp32"
+    sparse_backward = fused and width == 8193
     assert any(step["kernel"] == "linear_gather" for step in steps) is fused
+    assert any(step["kernel"] == "linear_dx_selected" for step in steps) is sparse_backward
+    assert any(step["kernel"] == "linear_dw_selected" for step in steps) is sparse_backward
     if fused:
         assert not any(step["phase"] == "forward" and step["kernel"] == "linear" for step in steps)
-        assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": 1024}]
-        assert plan["backward"] == captured["backward"]
+        assert plan["index_domains"] == [{"name": "index", "lower": 0, "upper": width}]
+        assert (plan["backward"] != captured["backward"]) is sparse_backward
         original = {step["output"] for step in captured["steps"] if step["kernel"] == "linear"}
         assert not original & plan["buffers"].keys()
 
