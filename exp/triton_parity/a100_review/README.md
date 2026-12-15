@@ -340,15 +340,45 @@ a chunk instead of padding the work to a matrix-multiply tile.
 
 The isolated benchmark compares the old policy, the selected policy, and
 cuDNN on the same A100. It checks both native versions against the PyTorch
-result and checks bitwise agreement for the input gradients. Weight-gradient
+result and requires exact elementwise agreement for the input gradients. Weight-gradient
 timings include the final split reduction. Each number is a median of nine
 randomized CUDA-event samples, and each captured graph performs 16 calls
 with TF32 disabled.
+
+| Isolated gradient | Prior OA (µs) | Tuned OA (µs) | cuDNN (µs) |
+|---|---:|---:|---:|
+| CNN Energy dense input | 950.6 | 520.8 | 198.6 |
+| CNN Energy dense weights | 874.6 | 421.9 | 517.1 |
+| CNN Energy stem input | 695.4 | 263.4 | 60.7 |
+| MobileNet pointwise input | 74.4 | 36.6 | 39.4 |
+| MobileNet depthwise input | 726.0 | 48.7 | 54.9 |
+| MobileNet depthwise weights | 627.3 | 137.6 | 42.5 |
+| MobileNet strided stem input | 1,159.6 | 448.4 | 32.4 |
 
 ```bash
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_conv_gradients.py \
   --out /tmp/oa-conv-gradients.json
 ```
+
+Standard CNN Energy training took 439 µs versus 1,259 µs in Inductor. The large
+training step took 2.79 ms versus 1.70 ms in Inductor and 4.26 ms in the prior
+OpenAssembler run. Large CNN Energy inference took 703 µs, close to the 704 µs
+result from before the gradient changes.
+
+The paired MobileNet rerun verified all three candidates across three training
+steps, including BatchNorm running mean, variance and exact int64 batch counts.
+All 195 OpenAssembler checks passed at each scale. The standard step took
+2.20 ms versus 2.80 ms in Inductor. The large step took 6.65 ms versus 3.19 ms in
+Inductor and 7.89 ms in the prior OpenAssembler run. The current timings include
+the newly supported running-state updates.
+
+Large ViT training still fails its numerical gate before timing. In a separate
+first-step diagnostic, all checked gradients met the benchmark tolerance, and
+six updated weight elements failed it. At those elements the largest gradient
+gap was about `6.0e-9`, close to AdamW's `1e-8` epsilon. That gap amplified to
+`7.46e-5` in the updated weights. Substituting each backend's gradient into the
+first-step AdamW formula reproduced its updated weights within `2.6e-9`.
+[Raw samples, correctness checks and ViT diagnostic](conv-gradients-results.json)
 
 ## Scalar compile time
 
@@ -408,6 +438,15 @@ grouped module with `output_size` and a functional call where dilation permits
 output padding at least as large as the stride. Compute Sanitizer reported zero
 errors across 45 cases, including each combination of aligned and shifted
 linear operands. [Hardware checks](dense-fp32-results.json)
+
+The BatchNorm and convolution-gradient changes passed 5,710 local tests and
+all ten repository integrations on Modal A100. The running-state fixture
+checks fixed and cumulative momentum, repeated calls to a shared layer, and
+a functional BatchNorm call. A separate A100 check exercised two outstanding
+autograd tapes, restored a checkpoint, and reproduced the next training step.
+All 28 checkpoint unit tests passed after the restore fix. Compute Sanitizer
+reported zero errors across 61 kernel cases, including split depthwise weight
+gradients with stride and dilation.
 
 CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient

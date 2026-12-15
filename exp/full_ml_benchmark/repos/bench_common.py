@@ -104,11 +104,14 @@ def compute_loss(loss_name: str, pred: torch.Tensor, target: torch.Tensor) -> to
 
 def check_tensor(actual: torch.Tensor, expected: torch.Tensor, label: str, rtol: float = 2e-4, atol: float = 2e-5) -> dict:
     """Compare tensor against reference; return max abs/rel error and pass bit."""
-    a = actual.detach().cpu().double()
-    b = expected.detach().cpu().double()
+    a = actual.detach().cpu()
+    b = expected.detach().cpu()
     if a.shape != b.shape:
         return {"name": label, "passed": False, "shape_mismatch": [list(a.shape), list(b.shape)]}
+    if a.dtype != b.dtype:
+        return {"name": label, "passed": False, "dtype_mismatch": [str(a.dtype), str(b.dtype)]}
     if a.is_floating_point():
+        a, b = a.double(), b.double()
         finite_ok = bool(torch.isfinite(a).all() and torch.isfinite(b).all())
         diff = (a - b).abs()
         good = torch.isclose(a, b, rtol=rtol, atol=atol)
@@ -448,6 +451,8 @@ def _snapshot_cpu_step(model, inputs, target, loss_name, opt, clip_grad_norm):
         snap[f"param.{name}"] = p.detach().cpu().clone()
         for k, v in opt.state.get(p, {}).items():
             snap[f"opt.{name}.{k}"] = v.detach().cpu().clone() if isinstance(v, torch.Tensor) else torch.tensor(v)
+    for name, buffer in model.named_buffers():
+        snap[f"buffer.{name}"] = buffer.detach().cpu().clone()
     return snap
 
 
@@ -485,6 +490,8 @@ def _verify_torch_candidate_training(name, make_gpu_fn, cpu_batches, cpu_snaps, 
             torch.cuda.synchronize()
             for pname, p in model.named_parameters():
                 checks.append(check_tensor(p, snap[f"param.{pname}"], f"step{step}.param.{pname}", rtol, atol))
+            for bname, buffer in model.named_buffers():
+                checks.append(check_tensor(buffer, snap[f"buffer.{bname}"], f"step{step}.buffer.{bname}", rtol, atol))
     else:
         # For stochastic dropout training (e.g. vit_encoder), PyTorch GPU RNG differs from CPU RNG.
         # Verify exact eval output parity AND finite non-zero gradients/updates across 3 training steps.
@@ -715,6 +722,9 @@ def _worker_paired_eval(args) -> dict:
                             oa_checks.append(check_tensor(got["gradients"]["parameters"][pname], snap[f"grad.{tname}"], f"step{step}.grad.{tname}", rtol, atol))
                         if f"param.{tname}" in snap:
                             oa_checks.append(check_tensor(runtime.weights[pname], snap[f"param.{tname}"], f"step{step}.param.{tname}", rtol, atol))
+                        elif pname in plan.get("state_updates", {}):
+                            oa_checks.append(check_tensor(runtime.weights[pname], snap[f"buffer.{tname}"],
+                                                          f"step{step}.buffer.{tname}", rtol, atol))
                         for sk, sval in state["moments"].get(pname, {}).items():
                             refk = {"m": "exp_avg", "v": "exp_avg_sq", "max_v": "max_exp_avg_sq", "momentum": "momentum_buffer"}[sk]
                             if f"opt.{tname}.{refk}" in snap:

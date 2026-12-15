@@ -180,8 +180,19 @@ in both modes.
 
 The saved plan fixes the training or evaluation mode at compile time. Native
 checkpoints include the running buffers and counters. To create an evaluation
-build from trained state, load that state into the original PyTorch model,
-call `eval()`, then compile the evaluation graph.
+build from trained state, copy the saved program's tensors back by their
+original PyTorch names, then compile the evaluation graph. For a Python model
+compiled with `compile_model`, `native_parameters()` returns the live tensors.
+
+```python
+state = eager_model.state_dict()
+native = compiled_model.native_parameters()
+with torch.no_grad():
+    for spec in compiled_model.plan["parameters"]:
+        if spec["target"] in state:
+            state[spec["target"]].copy_(native[spec["name"]].detach().cpu())
+eager_model.eval()
+```
 
 Not yet supported: gather/scatter and advanced indexing, data-dependent control flow
 (`while` loops or tensor-value `if`), dynamic shapes per build, `nn.MultiheadAttention`

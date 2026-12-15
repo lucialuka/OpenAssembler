@@ -25,6 +25,8 @@ synchronized wall times from randomized samples. TF32 is disabled. Training
 uses equivalent optimizer settings. The Inductor arm compiles the model and
 its backward while its optimizer runs through PyTorch. A case that fails
 capture, correctness or timing stays in the JSON with a failure reason.
+The training check validates BatchNorm running buffers and compares integer
+counters exactly after each of three steps.
 Read `repos_results.json` for raw timings and trial order, and `repos_summary.md`
 for the comparison table. See the [A100 branch review](../triton_parity/a100_review/README.md)
 for prior measurements and the conventions used for reporting parity.
