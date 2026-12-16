@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    from .kernels_arg_extreme import ARG_EXTREME_OPS, emit_arg_extreme
+    if op in ARG_EXTREME_OPS:
+        return emit_arg_extreme(op, inputs, output, attrs)
     if op in ("mse_partials", "mse_finish"):
         from .kernels_mse import emit_mse_reduction
         return emit_mse_reduction(op, inputs, output, attrs)

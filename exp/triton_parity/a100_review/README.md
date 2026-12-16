@@ -1199,3 +1199,67 @@ CUDA Compute Sanitizer reported **zero errors** on Modal A100 across four
 FP32 linear shapes, including `2048×2048×2048`, and twelve ragged gradient
 cases. A ragged training fixture also passed 12 checks on `compile --verify`
 and 12 on `run --verify-application`. [Hardware results](modal-results.json)
+
+## FP32 index reductions
+
+`argmax` and `argmin` return int64 positions for contiguous FP32 inputs. The
+kernel compares value and position so ties choose the earliest index across
+threads and tiles. A narrow strided reduction lets a warp work on several
+neighboring output columns. For sufficiently wide rows at small batch sizes,
+separate blocks scan 1,024-element tiles and a second kernel combines their
+winners. This keeps batch-one vocabulary selection from depending on one
+block reading the entire row.
+
+The comparison timed resident inputs on A100 SXM4 40 GB using nine paired CUDA
+event samples and eight calls per graph. The initial and tuned OpenAssembler
+kernels, eager PyTorch, Inductor, and direct Triton all returned the exact
+same indices for each benchmark case. Values below are median microseconds
+per `argmax` call. [Samples, launch shapes, and sanitizer results](arg-extreme-results.json)
+
+| Input shape | Axis | Initial OA | Tuned OA | PyTorch | Inductor | Triton |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `1 × 32769` | Last | 9.856 | 8.064 | 15.616 | 14.720 | 5.632 |
+| `3 × 128257` | Last | 10.368 | 8.960 | 46.080 | 40.576 | 6.528 |
+| `32 × 32768` | Last | 12.672 | 10.624 | 16.384 | 13.952 | 8.064 |
+| `512 × 4097` | Last | 16.128 | 11.264 | 26.752 | 11.392 | 13.696 |
+| `257 × 513` | Last | 8.576 | 5.888 | 7.808 | 3.968 | 3.584 |
+| `4 × 67 × 97` | Middle | 22.528 | 6.016 | 16.256 | 9.984 | 3.840 |
+| `129 × 31` | First | 4.736 | 4.736 | 24.192 | 13.952 | 3.200 |
+| `3 × 8201` | All | 9.472 | 7.296 | 13.056 | 12.032 | 4.992 |
+
+Smaller tiles were slower on the widest shapes in a separate sweep. The
+published schedule kept 1,024-element tiles and used fewer threads to finish
+short lists of winners. Compute Sanitizer ran 32 operator and shape cases
+with two inputs each. Memcheck and Synccheck found zero errors, and Racecheck
+found zero hazards. The cases include shifted allocations, ties, signed zeros,
+infinities, NaNs, and unique extrema at the last position of a partial tile.
+
+The zero-TOML token-router case verifies masked logits, int64 token IDs, and
+the embedding chosen by those IDs through compilation and replay. The final
+bundle passed nine checks at build time and nine at replay. [A100 build](https://modal.com/apps/qingyang-lucas-fang/main/ap-WFxLZMqIofzy8ILmoekN1m) · [A100 replay](https://modal.com/apps/qingyang-lucas-fang/main/ap-sBOUKOxK9CEYy1liTja6Uw)
+
+CPU tests
+also compile the emitted kernels, check `dim` and `keepdim`, and verify that
+training differentiates the selected embeddings while gradients stop at the
+router scores. [Repository test](../../../tests/test_arbitrary_repos_modal.py) · [CPU and compiler tests](../../../tests/test_model_arg_extreme.py)
+
+Reproduce the operator timings from the repository root on an A100 with
+CUDA, PyTorch, Inductor, and Triton available.
+
+```bash
+PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_arg_extreme \
+  --inductor --triton --out /tmp/oa-argmax.json
+```
+
+To inventory coverage across saved model outputs, pass their bundle
+directories to the operator evidence tool. The report includes each lowered
+operator's phase, tensor shapes and data types, the code identities observed
+in the build and replay launch records, and any compilation error for a
+directory without a compiled plan. The launch counts describe which
+operations ran inside verified models. The isolated kernel cases establish
+operator-level numerical results. [Bundle audit](../../../tools/model_operator_evidence.py)
+
+```bash
+PYTHONPATH=. python -m tools.model_operator_evidence \
+  path/to/repo/output path/to/another/output --out /tmp/oa-operators.json
+```

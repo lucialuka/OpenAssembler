@@ -66,6 +66,33 @@ def test_corpus_repo_zero_toml_a100(tmp_path, repo_name):
     _assert_zero_toml_a100_roundtrip(repo_copy, out)
 
 
+def test_zero_toml_token_router_argmax_on_a100(tmp_path):
+    repo = tmp_path / "token_router"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        """import torch
+
+class TokenRouter(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embeddings = torch.nn.Embedding(8193, 16)
+
+    def forward(self, logits, forbidden):
+        ids = logits.masked_fill(forbidden, -float("inf")).argmax(-1)
+        return {"ids": ids, "embeddings": self.embeddings(ids), "min_ids": logits.argmin(dim=0)}
+
+example_inputs = (torch.randn(3, 8193), torch.zeros(3, 8193, dtype=torch.bool))
+"""
+    )
+    out = tmp_path / "output"
+    _assert_zero_toml_a100_roundtrip(repo, out)
+    plan = json.loads((out / "plan.json").read_text())
+    assert {step["kernel"] for step in plan["steps"]} >= {"argmax_partials", "arg_extreme_finish", "embedding", "argmin"}
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert len(report["checks"]) == report["iterations"] * 3
+
+
 def test_dataloader_clip_grad_norm_zero_toml_a100(tmp_path):
     repo = tmp_path / "dl_trainer"
     repo.mkdir()
