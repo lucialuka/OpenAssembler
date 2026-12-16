@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    if op in ("mse_partials", "mse_finish"):
+        from .kernels_mse import emit_mse_reduction
+        return emit_mse_reduction(op, inputs, output, attrs)
     if op == "linear_gather":
         from .kernels_selected_linear import emit_selected_linear
         return emit_selected_linear(inputs, output, attrs)
@@ -452,11 +455,24 @@ def prepare(plan):
         for original, gradient in backward.get(category, {}).items():
             if original not in specs or gradient not in available or shape_of(specs[original]) != shape_of(specs[gradient]):
                 raise ValueError("invalid backward gradient contract")
+    from .kernels_mse import mse_partial_spec, parallel_mse_output
+    mse_partials_for = plan.get("mse_partials_for")
+    if "mse_partials_for" in plan and (not isinstance(mse_partials_for, str)
+                                      or mse_partials_for != parallel_mse_output(plan, specs)):
+        raise ValueError("invalid partitioned MSE output in model plan")
     for output in plan.get("outputs", []):
         if specs[output].get("dtype", "f32") != "f32":
             continue
-        for op in ("mse", "mse_grad"):
-            kernel = emit_kernel(op, [specs[output]]*2, {"shape": []} if op == "mse" else specs[output])
+        prediction = specs[output]
+        loss = {"shape": []}
+        if output == mse_partials_for:
+            count = math.prod(prediction["shape"])
+            partials = mse_partial_spec(count)
+            loss_kernels = (emit_kernel("mse_partials", [prediction] * 2, partials),
+                            emit_kernel("mse_finish", [partials], loss, {"count": count}))
+        else:
+            loss_kernels = (emit_kernel("mse", [prediction] * 2, loss),)
+        for kernel in (*loss_kernels, emit_kernel("mse_grad", [prediction] * 2, prediction)):
             kernels[kernel.name] = kernel
     for name in backward.get("grad_parameters", {}):
         kernel = emit_kernel("sgd", [specs[name]]*2, specs[name])

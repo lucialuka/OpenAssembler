@@ -2562,9 +2562,11 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
         raise ModelGraphError("training supports MSE and a finite positive SGD learning rate")
     if len(plan.get("outputs", [])) != 1 or "training" in plan:
         raise ModelGraphError("native MSE training requires one tensor output and an unmodified graph")
+    from .kernels_mse import mse_partial_spec, use_parallel_mse
     from .optimization import validate_storage, storage_layout
     reuse_storage = validate_storage(plan) is not None
     result = copy.deepcopy(plan)
+    result.pop("mse_partials_for", None)
     output = result["outputs"][0]
     target, loss_out, loss_seed = "_oa_target", "_oa_loss", "_oa_loss_seed"
     if any(x in result["buffers"] for x in (target, loss_out, loss_seed)):
@@ -2573,7 +2575,18 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
     result["inputs"].append({"name": target, **result["buffers"][target]})
     result["buffers"][loss_out] = {"shape": [1], "dtype": "f32"}
     result["buffers"][loss_seed] = {"shape": [1], "dtype": "f32"}
-    result["steps"].append({"kernel": "mse", "inputs": [output, target], "output": loss_out, "attrs": {}})
+    if use_parallel_mse(result["buffers"][output]):
+        partials = "_oa_loss_partials"
+        if partials in result["buffers"]:
+            raise ModelGraphError("reserved native training buffer name collides with the model")
+        count = math.prod(result["buffers"][output]["shape"])
+        result["buffers"][partials] = {**mse_partial_spec(count), "dtype": "f32"}
+        result["steps"].extend([
+            {"kernel": "mse_partials", "inputs": [output, target], "output": partials, "attrs": {}},
+            {"kernel": "mse_finish", "inputs": [partials], "output": loss_out, "attrs": {"count": count}},
+        ])
+    else:
+        result["steps"].append({"kernel": "mse", "inputs": [output, target], "output": loss_out, "attrs": {}})
     old_seed = result["backward"]["seed_grads"][output]
     result["backward"]["steps"].insert(0, {"kernel": "mse_grad", "inputs": [output, target, loss_seed],
                                            "output": old_seed, "attrs": {}})

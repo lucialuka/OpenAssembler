@@ -760,6 +760,50 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
   --shared-index --sgd --inductor --profile-stages --out /tmp/oa-shared-shortlist-sgd.json
 ```
 
+## Tiled mean squared error
+
+Native FP32 training outputs with at least 16,384 elements use two MSE
+launches. The first computes one sum per contiguous 1,024-element tile. It
+uses vector loads for aligned full tiles and guarded scalar loads for shifted
+storage or a partial tile. The second sums those values and applies `1/N`.
+The reduction order is fixed for each shape. The tiled loss had a maximum
+relative error of `1.2e-7` against a double-precision reference rounded to
+FP32. The paired training runs matched first-step gradients and final weights
+bit for bit.
+
+These median A100-SXM4-40GB times include every launch needed to return the
+scalar loss. Each candidate ran nine samples in randomized order. Direct
+Triton is the faster of two separately measured tiled reductions with 1,024
+or 2,048 input elements per tile and multiply-add fusion disabled.
+
+| Elements | Single-block OA (µs) | Tiled OA (µs) | Inductor (µs) | Direct Triton (µs) |
+|---:|---:|---:|---:|---:|
+| 4,096 | 4.22 | — | 6.53 | 4.74 |
+| 16,384 | 7.42 | 6.66 | 8.45 | 4.86 |
+| 65,536 | 19.46 | 7.04 | 16.13 | 5.12 |
+| 65,793 | 19.58 | 7.55 | 17.02 | 5.38 |
+| 65,793, shifted pointers | 19.58 | 8.19 | 17.15 | 5.25 |
+| 262,144 | 67.84 | 7.55 | 16.00 | 5.89 |
+| 1,048,576 | 281.34 | 9.47 | 20.74 | 7.81 |
+| 4,194,304 | 2,141.57 | 29.44 | 57.60 | 23.42 |
+
+On the `512×4096×512` shared projection with 512 picks, the full SGD step
+dropped from 894.86 to 766.96 µs in a separate paired run. Inductor took
+565.12 µs on the original graph and 147.61 µs with explicitly packed weights.
+The input-gradient kernel remains the largest cost in the OpenAssembler step
+at 393.71 µs. All 21 repository cases and 145 kernel memory checks passed.
+Racecheck and Synccheck covered the MSE partial-sum and finalization kernels
+with aligned and shifted pointers, odd tails, and nonfinite inputs.
+[Raw MSE and SGD timings and correctness checks](tiled-mse-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_mse.py \
+  --triton --out /tmp/oa-tiled-mse.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
+  --shared-index --sgd --inductor --compare-single-block-mse --profile-stages \
+  --out /tmp/oa-tiled-mse-sgd.json
+```
+
 ## Shortlist training on A100
 
 The wide last-axis gather derivative retains the dense output buffer. Each

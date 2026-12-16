@@ -367,6 +367,13 @@ class CPUReference:
                 result = (xs[0].sum() * xs[1].reshape(())).reshape(dims)
             elif op == "mse":
                 result = ((xs[0] - xs[1]) ** 2).mean().reshape(dims)
+            elif op == "mse_partials":
+                from .kernels_mse import MSE_TILE
+                squares = (xs[0] - xs[1]).square().flatten()
+                padded = torch.nn.functional.pad(squares, (0, dims[0] * MSE_TILE - squares.numel()))
+                result = padded.reshape(dims[0], MSE_TILE).sum(dim=1)
+            elif op == "mse_finish":
+                result = (xs[0].sum() / attrs["count"]).reshape(dims)
             elif op == "mse_grad":
                 result = (xs[0] - xs[1]) * (2 / xs[0].numel())
                 if len(xs) == 3:

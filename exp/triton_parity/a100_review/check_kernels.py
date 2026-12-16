@@ -57,6 +57,31 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
         driver.unload(module)
 
 
+def check_tiled_mse(driver, root):
+    from openassembler.modelfront.kernels_mse import MSE_TILE, mse_partial_spec
+
+    cases = []
+    for count, offsets, nonfinite in [(16384, (0, 0), False), (16385, (0, 0), False),
+                                       (65793, (1, 0), False), (65793, (0, 3), True)]:
+        spec = {'shape': [count]}
+        values = [torch.randint(-8, 9, (count,)).float() / 8 for _ in offsets]
+        if nonfinite:
+            values[0][0], values[1][-1] = float('inf'), float('nan')
+        inputs = []
+        for value, offset in zip(values, offsets):
+            storage = torch.full((count + offset,), float('nan'), device='cuda')
+            view = storage[offset:]
+            view.copy_(value)
+            inputs.append(view)
+        sums = torch.stack([chunk.sum() for chunk in (values[0] - values[1]).square().split(MSE_TILE)])
+        partials = mse_partial_spec(count)
+        check(driver, root, emit_kernel('mse_partials', [spec] * 2, partials), inputs, sums, equal_nan=nonfinite)
+        final = emit_kernel('mse_finish', [partials], {'shape': []}, {'count': count})
+        check(driver, root, final, (sums,), (values[0] - values[1]).square().mean(), equal_nan=nonfinite)
+        cases.extend([['mse_partials', count, offsets], ['mse_finish', count]])
+    return cases
+
+
 def check_tf32_mma(driver, root):
     from openassembler.emu.tensor import a_rc_k8_tf32, b_rc_k8_tf32, c_rc
 
@@ -502,6 +527,7 @@ def main():
     cases = []
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
+        cases.extend(check_tiled_mse(driver, root))
         cases.extend(check_tf32_mma(driver, root))
         cases.extend(check_tf32_projection(driver, root))
         cases.extend(check_grouped_convolution(driver, root))

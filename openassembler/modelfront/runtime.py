@@ -25,6 +25,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
+from .kernels_mse import mse_partial_spec
 
 
 from .kernels_semantics import STATUS_OPS as _STATUS_OPS
@@ -401,6 +402,8 @@ class Runtime:
                     self._training[output]["rows"] = self._allocate(list(spec["shape"][:-1]))
                     if self.plan.get("ignore_index") is not None:
                         self._training[output]["inv_valid"] = self._allocate([])
+                elif output == self.plan.get("mse_partials_for"):
+                    self._training[output]["partials"] = self._allocate(mse_partial_spec(math.prod(spec["shape"]))["shape"])
             if self.plan.get("clip_grad_norm") is not None:
                 grad_params = list(self.plan.get("backward", {}).get("grad_parameters", {}))
                 if grad_params:
@@ -1051,8 +1054,16 @@ class Runtime:
                         self._launch(self._emit(("ce_grad", name), "ce_grad", [logits_spec, target_spec], logits_spec, ce_attrs),
                                      [prediction, target], scratch["seed"])
                 else:
-                    self._launch(self._emit(("mse",name),"mse",[self.specs[name]]*2,{"shape":[]}),
-                                 [prediction,target],scratch["loss"])
+                    if "partials" in scratch:
+                        count = math.prod(logits_spec["shape"])
+                        partials = mse_partial_spec(count)
+                        self._launch(self._emit(("mse_partials", name), "mse_partials", [logits_spec] * 2, partials),
+                                     [prediction, target], scratch["partials"])
+                        self._launch(self._emit(("mse_finish", name), "mse_finish", [partials], {"shape": []}, {"count": count}),
+                                     [scratch["partials"]], scratch["loss"])
+                    else:
+                        self._launch(self._emit(("mse",name),"mse",[logits_spec]*2,{"shape":[]}),
+                                     [prediction,target],scratch["loss"])
                     self._launch(self._emit(("mse_grad",name),"mse_grad",[self.specs[name]]*2,self.specs[name]),
                                  [prediction,target],scratch["seed"])
             gradients = self.backward({name: scratch["seed"]}, zero_missing=(len(self.plan.get("outputs", [])) > 1))

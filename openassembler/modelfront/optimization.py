@@ -232,6 +232,10 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
     _fuse_selected_linear(result)
     from .optimization_attention import compact_attention_products
     compact_attention_products(result)
+    from .kernels_mse import parallel_mse_output
+    loss_output = parallel_mse_output(result, result.get("buffers", {}))
+    if loss_output is not None:
+        result["mse_partials_for"] = loss_output
     if not storage_views:
         if reuse_storage:
             result['storage'] = storage_layout(result)
@@ -240,7 +244,7 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
     if aliases:
         result['aliases'] = aliases
     result['optimization'] = {'storage_views': storage_views, 'aliased_copies': len(aliases),
-                              'numerical_transformations': False}
+                              'numerical_transformations': loss_output is not None}
     if reuse_storage:
         result['storage'] = storage_layout(result)
     return result

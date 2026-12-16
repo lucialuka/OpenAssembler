@@ -56,3 +56,31 @@ def test_warp_mse_preserves_scalar_output_and_rejects_invalid_contracts():
         emit_kernel("mse", [spec(128, 128)] * 2, spec(2))
     k = emit_kernel("mse", [spec(128, 128)] * 2, spec())
     assert k.output == () and k.threads == 1024 and k.grid == (1, 1, 1)
+
+
+def test_mse_schedule_is_saved_only_for_large_mse_outputs():
+    from openassembler.modelfront.graph import append_training, capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.optimization import optimize_plan
+    from openassembler.modelfront.reference import CPUReference
+
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Linear(3, 65)
+    features = torch.randn(257, 3)
+    target = torch.randn(257, 65)
+    captured = capture_model(model, (features,))
+    for plan, expected, absent in (
+        (captured, {"mse", "mse_grad"}, {"mse_partials", "mse_finish"}),
+        (optimize_plan(captured), {"mse_partials", "mse_finish", "mse_grad"}, {"mse"}),
+        (optimize_plan({**captured, "loss": "cross_entropy"}), {"ce_rows", "ce_grad"}, {"mse_partials"}),
+    ):
+        _, _, kernels = prepare(plan)
+        ops = {kernel.op for kernel in kernels.values()}
+        assert expected <= ops and not absent & ops
+
+    training = append_training(optimize_plan(captured, reuse_storage=True))
+    prepare(training)
+    assert [step["kernel"] for step in training["steps"][-2:]] == ["mse_partials", "mse_finish"]
+    reference = CPUReference(training, extract_weights(model, training))
+    outputs = reference.forward((features, target))
+    torch.testing.assert_close(outputs["_oa_loss"].reshape(()), torch.nn.functional.mse_loss(model(features), target))

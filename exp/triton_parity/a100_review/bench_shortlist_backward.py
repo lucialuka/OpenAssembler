@@ -192,7 +192,7 @@ def profile_native_operators(torch, runtime, graph):
     return {op: elapsed / (replays * REPEATS) for op, elapsed in totals.items()}
 
 
-def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_stages=False):
+def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_stages=False, compare_mse=False):
     class Shortlist(torch.nn.Module):
         def __init__(self, depth, width):
             super().__init__()
@@ -222,9 +222,11 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_s
         build_bundle(plan, weights, destination, cache=False, sass_listings=False)
         features, index = features.cuda(), index.cuda()
 
-        with Runtime.load(destination) as runtime:
-            def native():
-                step = runtime.train_step((features, index), target, LR)
+        with ExitStack() as stack:
+            runtime = stack.enter_context(Runtime.load(destination))
+
+            def native(engine=runtime):
+                step = engine.train_step((features, index), target, LR)
                 grads = step["gradients"]
                 return (step["loss"], step["prediction"], grads["inputs"]["features"],
                         grads["parameters"]["parameter:project.weight"], grads["parameters"]["parameter:project.bias"])
@@ -245,15 +247,36 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_s
                 calls[label] = call
                 checks[label] = {"first_step": True}
 
+            other_native = None
+            if compare_mse:
+                previous_plan = dict(plan)
+                previous_plan.pop("mse_partials_for", None)
+                previous_path = destination.with_name(destination.name + "-single-block-mse")
+                build_bundle(previous_plan, weights, previous_path, cache=False, sass_listings=False)
+                other_native = stack.enter_context(Runtime.load(previous_path))
+                other_step = native(other_native)
+                torch.testing.assert_close(other_step[0], expected[0], atol=0, rtol=2e-6)
+                for actual, reference in zip(other_step[1:], expected[1:]):
+                    torch.testing.assert_close(actual.view(torch.int32), reference.view(torch.int32))
+                checks["oa_single_block_mse"] = {"first_loss_within_tolerance": True, "first_derivatives_bitwise": True}
+
             runtime._graph_capable = False  # The timing harness captures the same boundary for all engines.
             native_graph, _ = capture(torch, native, runtime)
             captured = {label: capture(torch, call)[0] for label, call in calls.items()}
             runs = {"oa": native_graph.replay, **{label: graph.replay for label, graph in captured.items()}}
+            if other_native is not None:
+                other_native._graph_capable = False
+                old_graph, _ = capture(torch, partial(native, other_native), other_native)
+                runs["oa_single_block_mse"] = old_graph.replay
             times, orders = measure(torch, runs, graph=True)
             for label, observed in master_weights.items():
                 for actual, reference in zip(observed, native_weights):
                     torch.testing.assert_close(actual, reference, atol=4e-5, rtol=3e-4)
                 checks[label]["final_weights"] = True
+            if other_native is not None:
+                for name, value in runtime.weights.items():
+                    torch.testing.assert_close(other_native.weights[name].view(torch.int32), value.view(torch.int32))
+                checks["oa_single_block_mse"]["final_weights_bitwise"] = True
             operators = profile_native_operators(torch, runtime, native_graph) if profile_stages else None
         if compare_inductor:
             torch.compiler.reset()
@@ -271,11 +294,12 @@ if __name__ == "__main__":
     parser.add_argument("--inductor", action="store_true")
     parser.add_argument("--sgd", action="store_true", help="Capture the original model and time MSE and the SGD update")
     parser.add_argument("--profile-stages", action="store_true", help="Profile native GPU operators after timing SGD")
+    parser.add_argument("--compare-single-block-mse", action="store_true", help="Pair native SGD runs with the original MSE kernel")
     parser.add_argument("--shared-index", action="store_true", help="Use a shared index vector")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if args.profile_stages and not args.sgd:
-        parser.error("--profile-stages requires --sgd")
+    if (args.profile_stages or args.compare_single_block_mse) and not args.sgd:
+        parser.error("--profile-stages and --compare-single-block-mse require --sgd")
     torch.manual_seed(14)
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
@@ -284,7 +308,7 @@ if __name__ == "__main__":
               "samples": SAMPLES, "repeats": REPEATS, "includes_sgd_update": args.sgd, "results": []}
     suite = partial(benchmark_training if args.sgd else benchmark, shared=args.shared_index)
     if args.sgd:
-        suite = partial(suite, profile_stages=args.profile_stages)
+        suite = partial(suite, profile_stages=args.profile_stages, compare_mse=args.compare_single_block_mse)
     with tempfile.TemporaryDirectory(prefix="oa-shortlist-backward-") as directory:
         for row in suite(torch, Path(directory), args.inductor):
             report["results"].append(row)

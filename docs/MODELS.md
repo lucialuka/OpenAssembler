@@ -437,6 +437,14 @@ indices and offsets are validated on the host before every launch.
   `reuse_storage` assigns buffers by exact-size liveness across forward and
   backward (one CUDA stream).
 
+For native FP32 MSE training with at least 16,384 output values, OpenAssembler
+sums consecutive 1,024-element tiles in parallel and applies the mean scale
+in a second reduction. The bundle records the schedule. Aligned tensors use
+vector loads, and contiguous tensors with shifted storage use the same FP32
+arithmetic with scalar loads. This fixed reduction order can round the loss
+differently from the single-block schedule used for smaller outputs.
+[A100 MSE measurements](../exp/triton_parity/a100_review/README.md#tiled-mean-squared-error)
+
 ## Python API
 
 ```python

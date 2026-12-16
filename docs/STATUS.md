@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | 5,766 local tests passed, with 21 GPU-only tests skipped. All 21 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 137 kernel cases. Racecheck and Synccheck passed the shared-shortlist cases. | [A100 verification](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists) |
+| Tests | 5,767 local tests passed, with 21 GPU-only tests skipped. All 21 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 145 kernel cases. Racecheck and Synccheck passed the tiled MSE cases. | [A100 verification](../exp/triton_parity/a100_review/README.md#tiled-mean-squared-error) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, assisted discovery and compensated TF32 projection performance | [Known gaps](#known-gaps) |
 
 The tabular residual regressor in `testcases/01_tabular_residual_regressor`
@@ -148,6 +148,14 @@ down from 589.49 µs with the previous optimizer. Inductor took 301.36 µs on
 the original graph and 87.32 µs with explicitly packed weights. The 512-pick
 case still spends 393.25 µs in the input derivative and 117.00 µs in MSE.
 [Paired inference and training results](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists)
+
+### Mean squared error on A100
+
+Tiling reduced the native FP32 loss on 262,144 predictions from 67.84 to
+7.55 µs. Inductor took 16.00 µs and direct Triton took 5.89 µs. For the
+512-pick shortlist, the full SGD step fell from 894.86 to 766.96 µs in a
+paired replay with bitwise-equal gradients and final weights.
+[Standalone and training measurements](../exp/triton_parity/a100_review/README.md#tiled-mean-squared-error)
 
 ### Convolution gradients on A100
 
@@ -545,7 +553,7 @@ The original 51-item review is tracked in
 | G56 | Compensated TF32 projection performance and accuracy | Partial. A100 supports dense TF32 MMA and opt-in forward selections. Extend numerical checks to wider value ranges and reductions beyond 1,536. Reduce packing and output conversion costs, measure fused bias on expanding projections, and compare each proposed selection with FP32, direct Triton and Inductor. [Projection measurements](../exp/triton_parity/a100_review/README.md#compensated-tf32-projections) |
 | G57 | Shared shortlist derivatives and updates | Partial. Eligible A100 training plans sum repeated picks into a compact gradient, then compute derivatives for up to 512 picks without allocating the full upstream gradient. Returned weight and bias gradients are still dense. Reduce input-derivative latency and the cost of expanding and applying parameter gradients. Check optimizer state, reused gradients and duplicate updates against the packed Inductor control before changing that path. [Shared shortlist measurements](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists) |
 | G58 | Evidence for each supported operator | Open. Generate an inventory that links each public operator to its capture, forward, backward and native A100 tests. Record which advertised dtypes, layouts and shape tails each test runs. Prioritize missing tests for operators reached by unchanged repositories and record which operators block each unsuccessful compile. |
-| G59 | Large MSE reductions | Open. The A100 profile attributes 117.00 µs to the single-block MSE reduction on a `512×512` output. Evaluate a tiled deterministic reduction with an explicit rounding policy. Verify scalar outputs, gradients and updated parameters on odd tails and large inputs, then measure complete training steps. [Operator profile](../exp/triton_parity/a100_review/shared-shortlist-backward-results.json) |
+| G59 | Large MSE reductions | Resolved for native FP32 MSE. The compiler divides outputs with at least 16,384 elements into independently reduced tiles. Verification covers shifted storage, odd tails and nonfinite values. Paired SGD replays check loss accuracy, bitwise gradients and final parameters. [A100 MSE measurements](../exp/triton_parity/a100_review/README.md#tiled-mean-squared-error) |
 
 ### What needs to close for SM80 repository use
 

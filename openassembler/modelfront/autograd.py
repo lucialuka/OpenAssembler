@@ -288,19 +288,15 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
     from .optimization import optimize_plan
     from .runtime import build_bundle
 
-    plan = optimize_plan(
-        capture_model(
-            model,
-            example_inputs,
-            math_mode=math_mode,
-            allow_inplace=allow_inplace,
-            dropout=dropout,
-            seed=seed,
-            output_key=output_key,
-            output_index=output_index,
-        ),
-        storage_views=storage_views,
-        reuse_storage=reuse_storage,
+    plan = capture_model(
+        model,
+        example_inputs,
+        math_mode=math_mode,
+        allow_inplace=allow_inplace,
+        dropout=dropout,
+        seed=seed,
+        output_key=output_key,
+        output_index=output_index,
     )
     if tensor_packing not in ('separate','dual') or tensor_packing=='dual' and math_mode!=FP16_MATH:
         raise ValueError('dual tensor packing requires explicit f16_rne_f32_accum math')
@@ -314,6 +310,7 @@ def compile_model(model, example_inputs, output_dir, *, opt_level="opt", math_mo
     if policy!={'name':'sgd'}:plan['optimizer']=policy
     if type(optimizer_fusion) is not bool:raise ValueError('optimizer_fusion must be boolean')
     if optimizer_fusion:plan['optimizer_fusion']=True
+    plan = optimize_plan(plan, storage_views=storage_views, reuse_storage=reuse_storage)
     weights = extract_weights(model, plan)
     build_bundle(plan, weights, output_dir, opt_level=opt_level, sass_listings=sass_listings)
     return CompiledModel(plan, weights, output_dir)

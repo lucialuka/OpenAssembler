@@ -489,6 +489,12 @@ def test_zero_toml_shared_shortlist_on_a100(tmp_path, packed, training):
         backward = {s["kernel"] for s in plan["backward"]["steps"]}
         assert {"linear_dx_compact", "linear_dw_expand", "bias_grad_expand"} <= backward
         assert "index_select_backward" not in backward
+        if packed:
+            assert plan["mse_partials_for"] == plan["outputs"][0]
+            ledger = json.loads((out / "native-ledger.json").read_text())
+            loss_ops = {record["signature"]["op"] for record in ledger["kernels"].values()}
+            assert {"mse_partials", "mse_finish", "mse_grad"} <= loss_ops
+            assert "mse" not in loss_ops
     assert not any(plan["buffers"][step["output"]]["shape"][-1] == width for step in plan["steps"])
     for name in ("model-build-report", "model-run"):
         report = json.loads((out / f"{name}.json").read_text())
