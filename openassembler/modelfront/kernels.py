@@ -480,6 +480,12 @@ def prepare(plan):
     for name in backward.get("grad_parameters", {}):
         kernel = emit_kernel("sgd", [specs[name]]*2, specs[name])
         kernels[kernel.name] = kernel
+    from .optimization import shortlist_sgd_expansions
+    from .kernels_selected_backward import emit_shortlist_sgd
+    for name, expansion in shortlist_sgd_expansions(plan).items():
+        kernel = emit_shortlist_sgd(expansion["kernel"], [specs[x] for x in expansion["inputs"]],
+                                    specs[expansion["output"]], specs[name])
+        kernels[kernel.name] = kernel
     clip_norm = plan.get("clip_grad_norm")
     if clip_norm is not None:
         if (isinstance(clip_norm, bool) or type(clip_norm) not in (int, float)

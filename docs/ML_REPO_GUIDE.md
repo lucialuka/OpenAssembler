@@ -353,7 +353,10 @@ unrequested scores on supported shapes. The optimization applies if the
 full projection has a single consumer. During training on eligible shapes,
 the backward pass can work from the shortlist directly. Signed indices and
 repeated picks follow the same PyTorch semantics, and parameter gradients have
-the shapes expected by the optimizer. [Linear and indexing operators](MODELS.md#supported-operations)
+the shapes expected by the optimizer. An eligible native training step with
+plain SGD also combines gradient expansion with the weight update. A repo can
+use the same PyTorch expression and training command to get this path.
+[Linear and indexing operators](MODELS.md#supported-operations)
 
 For a model called as `model(features, mask)`, save one NumPy archive per
 batch. Number the inputs in the same order as the positional arguments.

@@ -14,7 +14,7 @@ from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
 def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None,
-          equal_nan=False, check_zero_sign=False):
+          equal_nan=False, check_zero_sign=False, rate=None, updated_parameter=None):
     if cubin is None:
         source = directory / (kernel.name + '.ptx')
         source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
@@ -34,11 +34,16 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
         if index_status is not None:
             status = torch.zeros(1, dtype=torch.int32, pin_memory=True)
             args.append(ctypes.c_uint64(status.data_ptr()))
+        if rate is not None:
+            args.append(ctypes.c_float(rate))
+        original = inputs[-1].clone() if updated_parameter is not None else None
         poisons = (float('nan'), -123.5) if expected.is_floating_point() else (0x5a5a, -0x1111)
         if expected.dtype == torch.bool:
             poisons = (True, False)
         for poison in poisons:
             actual.fill_(poison)
+            if original is not None:
+                inputs[-1].copy_(original)
             torch.cuda.synchronize()
             driver.launch(fn, kernel.grid, (kernel.threads, 1, 1), args, smem=getattr(kernel, 'smem', 0))
             torch.cuda.synchronize()
@@ -53,6 +58,8 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
             if check_zero_sign:
                 zeros = expected == 0
                 torch.testing.assert_close(result[zeros].view(torch.int32), expected[zeros].view(torch.int32))
+            if updated_parameter is not None:
+                torch.testing.assert_close(inputs[-1].cpu().view(torch.int32), updated_parameter.view(torch.int32))
         return result
     finally:
         driver.unload(module)
@@ -412,6 +419,56 @@ def check_expanded_weight_gradient(driver, root):
     return [['nonfinite_columns', list(features.shape)], ['linear_dw_expand', list(result.shape)]]
 
 
+def check_fused_shortlist_sgd(driver, root):
+    from openassembler.modelfront.kernels_selected_backward import emit_shortlist_sgd
+
+    def spec(value, dtype='f32'):
+        return {'shape': list(value.shape), 'dtype': dtype}
+
+    cases = []
+    for picks, width, depth in ((13, 1025, None), (129, 1031, 19)):
+        name = 'linear_dw_expand' if depth else 'bias_grad_expand'
+        tail = (depth,) if depth else ()
+        packed = torch.randint(-8, 9, (picks, *tail)).float() / 8
+        parameter = torch.randint(-8, 9, (width, *tail)).float() / 8
+        parameter[0] = -0.0
+        parameter[3] = float('nan')
+        parameter[-1] = float('inf')
+        words = (picks + 31) // 32
+        header = int(words > 1)
+        mask = torch.zeros(width, words + header, dtype=torch.int64)
+        hits = {2: (1, picks - 1), width - 1: (picks - 2,)}
+        for row, members in hits.items():
+            for pick in members:
+                word, position = divmod(pick, 32)
+                mask[row, header + word] |= 1 << position
+                if header:
+                    mask[row, 0] |= 1 << word
+        grads = torch.zeros_like(parameter)
+        args = [packed, mask]
+        specs = [spec(packed), spec(mask, 'i64')]
+        if depth:
+            flags = torch.zeros(depth, dtype=torch.bool)
+            flags[-1] = True
+            grads[:, flags] = float('nan')
+            args.append(flags)
+            specs.append(spec(flags, 'bool'))
+        for row, members in hits.items():
+            grads[row] = packed[min(members)]
+        param_spec = spec(parameter)
+        expansion = emit_kernel(name, specs, param_spec)
+        expanded = check(driver, root, expansion, args, grads, equal_nan=True, check_zero_sign=True)
+        dense_sgd = emit_kernel('sgd', [param_spec] * 2, param_spec)
+        fused = emit_shortlist_sgd(name, specs, param_spec, param_spec)
+        for rate in (0.03125, -0.0):
+            updated = check(driver, root, dense_sgd, (parameter, expanded), parameter - rate * grads,
+                            equal_nan=True, rate=rate)
+            check(driver, root, fused, (*args, parameter), grads, rate=rate, equal_nan=True, check_zero_sign=True,
+                  updated_parameter=updated)
+            cases.append([fused.op, width, picks, rate, 'duplicate picks, signed zero and nonfinite values'])
+    return cases
+
+
 def check_compact_shortlist_gradient(driver, root):
     from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape, shortlist_matrix_depth
 
@@ -615,6 +672,7 @@ def main():
         cases.extend(check_selected_weight_gradient(driver, root))
         cases.extend(check_expanded_weight_gradient(driver, root))
         cases.extend(check_compact_shortlist_gradient(driver, root))
+        cases.extend(check_fused_shortlist_sgd(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

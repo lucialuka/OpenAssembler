@@ -132,3 +132,37 @@ def test_adding_native_loss_replans_the_complete_region_and_pins_both_outputs():
     for name in result['outputs']:
         assert result['storage']['lifetimes'][name][1] == horizon
     prepare(result)
+
+
+def test_shortlist_sgd_pins_expansion_operands_and_respects_optimizer_policy():
+    from openassembler.modelfront.graph import capture_model
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.optimization import shortlist_sgd_expansions
+
+    torch = pytest.importorskip("torch")
+
+    class Project(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = torch.nn.Linear(128, 4096)
+
+        def forward(self, x, picks):
+            return self.project(x)[..., picks]
+
+    captured = capture_model(Project(), (torch.zeros(128, 128), torch.arange(13)))
+    plan = optimize_plan(captured, reuse_storage=True)
+    updates = shortlist_sgd_expansions(plan)
+    assert set(updates) == {"parameter:project.weight", "parameter:project.bias"}
+    prepare(plan)
+    end = len(plan["steps"]) + len(plan["backward"]["steps"]) + 2
+    for expansion in updates.values():
+        names = [*expansion["inputs"], expansion["output"]]
+        assert all(plan["storage"]["lifetimes"][name][1] == end for name in names)
+        assert len({plan["storage"]["assignments"][name] for name in names}) == len(names)
+    tampered = copy.deepcopy(plan)
+    tampered["shortlist_sgd"].pop()
+    with pytest.raises(ValueError, match="terminal parameter gradients"):
+        prepare(tampered)
+    for options in ({"optimizer": {"name": "sgd", "momentum": 0.9}}, {"optimizer": {"name": "adamw"}},
+                    {"clip_grad_norm": 1.0}):
+        assert "shortlist_sgd" not in optimize_plan({**captured, **options})

@@ -814,6 +814,49 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
   --out /tmp/oa-packed-shortlist-training.json
 ```
 
+### Fused shortlist expansion and SGD
+
+When a shared shortlist gradient is a terminal weight or bias gradient, a
+native step with plain SGD can write the dense gradient and apply the update
+in one kernel. The kernel performs the original FP32 multiply and subtract.
+It skips a parameter store when the resulting bits are identical, so a
+typical unselected row with a zero gradient needs no parameter write. The
+same arithmetic handles nonfinite gradients and both signs of zero.
+
+The saved plan records which gradients qualify. Their operands remain live
+through the update even with workspace reuse. The public `backward` and
+`update` calls use the expanded gradient directly, so edits made between
+those calls take effect. Separate updates also apply to optimizers with
+momentum, weight decay or Adam state, and to steps with gradient clipping.
+
+On an A100-SXM4-40GB, the weight-gradient expansion and update for a
+`4096×512` parameter and 512 picks took 20.48 µs in one kernel. The two
+original launches took 36.86 µs. Both paths produced bitwise-equal dense
+gradients and weights in that kernel comparison.
+
+| Rows × output width × input width | Picks | Separate OA SGD (µs) | Fused OA SGD (µs) | Inductor (µs) | Packed Inductor (µs) |
+|---|---:|---:|---:|---:|---:|
+| 512×8192×512 | 16 | 228.99 | 204.67 | 1,009.15 | 77.95 |
+| 128×8193×256 | 13 | 114.50 | 93.12 | 191.46 | 57.63 |
+| 512×4096×512 | 32 | 209.81 | 187.50 | 566.60 | 77.41 |
+| 128×4096×770 | 128 | 212.11 | 187.54 | 286.34 | 78.08 |
+| 512×4096×512 | 512 | 348.91 | 339.49 | 567.38 | 147.82 |
+| 32×4096×128 | 512 | 146.02 | 135.04 | 69.07 | 53.55 |
+
+The paired SGD runs enabled buffer reuse and matched first-step loss,
+predictions, gradients and final weights bit for bit. All 21 repository cases
+passed. The packed repository case also edited an unselected gradient row
+before a separate `update` call and checked the resulting parameter change.
+The GPU sanitizer suite covered 162 cases, including both learning-rate zero
+signs, duplicate picks and nonfinite inputs in the fused kernel.
+[Raw kernel and training measurements](fused-shortlist-sgd-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
+  --shared-index --sgd --inductor --reuse-storage --profile-stages \
+  --compare-separate-shortlist-sgd --out /tmp/oa-fused-shortlist-sgd.json
+```
+
 ## Tiled mean squared error
 
 Native FP32 training outputs with at least 16,384 elements use two MSE

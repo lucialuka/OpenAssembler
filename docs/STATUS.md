@@ -11,7 +11,7 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | 5,767 local tests passed, with 21 GPU-only tests skipped. All 21 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 158 kernel cases. Racecheck and Synccheck passed the packed shortlist schedules. | [A100 verification](../exp/triton_parity/a100_review/README.md#packed-fp32-matrix-schedules-for-inference-and-training) |
+| Tests | 5,768 local tests passed, with 21 GPU-only tests skipped. The separate parameter-alias regression also passed. All 21 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 162 kernel cases. Racecheck and Synccheck passed the fused shortlist updates. | [A100 verification](../exp/triton_parity/a100_review/README.md#fused-shortlist-expansion-and-sgd) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, assisted discovery and compensated TF32 projection performance | [Known gaps](#known-gaps) |
 
 The tabular residual regressor in `testcases/01_tabular_residual_regressor`
@@ -149,6 +149,13 @@ and packed Inductor took 44.03 µs. Packing the input derivative reduced the
 full SGD step from 785.14 to 365.69 µs in a separate paired run. Inductor
 took 591.66 µs on the original graph and 153.77 µs with packed weights.
 [Paired inference and training results](../exp/triton_parity/a100_review/README.md#packed-fp32-matrix-schedules-for-inference-and-training)
+
+Fusing gradient expansion with plain SGD reduced the full 128-pick step
+from 212.11 to 187.54 µs and the full 512-pick step from 348.91 to 339.49 µs
+in paired runs with buffer reuse. The 512-pick packed Inductor control took
+147.82 µs. First-step gradients and final weights matched the separate
+OpenAssembler update bit for bit.
+[Fused shortlist SGD measurements](../exp/triton_parity/a100_review/README.md#fused-shortlist-expansion-and-sgd)
 
 ### Mean squared error on A100
 
@@ -552,7 +559,7 @@ The original 51-item review is tracked in
 | G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The shortlist comparison covers a full SGD step with matching updates. The [attention comparison](../exp/triton_parity/a100_review/README.md#compact-fp32-attention) includes direct Triton, Inductor and full models. Extend paired tests to automated acceptance, transfers and serving workloads. |
 | G55 | Assisted discovery for complex repositories | Partial. Compilation reports live stages. Optional Nemotron discovery proposes model metadata for an incomplete local contract and records its provenance. Measure recovered repositories, incorrect proposals, abstentions, and added compile time on a held-out corpus with known contracts. [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |
 | G56 | Compensated TF32 projection performance and accuracy | Partial. A100 supports dense TF32 MMA and opt-in forward selections. Extend numerical checks to wider value ranges and reductions beyond 1,536. Reduce packing and output conversion costs, measure fused bias on expanding projections, and compare each proposed selection with FP32, direct Triton and Inductor. [Projection measurements](../exp/triton_parity/a100_review/README.md#compensated-tf32-projections) |
-| G57 | Shared shortlist derivatives and updates | Partial. Eligible A100 plans compute derivatives for up to 512 picks without allocating the full upstream gradient. Large input derivatives reuse sorted compact operands in a tiled FP32 matrix product. Returned weight and bias gradients stay dense. Reduce the cost of expanding and applying parameter gradients and check optimizer state, reused gradients and duplicate updates against packed Inductor. [Shared shortlist measurements](../exp/triton_parity/a100_review/README.md#packed-fp32-matrix-schedules-for-inference-and-training) |
+| G57 | Shared shortlist derivatives and updates | Partial. Eligible A100 plans compute derivatives for up to 512 picks without allocating the full upstream gradient. Large input derivatives use a packed FP32 matrix product. Plain SGD can write the full gradient and update weights in one pass. Cross-check other optimizer states and reduce the remaining performance gap with packed Inductor. [Shared shortlist measurements](../exp/triton_parity/a100_review/README.md#fused-shortlist-expansion-and-sgd) |
 | G58 | Evidence for each supported operator | Open. Generate an inventory that links each public operator to its capture, forward, backward and native A100 tests. Record which advertised dtypes, layouts and shape tails each test runs. Prioritize missing tests for operators reached by unchanged repositories and record which operators block each unsuccessful compile. |
 | G59 | Large MSE reductions | Resolved for native FP32 MSE. The compiler divides outputs with at least 16,384 elements into independently reduced tiles. Verification covers shifted storage, odd tails and nonfinite values. Paired SGD replays check loss accuracy, bitwise gradients and final parameters. [A100 MSE measurements](../exp/triton_parity/a100_review/README.md#tiled-mean-squared-error) |
 

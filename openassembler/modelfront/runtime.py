@@ -26,6 +26,8 @@ from contextlib import contextmanager
 
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
 from .kernels_mse import mse_partial_spec
+from .kernels_selected_backward import SHORTLIST_SGD_OPS, emit_shortlist_sgd
+from .optimization import shortlist_sgd_expansions
 
 
 from .kernels_semantics import STATUS_OPS as _STATUS_OPS
@@ -212,6 +214,7 @@ class Runtime:
         frozen_plan = json.loads(canonical(plan))
         self.plan, self.ledger, self._cubin = validate_bundle(self.root, frozen_plan)
         self.specs, self.steps, self.kernels = prepare(self.plan)
+        self._shortlist_sgd = shortlist_sgd_expansions(self.plan)
         self.recipes = tensor_recipes(self.plan,self.specs)
         self._kernel_records = {**self.ledger["kernels"], **self.ledger.get("tensor_kernels",{})}
         self.torch = torch or importlib.import_module("torch")
@@ -488,7 +491,7 @@ class Runtime:
         if kernel.op in _STATUS_OPS:
             words.append(self._status.data_ptr())
         pointers = len(words)
-        if kernel.op in ("sgd", "sgd_update"):
+        if kernel.op in ("sgd", "sgd_update") or kernel.op in SHORTLIST_SGD_OPS:
             words.append(_f32_bits(kernel.attrs.get("lr", 0.01) if lr is None else lr))
         elif kernel.op in ("adam_update", "adam_fused"):
             words.extend(_f32_bits(x) for x in (lr, *correction))
@@ -650,10 +653,12 @@ class Runtime:
                 self._thread.bound = False
                 self._thread.pending = None
 
-    def _run(self, phase, values):
+    def _run(self, phase, values, deferred=None):
         for step in self.steps:
             if step["phase"] == phase:
-                if step.get('alias'):
+                if deferred is not None and step["output"] in deferred:
+                    deferred[step["output"]] = [values[x] for x in step["inputs"]]
+                elif step.get('alias'):
                     values[step['output']] = values[step['inputs'][0]].view(self.specs[step['output']]['shape'])
                 elif step.get("custom"):
                     if step.get("zero_entry"):
@@ -816,6 +821,9 @@ class Runtime:
                              "(checked on the device)")
 
     def backward(self, seeds=None, *, zero_missing=False):
+        return self._backward(seeds, zero_missing=zero_missing)
+
+    def _backward(self, seeds, *, zero_missing=False, deferred=None):
         if self._last is None or not self._backward_ready:
             raise RuntimeError("native backward requires a completed forward")
         for name, identity in self._saved_versions.items():
@@ -845,7 +853,7 @@ class Runtime:
                                  [], values[seed])
                 else:
                     raise ValueError("non-scalar native outputs require explicit gradient seeds")
-            self._run("backward", values)
+            self._run("backward", values, deferred)
         self._tape = None
         self._backward_ready = False
         self._gradients = {"inputs": {name: values[g] for name, g in spec.get("grad_inputs", {}).items()},
@@ -917,6 +925,9 @@ class Runtime:
         return commit_checkpoint(self,staged)
 
     def update(self, lr=0.01):
+        self._update(lr)
+
+    def _update(self, lr, *, deferred=None):
         from .optimizer import optimizer_options,optimizer_state_keys
         from .kernels import _float
         options=optimizer_options(self.plan.get("optimizer",{}))
@@ -950,7 +961,18 @@ class Runtime:
                 kernel=lambda op,arity:self._emit((op,name),op,[spec]*arity,spec,options)
                 if options["name"]=="sgd":
                     if options=={"name":"sgd"}:
-                        self._launch(self._emit(("sgd",name),"sgd",[spec]*2,spec),[weight,gradient],weight,lr=lr)
+                        if deferred and name in self._shortlist_sgd:
+                            expansion = self._shortlist_sgd[name]
+                            input_specs = [self.specs[x] for x in expansion["inputs"]]
+                            output_name = expansion["output"]
+                            key = ("shortlist_sgd", name)
+                            fused = self._emitted.get(key)
+                            if fused is None:
+                                fused = emit_shortlist_sgd(expansion["kernel"], input_specs, self.specs[output_name], spec)
+                                self._emitted[key] = fused
+                            self._launch(fused, [*deferred[output_name], weight], gradient, lr=lr)
+                        else:
+                            self._launch(self._emit(("sgd",name),"sgd",[spec]*2,spec),[weight,gradient],weight,lr=lr)
                     else:
                         args=[weight,gradient]
                         if options.get("momentum",0):
@@ -989,6 +1011,26 @@ class Runtime:
         self._optimizer_step=step
         self._gradients=None
 
+    def _deferred_shortlist_gradients(self):
+        if not self._shortlist_sgd:
+            return None
+        expansion_buffers = {name for step in self._shortlist_sgd.values()
+                             for name in (*step["inputs"], step["output"])}
+
+        def span(tensor):
+            ptr = tensor.data_ptr()
+            return ptr, ptr + tensor.numel() * tensor.element_size()
+
+        spans = [span(self._last[name]) for name in expansion_buffers]
+        # A caller can bind a parameter to borrowed storage. Retain the
+        # original expansion/update order if a parameter overlaps a buffer
+        # that an expansion reads or writes.
+        for weight in self.weights.values():
+            start, stop = span(weight)
+            if any(start < end and begin < stop for begin, end in spans):
+                return None
+        return {step["output"]: None for step in self._shortlist_sgd.values()}
+
     def train_step(self, inputs, target, lr=None):
         """One fused training step; repeated steps replay as one CUDA graph."""
         if self._module is None:
@@ -1010,7 +1052,8 @@ class Runtime:
             loss_name = training["loss_output"]
             # A model output can remain exposed for diagnostics, but only the
             # scalar loss seeds its compiled backward graph.
-            gradients = self.backward({})
+            deferred = self._deferred_shortlist_gradients()
+            gradients = self._backward({}, deferred=deferred)
             loss = outputs[loss_name]
             prediction = outputs[training["model_output"]]
             rate = training.get("learning_rate", 0.01) if lr is None else lr
@@ -1066,9 +1109,16 @@ class Runtime:
                                      [prediction,target],scratch["loss"])
                     self._launch(self._emit(("mse_grad",name),"mse_grad",[self.specs[name]]*2,self.specs[name]),
                                  [prediction,target],scratch["seed"])
-            gradients = self.backward({name: scratch["seed"]}, zero_missing=(len(self.plan.get("outputs", [])) > 1))
+            deferred = self._deferred_shortlist_gradients()
+            gradients = self._backward({name: scratch["seed"]}, zero_missing=(len(self.plan.get("outputs", [])) > 1),
+                                       deferred=deferred)
             loss, rate = scratch["loss"], 0.01 if lr is None else lr
-        self.update(rate)
+        try:
+            self._update(rate, deferred=deferred)
+        except BaseException:
+            if deferred:
+                self._gradients = None
+            raise
         self._commit_state(self._last)
         return {"loss": loss, "outputs": outputs, "prediction": prediction, "gradients": gradients}
 

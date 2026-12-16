@@ -193,8 +193,11 @@ weight, and bias gradients. For larger shortlists, the compiler packs the
 input derivative's operands in ascending class order and uses a tiled matrix
 product. If the weights contain a nonfinite value or a result needs a signed
 zero check, the original reduction can be reconstructed directly from the
-compact gradient. The optimizer and callers receive
-the original full-sized parameter gradients. The compact path is available
+compact gradient. The optimizer and callers receive the original full-sized
+parameter gradients. On an eligible native `train_step` using plain SGD, the
+update kernel expands each terminal parameter gradient and applies SGD in one
+pass. Separate `backward` and `update` calls support editing the returned dense
+gradients before applying them. The compact path is available
 for eligible shared vectors with 4 to 512 picks, 32 to 512 activation rows,
 4,096 to 32,768 output classes and 128 to 1,024 input features.
 [A100 shared shortlist results](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists)
