@@ -177,6 +177,17 @@ across the other axes and visits matching positions in ascending order.
 The shorter-vector path scans the same index vector directly.
 [A100 index selection results](../exp/triton_parity/a100_review/README.md#compact-index-selection)
 
+A shared shortlist can also follow a linear projection, for example
+`self.project(features)[..., positions]` or
+`self.project(features).index_select(-1, positions)`. If the projection only
+feeds that selection, the compiler can skip the unselected outputs. Short
+lists use a single checked projection. Where packing is faster, native index
+selection reads the requested weight and bias rows once, then the regular
+FP32 matrix kernel multiplies the smaller matrix. The output keeps the
+original index order, including repeats. Training still computes gradients
+for the original parameter shapes.
+[A100 shared shortlist results](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists)
+
 An eligible FP32 `Linear` followed by a last-axis `gather` compiles as one
 selected projection. Write the normal PyTorch pair, such as
 `self.project(features).gather(-1, shortlist)`. The compiler can fuse it

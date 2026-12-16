@@ -347,6 +347,11 @@ use that vector directly. A repository can also declare it in `example_inputs`
 with a fixed-shape `torch.randint` call. Use bounds valid for the selection
 axis. Bracket indexing can use negative positions.
 
+When every input row uses the same shortlist of output classes,
+`self.project(features)[..., positions]` also lets the compiler skip
+unrequested scores on supported shapes. The optimization applies if the
+full projection has a single consumer. [Linear and indexing operators](MODELS.md#supported-operations)
+
 For a model called as `model(features, mask)`, save one NumPy archive per
 batch. Number the inputs in the same order as the positional arguments.
 The optional `target` below is for a training run.

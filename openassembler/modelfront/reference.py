@@ -101,12 +101,28 @@ class CPUReference:
                 bias = xs[2] if len(xs) == 4 else None
                 dense = torch.nn.functional.linear(xs[0], xs[1], bias)
                 rows = math.prod(dims[:-1])
-                result = dense[:rows].reshape(*dims[:-1], dense.shape[-1]).gather(-1, xs[-1])
+                dense = dense[:rows].reshape(*dims[:-1], dense.shape[-1])
+                index = xs[-1]
+                if index.ndim == 1:
+                    if attrs.get("wrap_negative"):
+                        index = torch.where(index < 0, index + dense.shape[-1], index)
+                    result = dense.index_select(-1, index)
+                else:
+                    result = dense.gather(-1, index)
             elif op == "nonfinite_tiles":
                 from .kernels_selected_backward import NONFINITE_TILE_ELEMENTS
 
                 result = torch.stack([(~tile.isfinite()).any()
                                       for tile in xs[0].flatten().split(NONFINITE_TILE_ELEMENTS)])
+            elif op == "nonfinite_columns":
+                result = (~xs[0].isfinite()).any(0)
+            elif op == "linear_dw_expand":
+                selected, mask, nonfinite = xs
+                bits = (mask >> torch.arange(selected.shape[0])) & 1
+                matched = bits.any(1)
+                result = selected.new_zeros(dims)
+                result[:, nonfinite] = float("nan")
+                result[matched] = selected[bits[matched].argmax(1)]
             elif op == "nonzero_rows":
                 rows, width = xs[0].shape
                 groups = dims[0]

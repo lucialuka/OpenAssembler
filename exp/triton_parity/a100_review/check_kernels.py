@@ -314,13 +314,20 @@ def check_selected_input_gradient(driver, root):
     expected = torch.tensor([[1., 0., 0., 0., 0.]]).expand(2, 5).clone()
     check(driver, root, scan, (weight,), flags)
     check(driver, root, derivative, (grad, weight, index, flags), expected)
+    compact = torch.tensor([-1020, 3, -1024, 1, 1 << 32])
+    shared_dx = emit_kernel('linear_dx_selected', [{'shape': list(grad.shape)}, weight_spec,
+                                                    {'shape': list(compact.shape), 'dtype': 'i64'}, flag_spec],
+                            {'shape': [2, 5]}, {'wrap_negative': True})
+    check(driver, root, shared_dx, (grad, weight, compact, flags), expected)
     weight[-1, -2:] = torch.tensor([float('inf'), float('nan')])
     flags[-1] = True
     expected[:, -2:] = float('nan')
     check(driver, root, scan, (weight,), flags)
     check(driver, root, derivative, (grad, weight, index, flags), expected, equal_nan=True)
+    check(driver, root, shared_dx, (grad, weight, compact, flags), expected, equal_nan=True)
     return [['nonfinite_tiles', 'finite'], ['linear_dx_selected', 'sparse'],
-            ['nonfinite_tiles', 'nonfinite tile tail'], ['linear_dx_selected', 'dense fallback']]
+            ['linear_dx_selected', 'shared signed vector'], ['nonfinite_tiles', 'nonfinite tile tail'],
+            ['linear_dx_selected', 'dense fallback'], ['linear_dx_selected', 'shared vector dense fallback']]
 
 
 def check_selected_weight_gradient(driver, root):
@@ -352,6 +359,28 @@ def check_selected_weight_gradient(driver, root):
             ['nonfinite_tiles', 'feature NaN and infinity'], ['linear_dw_selected', 'dense fallback']]
 
 
+def check_expanded_weight_gradient(driver, root):
+    features = torch.ones(37, 19)
+    features[36, 0] = float('nan')
+    features[11, -1] = float('inf')
+    flags = (~features.isfinite()).any(0)
+    flag_spec = {'shape': [19], 'dtype': 'bool'}
+    kernel = emit_kernel('nonfinite_columns', [{'shape': list(features.shape)}], flag_spec)
+    check(driver, root, kernel, (features,), flags)
+
+    picks, width = 9, 23
+    compact = torch.randint(-8, 9, (picks, 19)).float() / 8
+    mask = torch.zeros(width, 1, dtype=torch.int64)
+    mask[1, 0], mask[width - 1, 0] = (1 << 2) | (1 << 4), 1 << 8
+    result = torch.zeros(width, 19)
+    result[:, flags] = float('nan')
+    result[1], result[-1] = compact[2], compact[-1]
+    kernel = emit_kernel('linear_dw_expand', [{'shape': list(compact.shape)}, {'shape': [width, 1], 'dtype': 'i64'}, flag_spec],
+                         {'shape': list(result.shape)})
+    check(driver, root, kernel, (compact, mask, flags), result, equal_nan=True)
+    return [['nonfinite_columns', list(features.shape)], ['linear_dw_expand', list(result.shape)]]
+
+
 def check_selected_linear(driver, root):
     data = torch.randint(-8, 9, (5, 64)).float() / 8
     weight = torch.randint(-8, 9, (17, 64)).float() / 8
@@ -371,6 +400,21 @@ def check_selected_linear(driver, root):
             expected[0, 0, 0] = expected[-1, -1, -1] = float('nan')
             check(driver, root, kernel, (*matrix, invalid), expected, index_status=1)
             cases.extend([['linear_gather', use_bias, 'valid', attrs], ['linear_gather', use_bias, 'invalid', attrs]])
+        compact = picks[0, 0].clone()
+        compact[::2] -= 17
+        invalid_compact = compact.clone()
+        invalid_compact[0], invalid_compact[-1] = -(1 << 63), 1 << 32
+        matrix = (data[:4], *matrix[1:])
+        specs = [{'shape': list(t.shape)} for t in matrix] + [{'shape': [13], 'dtype': 'i64'}]
+        for attrs in ({'picks_per_block': 8}, {'picks_per_block': 4, 'whole_depth': True}):
+            attrs = {**attrs, 'wrap_negative': True}
+            kernel = emit_kernel('linear_gather', specs, {'shape': [2, 2, 13]}, attrs)
+            expected = dense[..., compact]
+            check(driver, root, kernel, (*matrix, compact), expected, index_status=0)
+            expected[..., (0, -1)] = float('nan')
+            check(driver, root, kernel, (*matrix, invalid_compact), expected, index_status=1)
+            cases.extend([['linear_gather', use_bias, 'valid shared vector', attrs],
+                          ['linear_gather', use_bias, 'invalid shared vector', attrs]])
     return cases
 
 
@@ -412,6 +456,7 @@ def main():
         cases.extend(check_selected_linear(driver, root))
         cases.extend(check_selected_input_gradient(driver, root))
         cases.extend(check_selected_weight_gradient(driver, root))
+        cases.extend(check_expanded_weight_gradient(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

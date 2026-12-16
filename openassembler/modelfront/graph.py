@@ -2371,7 +2371,9 @@ def _differentiate(plan, trainable):
             mask_shape = index_select_mask_shape(source, indices, axis)
             fibers = math.prod(source[:axis]) * math.prod(source[axis + 1:])
             backward_inputs = [dy, args[1]]
-            if indices[0] >= 16 and fibers >= 32 and math.prod(mask_shape) <= 1 << 20:
+            if axis == len(source) - 1 and source[axis] >= 4096 and fibers >= 32 and 4 <= indices[0] <= 32:
+                attrs = {**attrs, "wide_fiber": True}
+            elif indices[0] >= 16 and fibers >= 32 and math.prod(mask_shape) <= 1 << 20:
                 backward_inputs.append(emit("index_select_mask", [args[1]], mask_shape,
                                             {"wrap_negative": attrs["wrap_negative"]}, dtype="i64"))
             accumulate(args[0], emit("index_select_backward", backward_inputs, source, attrs))

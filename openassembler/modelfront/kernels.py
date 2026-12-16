@@ -79,7 +79,7 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "linear_gather":
         from .kernels_selected_linear import emit_selected_linear
         return emit_selected_linear(inputs, output, attrs)
-    if op in ("nonfinite_tiles", "nonzero_rows", "linear_dx_selected", "linear_dw_selected"):
+    if op in ("nonfinite_tiles", "nonfinite_columns", "nonzero_rows", "linear_dx_selected", "linear_dw_selected", "linear_dw_expand"):
         from .kernels_selected_backward import emit_selected_backward
         return emit_selected_backward(op, inputs, output, attrs)
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
@@ -346,6 +346,8 @@ def prepare(plan):
                     raise ValueError('selected linear requires FP32 model math')
                 index = step['inputs'][-1]
                 upper = specs[step['inputs'][1]]['shape'][0]
+                if step['attrs'].get('wrap_negative') is True:
+                    lower = -upper
             else:
                 index = step['inputs'][0]
                 upper = specs[step['inputs'][-1]]['shape'][0]
@@ -364,7 +366,7 @@ def prepare(plan):
                 if len(raw) != 8 * count:
                     raise ValueError(f'constant {op} index byte count mismatch')
                 if any(v < lower or v >= upper for (v,) in struct.iter_unpack('<q', raw)):
-                    raise ValueError(f'{index}: {op} index outside [0, {upper})')
+                    raise ValueError(f'{index}: {op} index outside [{lower}, {upper})')
     if plan.get('index_domains',[])!=expected_domains:raise ValueError('index domains differ from executable graph')
     from .kernels_ragged import ragged_domains
     if plan.get('ragged_domains', []) != ragged_domains(plan, specs):

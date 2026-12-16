@@ -448,6 +448,52 @@ def test_zero_toml_selected_projection_on_a100(tmp_path, training):
             assert any("/gradient/parameter:project.weight" in check for check in checks)
 
 
+@pytest.mark.parametrize("packed", [False, True], ids=["fused-training", "packed-inference"])
+def test_zero_toml_shared_shortlist_on_a100(tmp_path, packed):
+    np = pytest.importorskip("numpy")
+    width, depth, picks = (4096, 770, 128) if packed else (8193, 256, 13)
+    repo = tmp_path / "shared_shortlist"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.project = torch.nn.Linear({depth}, {width})\n"
+        "    def forward(self, features, index):\n"
+        "        return self.project(features)[..., index]\n"
+    )
+    examples = []
+    for step in range(3):
+        rng = np.random.default_rng(step)
+        data = rng.normal(0, 0.1, (4, 32, depth)).astype(np.float32)
+        ids = (np.arange(picks, dtype=np.int64) % 4) * (width // 5) + step
+        ids[::2] -= width
+        batch = repo / f"batch{step}.npz"
+        target = {} if packed else {"target": rng.normal(0, 0.1, (4, 32, picks)).astype(np.float32)}
+        np.savez(batch, input_0=data, input_1=ids, **target)
+        examples.extend(["--example-batch", str(batch)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--infer" if packed else "--train", "--verify", *examples]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["index_domains"] == [{"name": "index", "lower": -width, "upper": width}]
+    forward = [step["kernel"] for step in plan["steps"]]
+    if packed:
+        assert forward.count("index_select") == 2 and "linear" in forward
+    else:
+        assert "linear_gather" in forward and "linear" not in forward
+        assert {"linear_dx_selected", "linear_dw_expand"} <= {s["kernel"] for s in plan["backward"]["steps"]}
+    assert not any(plan["buffers"][step["output"]]["shape"][-1] == width for step in plan["steps"])
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        if not packed:
+            for gradient in ("/input_gradient/features", "/gradient/parameter:project.weight", "/gradient/parameter:project.bias"):
+                assert any(gradient in check["name"] for check in report["checks"])
+
+
 def test_zero_toml_additive_and_grouped_attention_training_on_a100(tmp_path):
     np = pytest.importorskip("numpy")
     repo = tmp_path / "attention"

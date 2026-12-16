@@ -658,6 +658,89 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py --ind
   --boundary-sweep --out /tmp/oa-selected-linear-boundary.json
 ```
 
+## Shared linear shortlists
+
+`Linear` followed by a last-axis `index_select` or integer-vector bracket
+indexing can reuse one shortlist across all activation rows. The compiler
+removes the full FP32 projection if the selected result is its only use.
+The fused route reads the vector directly and preserves the sequence of
+FP32 fused multiply-add operations. When shared memory holds the complete
+dot product, the fused kernel loads four operands at a
+time. The packed route selects the corresponding weight and optional bias
+rows once and runs a smaller FP32 matrix product. It covers cases such as
+770 input features that fall outside the fused route's 32-element depth
+tiles. Both preserve duplicate outputs and check the full int64 range.
+
+For larger packed cases, the dispatch covers between 32 and 512 activation
+rows, 128 to 4,096 input features, and 32 to 512 picks, with a full output
+width at least eight times the selected width. It preserves whether the
+original matrix kernel needs zero padding at the end of the reduction.
+Small aligned selections use the fused shape rules. The original dense
+projection stays live if the model exposes its complete output.
+
+Training keeps the original gradient shapes. The selection gradient adds
+repeated positions in input order. For eligible small shared shortlists, the
+compiler multiplies just the selected weight-gradient rows and expands the
+result to the original shape. The expansion copies the first result for each
+class and writes zero to untouched rows. A separate feature scan preserves
+NaN propagation for zero gradients multiplied by nonfinite features. The
+input gradient uses the original ascending class order and falls back to the
+full reduction when needed for nonfinite values or signed zero.
+
+On A100-SXM4-40GB, the inference results below include all launches in each
+route. The raw samples contain nine randomized rounds of eight CUDA graph
+calls. All OpenAssembler variants matched the dense OpenAssembler output bit
+for bit. The Inductor packed control explicitly selects weight and bias rows
+before multiplication. The direct Triton control uses FP32 IEEE arithmetic
+and the faster of its two tested tile shapes.
+
+| Rows × output width × input width | Picks | Dense OA (µs) | Shared OA (µs) | Inductor (µs) | Packed Inductor (µs) | Direct Triton (µs) |
+|---|---:|---:|---:|---:|---:|---:|
+| 1×32768×1024 | 4 | 1,063.17 | 26.62 | 103.30 | 11.65 | 40.45 |
+| 1×4096×256 | 16 | 26.62 | 7.04 | 6.40 | 7.81 | 9.60 |
+| 32×8192×128 | 4 | 27.78 | 6.27 | 18.18 | 13.95 | 7.81 |
+| 128×8193×256 | 13 | 74.62 | 10.11 | 67.58 | 18.56 | 12.93 |
+| 256×16384×256 | 8 | 282.37 | 9.86 | 169.47 | 15.74 | 12.29 |
+| 512×8192×512 | 16 | 392.70 | 30.34 | 326.27 | 18.43 | 22.27 |
+| 512×4096×1024 | 32 | 408.32 | 73.34 | 350.85 | 112.00 | 69.25 |
+| 128×4096×770 | 128 | 148.22 | 63.23 | 99.33 | 20.61 | 60.29 |
+| 512×4096×512 | 512 | 206.46 | 73.86 | 178.94 | 44.67 | 110.98 |
+| 512×1024×4096 | 64 | 660.61 | 274.94 | 433.66 | 129.41 | 277.50 |
+
+For `512×8192×512` with 16 picks, compact weight-gradient preparation,
+multiplication and expansion together took 70.14 µs. The previous sparse
+weight-gradient pipeline took 662.27 µs in the same run. Input, weight and
+bias gradients matched the dense OpenAssembler derivatives bit for bit on
+all 11 tested shapes. The full SGD benchmark also compared first-step
+outputs and gradients and final weights after repeated replay against both
+Inductor controls.
+
+| Rows × output width × input width | Picks | OpenAssembler SGD (µs) | Inductor SGD (µs) | Packed Inductor SGD (µs) |
+|---|---:|---:|---:|---:|
+| 512×8192×512 | 16 | 280.19 | 854.91 | 80.64 |
+| 128×8193×256 | 13 | 109.70 | 155.26 | 46.98 |
+| 32×8192×128 | 4 | 58.50 | 48.64 | 33.79 |
+| 512×4096×512 | 32 | 271.36 | 462.34 | 55.42 |
+| 128×4096×770 | 128 | 587.01 | 296.96 | 82.05 |
+
+OpenAssembler still builds the full upstream gradient for the input and bias
+derivatives, and the compact weight-gradient path currently covers up to 32
+picks. The 770-feature, 128-pick case uses dense derivatives and trails both
+Inductor controls. [Raw inference, SGD and gradient profile samples](shared-shortlist-results.json)
+
+The fused training and packed inference repositories compiled and replayed
+without TOML or source edits, including supplied batches with negative and
+duplicate positions. All 20 repository cases passed on A100. Compute
+Sanitizer found zero memory errors across 123 cases. Racecheck and Synccheck
+also passed the shared shortlist kernels.
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py \
+  --shared-index --inductor --triton --out /tmp/oa-shared-shortlist.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
+  --shared-index --sgd --inductor --out /tmp/oa-shared-shortlist-sgd.json
+```
+
 ## Shortlist training on A100
 
 The wide last-axis gather derivative retains the dense output buffer. Each

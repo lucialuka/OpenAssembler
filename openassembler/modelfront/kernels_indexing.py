@@ -29,10 +29,10 @@ def index_select_axis(source, indices, dim):
     return dim % len(source)
 
 
-def _wrap_index(lines, bound):
+def wrap_negative_index(lines, bound, *, value="%d12", predicate="%p6"):
     # Add the width once before unsigned comparison. Values below -width
     # retain a negative sign and fail the full-width check.
-    lines += ["setp.lt.s64 %p6,%d12,0;", f"@%p6 add.u64 %d12,%d12,{bound};"]
+    lines += [f"setp.lt.s64 {predicate},{value},0;", f"@{predicate} add.u64 {value},{value},{bound};"]
 
 
 def index_select_mask_shape(source, indices, axis):
@@ -78,7 +78,7 @@ def _emit_index_select_mask(inputs, output, attrs):
         "@%p1 ld.global.u64 %d12,[%d2]; cvt.u64.u32 %d3,%r5;",
     ]
     if attrs["wrap_negative"]:
-        _wrap_index(lines, width)
+        wrap_negative_index(lines, width)
     lines += ["setp.eq.u64 %p2,%d12,%d3; vote.sync.ballot.b32 %r8,%p2,0xffffffff;"]
     if picks % 32:
         lines += [f"setp.eq.u32 %p3,%r6,{words - 1};", f"@%p3 and.b32 %r8,%r8,{(1 << (picks % 32)) - 1};"]
@@ -221,9 +221,9 @@ def _gather_backward_rows(name, first, source, attrs):
                       (math.prod(source[:-1]), 1, 1), 128, "\n".join(lines) + "\n")
 
 
-def _gather_backward_wide_rows(name, indices, source, attrs):
+def _gather_backward_wide_rows(name, picked, source, attrs, compact_indices=None):
     """Initialize one row per CTA, then write each selected value once."""
-    width, picks = source[-1], indices[-1]
+    width, picks = source[-1], picked[-1]
     lines = [
         f".visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 output) {{",
         ".reg .b32 %r<12>; .reg .b64 %d<8>; .reg .f32 %f<3>; .reg .pred %p<4>;",
@@ -235,8 +235,12 @@ def _gather_backward_wide_rows(name, indices, source, attrs):
         "mov.u32 %r3,ordered_index; mov.u32 %r4,ordered_seed;",
         f"setp.ge.u32 %p0,%r0,{picks}; @%p0 bra zero_start;",
         f"mad.lo.u32 %r5,%r1,{picks},%r0;",
-        "mul.wide.u32 %d3,%r5,8; add.u64 %d3,%d1,%d3; ld.global.u64 %d4,[%d3];",
+        f"mul.wide.u32 %d3,{'%r0' if compact_indices else '%r5'},8; add.u64 %d3,%d1,%d3; ld.global.u64 %d4,[%d3];",
         "mul.wide.u32 %d3,%r5,4; add.u64 %d3,%d0,%d3; ld.global.f32 %f0,[%d3];",
+    ]
+    if attrs.get("wrap_negative"):
+        wrap_negative_index(lines, width, value="%d4", predicate="%p2")
+    lines += [
         f"setp.lt.u64 %p1,%d4,{width}; cvt.u32.u64 %r6,%d4; selp.u32 %r6,%r6,{width},%p1;",
         "mad.lo.u32 %r5,%r0,4,%r3; st.shared.u32 [%r5],%r6;",
         "mad.lo.u32 %r5,%r0,4,%r4; st.shared.f32 [%r5],%f0;",
@@ -268,7 +272,8 @@ def _gather_backward_wide_rows(name, indices, source, attrs):
         "mul.wide.u32 %d3,%r6,4; add.u64 %d3,%d2,%d3; st.global.f32 [%d3],%f1;",
         "done: ret;", "}",
     ]
-    return KernelSpec(name, "gather_backward", (indices, indices), source, attrs,
+    op = "index_select_backward" if compact_indices else "gather_backward"
+    return KernelSpec(name, op, (picked, compact_indices or picked), source, attrs,
                       (math.prod(source[:-1]), 1, 1), 128, "\n".join(lines) + "\n")
 
 
@@ -370,7 +375,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     columns = attrs.pop("shared_columns", None)
     unroll = attrs.pop("column_unroll", None)
     if ((not mapped and len(inputs) != 2) or set(attrs) != {"dim"} or type(wrap) is not bool
-            or (select and any(value is not None for value in (shared, wide, columns, unroll)))):
+            or (select and any(value is not None for value in (shared, columns, unroll))) or (wide and mapped)):
         raise ValueError(f"invalid {op} operands or attributes")
     if unroll is not None and (columns is None or type(unroll) is not int or unroll != 4):
         raise ValueError("gather column unrolling requires shared columns and a group size of four")
@@ -401,7 +406,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         attrs["shared_fiber"] = True
     if wide is not None:
         if (wide is not True or shared is not None or columns is not None or not backward
-                or axis != len(source) - 1 or source[:-1] != indices[:-1] or indices[-1] > 32):
+                or axis != len(source) - 1 or source[:-1] != values[:-1] or values[-1] > 32):
             raise ValueError("gather wide fibers need matching outer dimensions and at most 32 final-axis picks")
         attrs["wide_fiber"] = True
     if columns is not None:
@@ -417,7 +422,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     if shared:
         return _gather_backward_rows(name, first, out, attrs)
     if wide:
-        return _gather_backward_wide_rows(name, first, out, attrs)
+        return _gather_backward_wide_rows(name, first, out, attrs, indices if select else None)
     if columns is not None:
         return _gather_backward_columns(name, first, out, attrs)
     params = ".param .u64 a0,.param .u64 a1"
@@ -451,7 +456,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         lines += ["mul.wide.u32 %d4,%r3,4; add.u64 %d4,%d0,%d4;", "mov.u32 %r6,0;",
                   "index_loop: ld.global.u64 %d12,[%d3];"]
         if wrap:
-            _wrap_index(lines, source[axis])
+            wrap_negative_index(lines, source[axis])
         lines += ["setp.eq.u64 %p2,%d12,%d5;",
                   "@%p2 ld.global.f32 %f1,[%d4]; @%p2 add.rn.f32 %f0,%f0,%f1;",
                   f"add.u64 %d3,%d3,{8 if select else seed_stride * 8}; add.u64 %d4,%d4,{seed_stride * 4};",
@@ -464,7 +469,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
             index = "%r6"
         lines.append(f"mul.wide.u32 %d3,{index},8; add.u64 %d3,%d1,%d3; ld.global.u64 %d12,[%d3];")
         if wrap:
-            _wrap_index(lines, source[axis])
+            wrap_negative_index(lines, source[axis])
         checked_index(lines, "%d12", source[axis])
         lines += ["cvt.u32.u64 %r5,%d12;", f"mad.lo.u32 %r3,%r5,{stride},%r3;",
                   f"mul.wide.u32 %d4,%r3,{size}; add.u64 %d4,%d0,%d4;",

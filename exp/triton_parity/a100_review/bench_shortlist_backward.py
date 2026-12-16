@@ -1,6 +1,7 @@
 """Profile checked FP32 shortlist forward and gradients at the CUDA graph boundary."""
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import json
 from pathlib import Path
 import tempfile
@@ -32,13 +33,14 @@ def eager_step(features, weight, bias, index, seed):
     import torch
 
     def project(x, w, b):
-        return torch.nn.functional.linear(x, w, b).gather(-1, index)
+        dense = torch.nn.functional.linear(x, w, b)
+        return dense.index_select(-1, index) if index.ndim == 1 else dense.gather(-1, index)
 
     output, gradient = torch.func.vjp(project, features, weight, bias)
     return (output, *gradient(seed))
 
 
-def benchmark(torch, root, compare_inductor):
+def benchmark(torch, root, compare_inductor, *, shared=False):
     torch.empty(1, device="cuda")
     driver = Driver()
     stream = torch.cuda.current_stream().cuda_stream
@@ -48,8 +50,8 @@ def benchmark(torch, root, compare_inductor):
         features = torch.randn(rows, depth, device="cuda") / 8
         weight = torch.randn(width, depth, device="cuda") / 8
         bias = torch.randn(width, device="cuda") / 16
-        index = torch.randint(width, (rows, picks), device="cuda")
-        index[:, 1] = index[:, 0]  # Include one duplicate in every row.
+        index = torch.randint(width, (picks,) if shared else (rows, picks), device="cuda")
+        index[..., 1] = index[..., 0]  # Include one duplicate in every row.
         seed = torch.randn(rows, picks, device="cuda") / 8
         dense_grad = torch.empty(rows, width, device="cuda")
         flags = torch.empty(nonfinite_tile_shape(weight.shape), dtype=torch.bool, device="cuda")
@@ -67,15 +69,17 @@ def benchmark(torch, root, compare_inductor):
                 arguments = (*inputs, output, status) if index_status else (*inputs, output)
                 return compile_launch(root, resources, driver, kernel, arguments, op)
 
-            policy = selected_linear_policy(features.shape, weight.shape, index.shape)
+            layout = (rows, picks) if shared else index.shape
+            policy = selected_linear_policy(features.shape, weight.shape, layout, shared=shared)
             assert policy is not None
             project = launch("linear_gather", (features, weight, bias, index), outputs[0], policy,
                              index_status=True)
-            gather_policy = gather_backward_policy(dense_grad.shape, index.shape, 1)
+            gather_op = "index_select_backward" if shared else "gather_backward"
+            gather_policy = ({"wide_fiber": True} if width >= 4096 else {}) if shared else gather_backward_policy(dense_grad.shape, index.shape, 1)
             previous_policy = dict(gather_policy)
             previous_policy.pop("wide_fiber", None)
-            previous = launch("gather_backward", (seed, index), dense_grad, {"dim": 1, **previous_policy})
-            wide = launch("gather_backward", (seed, index), dense_grad, {"dim": 1, "wide_fiber": True})
+            previous = launch(gather_op, (seed, index), dense_grad, {"dim": 1, **previous_policy})
+            wide = launch(gather_op, (seed, index), dense_grad, {"dim": 1, "wide_fiber": True})
             dx = launch("linear_dx", (dense_grad, weight), outputs[1])
             scan = launch("nonfinite_tiles", (weight,), flags)
             selected_dx = launch("linear_dx_selected", (dense_grad, weight, index, flags), outputs[1])
@@ -85,10 +89,24 @@ def benchmark(torch, root, compare_inductor):
             selected_dw = launch("linear_dw_selected", (dense_grad, features, active_rows, feature_flags), outputs[2])
             db = launch("bias_grad", (dense_grad,), outputs[3])
             scatter = wide if gather_policy.get("wide_fiber") else previous
-            use_dx = selected_gradient_policy("linear_dx", dense_grad.shape, weight.shape, index.shape)
-            use_dw = selected_gradient_policy("linear_dw", dense_grad.shape, features.shape, index.shape)
+            use_dx = selected_gradient_policy("linear_dx", dense_grad.shape, weight.shape, layout)
+            use_dw = selected_gradient_policy("linear_dw", dense_grad.shape, features.shape, layout)
             input_gradient = [scan, selected_dx] if use_dx else [dx]
             weight_gradient = [feature_scan, masks, selected_dw] if use_dw else [dw]
+            compact_dw = []
+            if shared and use_dw:
+                packed = torch.empty(rows, picks, device="cuda")
+                selected = torch.empty(picks, depth, device="cuda")
+                membership = torch.empty(width, 1, dtype=torch.int64, device="cuda")
+                nonfinite = torch.empty(depth, dtype=torch.bool, device="cuda")
+                compact_dw = [
+                    launch("index_select", (dense_grad, index), packed, {"dim": 1}, index_status=True),
+                    launch("linear_dw", (packed, features), selected),
+                    launch("index_select_mask", (index,), membership, {"wrap_negative": False}),
+                    launch("nonfinite_columns", (features,), nonfinite),
+                    launch("linear_dw_expand", (selected, membership, nonfinite), outputs[2]),
+                ]
+                weight_gradient = compact_dw
             graphs = {
                 "oa_previous_step": [project, previous, dx, dw, db],
                 "oa_input_gradient_step": [project, scatter, *input_gradient, dw, db],
@@ -99,6 +117,8 @@ def benchmark(torch, root, compare_inductor):
                 "oa_selected_dw": [feature_scan, masks, selected_dw], "oa_selected_dw_kernel": [selected_dw],
                 "oa_nonzero_rows": [masks],
             }
+            if compact_dw:
+                graphs["oa_compact_dw"] = compact_dw
             runs = {label: graph_replay(driver, resources, launches, stream) for label, launches in graphs.items()}
             controls = {"pytorch": eager_step}
             if inductor is not None:
@@ -140,11 +160,15 @@ def benchmark(torch, root, compare_inductor):
                "gpu_us": timings, "sample_orders": orders}
 
 
-def training_step(features, weight, bias, index, target):
+def training_step(features, weight, bias, index, target, *, packed=False):
     import torch
 
     def forward(x, w, b):
-        prediction = torch.nn.functional.linear(x, w, b).gather(-1, index)
+        if packed:
+            prediction = torch.nn.functional.linear(x, w.index_select(0, index), b.index_select(0, index))
+        else:
+            dense = torch.nn.functional.linear(x, w, b)
+            prediction = dense.index_select(-1, index) if index.ndim == 1 else dense.gather(-1, index)
         return torch.nn.functional.mse_loss(prediction, target), prediction
 
     (dx, dw, db), (loss, prediction) = torch.func.grad_and_value(forward, (0, 1, 2), has_aux=True)(features, weight, bias)
@@ -153,24 +177,28 @@ def training_step(features, weight, bias, index, target):
     return loss, prediction, dx, dw, db
 
 
-def benchmark_training(torch, root, compare_inductor):
+def benchmark_training(torch, root, compare_inductor, *, shared=False):
     class Shortlist(torch.nn.Module):
         def __init__(self, depth, width):
             super().__init__()
             self.project = torch.nn.Linear(depth, width)
 
         def forward(self, features, index):
-            return self.project(features).gather(-1, index)
+            dense = self.project(features)
+            return dense.index_select(-1, index) if shared else dense.gather(-1, index)
 
     controls = {"pytorch": training_step}
     if compare_inductor:
         controls["inductor"] = torch.compile(training_step, dynamic=False, fullgraph=True)
+        if shared:
+            controls["inductor_packed"] = torch.compile(partial(training_step, packed=True), dynamic=False, fullgraph=True)
 
-    for rows, width, depth, picks in CASES[:7]:
+    cases = (CASES[0], CASES[1], CASES[4], CASES[6], (128, 4096, 770, 128)) if shared else CASES[:7]
+    for rows, width, depth, picks in cases:
         model = Shortlist(depth, width)
         features = torch.randn(rows, depth) / 8
-        index = torch.randint(width, (rows, picks))
-        index[:, 1] = index[:, 0]
+        index = torch.randint(width, (picks,) if shared else (rows, picks))
+        index[..., 1] = index[..., 0]
         target = torch.randn(rows, picks, device="cuda") / 8
         plan = optimize_plan(capture_model(model, (features, index)))
         weights = extract_weights(model, plan)
@@ -222,6 +250,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inductor", action="store_true")
     parser.add_argument("--sgd", action="store_true", help="Capture the original model and time MSE and the SGD update")
+    parser.add_argument("--shared-index", action="store_true", help="Use a shared index vector")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     torch.manual_seed(14)
@@ -230,7 +259,7 @@ if __name__ == "__main__":
     torch.backends.cuda.matmul.allow_tf32 = False
     report = {"device": torch.cuda.get_device_name(), "torch": torch.__version__,
               "samples": SAMPLES, "repeats": REPEATS, "includes_sgd_update": args.sgd, "results": []}
-    suite = benchmark_training if args.sgd else benchmark
+    suite = partial(benchmark_training if args.sgd else benchmark, shared=args.shared_index)
     with tempfile.TemporaryDirectory(prefix="oa-shortlist-backward-") as directory:
         for row in suite(torch, Path(directory), args.inductor):
             report["results"].append(row)

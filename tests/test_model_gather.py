@@ -325,3 +325,51 @@ def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, w
     torch.testing.assert_close(actual, expected)
     seeds = {name: torch.ones_like(tensor) for name, tensor in expected.items()}
     torch.testing.assert_close(after.backward(seeds), before.backward(seeds))
+
+
+@pytest.mark.parametrize("features,width,count,expose", [
+    ((4, 8, 128), 4096, 7, False),
+    ((16, 8, 128), 4096, 7, False),
+    ((8, 4, 130), 1024, 72, False),
+    ((8, 4, 130), 1024, 72, True),
+])
+def test_shared_shortlist_preserves_signed_indices_and_derivatives(features, width, count, expose):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.optimization import optimize_plan
+    from openassembler.modelfront.reference import CPUReference
+
+    class SharedProjection(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = torch.nn.Linear(features[-1], width)
+
+        def forward(self, x, index):
+            dense = self.project(x)
+            selected = dense[..., index]
+            return (selected, dense) if expose else selected
+
+    model = SharedProjection()
+    x = torch.randn(features) / 8
+    index = torch.arange(count) % 4 * (width // 5) - width
+    plan = capture_model(model, (x, index))
+    optimized = optimize_plan(plan, reuse_storage=True)
+    _, steps, _ = prepare(optimized)
+    assert optimized["index_domains"] == [{"name": "index", "lower": -width, "upper": width}]
+    forward = [step["kernel"] for step in steps if step["phase"] == "forward"]
+    if count == 7:
+        assert "linear_gather" in forward and "linear" not in forward
+        assert any(step["kernel"] == "linear_dx_selected" and step["attrs"] == {"wrap_negative": True} for step in steps)
+        expanded = any(step["kernel"] == "linear_dw_expand" for step in steps)
+        assert expanded is (features[0] * features[1] >= 128)
+    else:
+        assert forward.count("index_select") == (1 if expose else 2)
+        linear, = (step for step in steps if step["kernel"] == "linear" and step["phase"] == "forward")
+        assert optimized["buffers"][linear["output"]]["shape"][-1] == (width if expose else count)
+    weights = extract_weights(model, plan)
+    control, variant = CPUReference(plan, weights), CPUReference(optimized, weights)
+    expected = control.forward((x, index))
+    torch.testing.assert_close(variant.forward((x, index)), expected)
+    seeds = {name: torch.randn_like(value) for name, value in expected.items()}
+    torch.testing.assert_close(variant.backward(seeds), control.backward(seeds))
