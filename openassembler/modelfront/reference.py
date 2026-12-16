@@ -187,6 +187,26 @@ class CPUReference:
                 result = torch.gather(xs[0], attrs["dim"], xs[1])
             elif op == "gather_backward":
                 result = xs[0].new_zeros(dims).scatter_add_(attrs["dim"], xs[1], xs[0])
+            elif op == "index_select_mask":
+                width, pitch = dims
+                index = torch.where(xs[0] < 0, xs[0] + width, xs[0]) if attrs["wrap_negative"] else xs[0]
+                picks = torch.arange(index.numel())
+                words = (index.numel() + 31) // 32
+                summary = pitch != words
+                result = index.new_zeros(dims)
+                result.flatten().scatter_add_(0, index * pitch + picks // 32 + summary, 1 << (picks % 32))
+                if summary:
+                    result[:, 0] = ((result[:, 1:] != 0).long() << torch.arange(words)).sum(1)
+            elif op in ("index_select", "index_select_backward"):
+                axis = attrs["dim"]
+                index = xs[1]
+                if attrs["wrap_negative"]:
+                    width = xs[0].shape[axis] if op == "index_select" else dims[axis]
+                    index = torch.where(index < 0, index + width, index)
+                if op == "index_select":
+                    result = xs[0].index_select(axis, index)
+                else:
+                    result = xs[0].new_zeros(dims).index_add_(axis, index, xs[0])
             elif op == "sum_to":
                 result = xs[0].sum_to_size(dims)
             elif op == "broadcast_to":

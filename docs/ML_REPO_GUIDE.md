@@ -340,6 +340,13 @@ your own data loader, including related tensors such as tokens and attention
 masks. Export the batch from your existing data pipeline. The model source
 and its forward signature can stay as they are.
 
+For a model that selects rows or columns with one index tensor, export the
+index as a one-dimensional `int64` array. Expressions such as
+`features[:, positions]` and `torch.index_select(features, 1, positions)`
+use that vector directly. A repository can also declare it in `example_inputs`
+with a fixed-shape `torch.randint` call. Use bounds valid for the selection
+axis. Bracket indexing can use negative positions.
+
 For a model called as `model(features, mask)`, save one NumPy archive per
 batch. Number the inputs in the same order as the positional arguments.
 The optional `target` below is for a training run.
@@ -463,7 +470,7 @@ most often:
 | Field | Default | What it controls |
 |---|---|---|
 | `entrypoint`, `factory`, `factory_config` | discovered / `create_model` | Python file, top-level class/function, and `@dataclass`/`SimpleNamespace` config constructor |
-| `input_shapes`, `input_dtypes`, `input_ranges` | discovered / `f32`, `[0, 1)` | Exact fixed shapes ($\le 2^{28}$ elements), dtypes (`f32`, `i64`, `bool`), and `[lo, hi)` token ranges for `i64` verification inputs |
+| `input_shapes`, `input_dtypes`, `input_ranges` | discovered / `f32`, `[0, 1)` | Exact fixed shapes ($\le 2^{28}$ elements), dtypes (`f32`, `i64`, `bool`), and signed `[lo, hi)` ranges for `i64` verification inputs |
 | `mode`, `loss`, `ignore_index`, `label_smoothing` | `inference`, `mse`, none, `0.0` | `training` compiles backward + optimizer; `cross_entropy` handles rank-2+ `[..., classes]` logits |
 | `output_key` / `output_index` | none | Selects loss tensor when model returns a dict or tuple/list |
 | `dropout`, `allow_inplace`, `prepare`, `autograd_functions` | `"error"`, `false`, `"strict"`, `"error"` | Set `dropout = "rng"` (Philox RNG, requires `execution = "direct"`), `allow_inplace = true` (`inplace=True` activations), `prepare = "auto_cpu_fp32"` (auto-cast CPU weights/buffers; `.cuda()` still rejected), `autograd_functions = "differentiate"` |

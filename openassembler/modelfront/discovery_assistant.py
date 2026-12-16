@@ -21,7 +21,7 @@ _INSTRUCTIONS = (
     'top-level function or class that constructs an nn.Module. Use only observed '
     'constructor values and input shapes. Respect the entrypoint and shapes supplied by the user. '
     'Return a JSON object with entrypoint, factory, input_shapes, and optionally '
-    'input_dtypes (f32, i64, bool), input_ranges (nonnegative half-open bounds for i64), '
+    'input_dtypes (f32, i64, bool), input_ranges (half-open bounds within [-2^31, 2^31] for i64), '
     'factory_args (array), and factory_kwargs (object). Use JSON null if the evidence '
     'does not establish a unique contract. Do not return code or explanations.'
 )

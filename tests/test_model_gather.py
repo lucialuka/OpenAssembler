@@ -67,6 +67,78 @@ def test_gather_gradient_accumulates_duplicates_and_zeros_unselected_cells():
     assert struct.unpack("<12f", data) == (0, 5, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0)
 
 
+@pytest.mark.parametrize("dtype,fmt", [("f32", "f"), ("i64", "q"), ("bool", "B")])
+def test_index_select_wraps_negative_ids_and_checks_full_int64(dtype, fmt):
+    import math
+
+    source = (1, 0, 0, 1, 1, 1) if dtype == "bool" else (7, 9, 11, 13, 17, 19)
+    ids = (-3, -1, 1, -4, 1 << 32, -(1 << 63), 3)
+    kernel = emit_kernel("index_select", [{"shape": [1, 3, 2], "dtype": dtype},
+                                          {"shape": [len(ids)], "dtype": "i64"}],
+                         {"shape": [1, len(ids), 2], "dtype": dtype}, {"dim": 1, "wrap_negative": True})
+    fmt_out = f"<{len(ids) * 2}{fmt}"
+    data, status = _emulate(kernel, [struct.pack(f"<6{fmt}", *source), struct.pack(f"<{len(ids)}q", *ids)],
+                            struct.calcsize(fmt_out), status=True)
+    result = struct.unpack(fmt_out, data)
+    assert status == 1 and result[:6] == (*source[:2], *source[4:], *source[2:4])
+    assert all(math.isnan(x) if dtype == "f32" else x == 0 for x in result[6:])
+
+
+def test_index_select_mask_and_gradient_keep_pick_order_across_words():
+    ids = [-(1 << 63)] * 66
+    ids[0], ids[32], ids[-1], ids[22] = 1, -2, 1, 2
+    mask_shape = {"shape": [3, 4], "dtype": "i64"}
+    index_shape = {"shape": [len(ids)], "dtype": "i64"}
+    mask = emit_kernel("index_select_mask", [index_shape], mask_shape, {"wrap_negative": True})
+    raw = struct.pack(f"<{len(ids)}q", *ids)
+    masks, _ = _emulate(mask, [raw], 96)
+    assert struct.unpack("<12q", masks) == (0, 0, 0, 0, 7, 1, 1, 2, 1, 1 << 22, 0, 0)
+    grad = [17.0] * (len(ids) * 2)
+    grad[0:2], grad[64:66], grad[-2:], grad[44:46] = [1e20, 2.0], [-1e20, -3.0], [1.0, 0.5], [4.0, 8.0]
+    for inputs in ([{"shape": [1, len(ids), 2]}, index_shape],
+                   [{"shape": [1, len(ids), 2]}, index_shape, mask_shape]):
+        kernel = emit_kernel("index_select_backward", inputs, {"shape": [1, 3, 2]},
+                             {"dim": 1, "wrap_negative": True})
+        packed = [struct.pack(f"<{len(grad)}f", *grad), raw]
+        if len(inputs) == 3:
+            packed.append(masks)
+        actual, _ = _emulate(kernel, packed, 24)
+        assert struct.unpack("<6f", actual) == (0, 0, 1, -0.5, 4, 8)
+
+
+@pytest.mark.parametrize("form", ["brackets", "function", "method"])
+def test_index_select_captures_both_apis_and_bracket_indexing(form):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class Select(torch.nn.Module):
+        def forward(self, x, index):
+            if form == "brackets":
+                return x[..., index, :]
+            if form == "method":
+                return x.index_select(-2, index)
+            return torch.index_select(input=x, dim=1, index=index)
+
+    x = torch.arange(2 * 5 * 19, dtype=torch.float32).reshape(2, 5, 19).requires_grad_()
+    ids = torch.arange(35) % 5
+    if form == "brackets":
+        ids[1::2] -= 5
+    model = Select()
+    plan = capture_model(model, (x, ids))
+    _, steps, _ = prepare(plan)
+    assert [step["kernel"] for step in steps] == ["index_select", "index_select_mask", "index_select_backward"]
+    assert plan["index_domains"] == [{"name": "index", "lower": -5 if form == "brackets" else 0, "upper": 5}]
+    oracle = CPUReference(plan, {})
+    output = plan["outputs"][0]
+    expected = model(x, ids)
+    torch.testing.assert_close(oracle.forward((x, ids))[output], expected, atol=0, rtol=0)
+    seed = (torch.arange(expected.numel()) % 23).reshape_as(expected).float() / 8
+    gradient, = torch.autograd.grad(expected, x, seed)
+    torch.testing.assert_close(oracle.backward({output: seed})["inputs"]["x"], gradient, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("width", [516, 517])
 def test_gather_wide_fibers_preserve_order_and_zero_each_row(width):
     index_shape = [2, 1, 7]

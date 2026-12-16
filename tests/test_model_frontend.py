@@ -262,6 +262,18 @@ def test_example_batches_discover_inputs_and_stay_out_of_model_source(tmp_path, 
     assert not (root / 'output' / 'model.json').exists()
 
 
+def test_discovery_uses_signed_example_index_ranges(tmp_path):
+    (tmp_path / 'model.py').write_text(
+        'import torch\nclass Model(torch.nn.Module):\n'
+        '    def forward(self, features, positions):\n        return features[:, positions]\n'
+        'example_inputs = (torch.randn(2, 17, 4), torch.randint(-17, 17, (9,)))\n'
+    )
+    config = load_config(tmp_path)
+    assert config['input_shapes'] == [[2, 17, 4], [9]]
+    assert config['input_dtypes'] == ['f32', 'i64']
+    assert config['input_ranges'][1] == [-17, 17]
+
+
 @pytest.mark.parametrize('invalid', ['missing input', 'object', 'different shape'])
 def test_example_batch_rejects_malformed_or_inconsistent_arrays(invalid):
     import io

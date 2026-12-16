@@ -572,6 +572,45 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py --column-sweep
   --out /tmp/oa-gather-columns.json
 ```
 
+## Compact index selection
+
+`index_select` and `x[..., positions, :]` read a one-dimensional int64 index
+directly. The backward kernel uses one thread per FP32 destination and adds
+matching seeds in selection order. For a reused vector of at least 16 picks,
+the compiler builds a bitmap once and reuses it across other axes. When the
+bitmap needs two to 32 words per destination, the build kernel also records
+which words contain matches so the gradient can skip the others. The bitmap
+policy requires at least 32 fibers per selected position and at most 8 MiB of
+temporary storage.
+
+The A100-SXM4-40GB results use nine randomized rounds of eight replayed calls.
+The timings include the mask build and gradient. Backward rows used
+`index_add_` with a zeroed destination for the PyTorch and Inductor controls.
+All paths matched the CPU result exactly for the tested binary fractions and
+repeated positions.
+
+| Input shape | Axis | Picks | OpenAssembler forward | Inductor forward | OpenAssembler direct scan backward | OpenAssembler bitmap backward | Inductor backward |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 512×2048 | 1 | 16 | 3.20 µs | 3.07 µs | 55.55 µs | 17.41 µs | 11.52 µs |
+| 512×4096 | 1 | 128 | 4.10 µs | 4.10 µs | 710.91 µs | 38.02 µs | 18.56 µs |
+| 64×197×64 | 1 | 131 | 7.04 µs | 4.61 µs | 285.18 µs | 15.10 µs | 12.93 µs |
+| 171×1536 | 0 | 29 | 3.33 µs | 3.07 µs | 25.73 µs | 7.17 µs | 7.55 µs |
+| 512×768 | 0 | 384 | 5.25 µs | 3.84 µs | 413.82 µs | 14.72 µs | 9.86 µs |
+| 3×257×127 | 1 | 73 | 3.20 µs | 3.07 µs | 27.14 µs | 7.04 µs | 7.17 µs |
+
+All 18 zero-TOML repository cases passed on A100, including training with
+negative and repeated positions, replay using automatically discovered signed
+input ranges, and a same-address replay after an invalid index. Compute
+Sanitizer found zero memory errors across 111 kernel cases. Racecheck and
+Synccheck also passed the index-selection cases.
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_gather.py \
+  --index-select --inductor --out /tmp/oa-index-select.json
+```
+
+[Raw timings and exact comparison results](index-select-results.json)
+
 ## Selected FP32 projection
 
 Many scoring models use a linear layer followed by a last-axis gather of a

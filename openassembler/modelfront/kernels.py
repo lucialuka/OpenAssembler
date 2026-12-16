@@ -331,12 +331,16 @@ def prepare(plan):
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
         op = step.get('kernel')
-        if op in ('embedding','embedding_bag','gather','linear_gather'):
-            if op == 'gather':
-                from .kernels_indexing import gather_axis
+        if op in ('embedding','embedding_bag','gather','linear_gather','index_select'):
+            lower = 0
+            if op in ('gather', 'index_select'):
+                from .kernels_indexing import gather_axis, index_select_axis
                 source, index = step['inputs']
-                axis = gather_axis(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
+                axis_for = index_select_axis if op == 'index_select' else gather_axis
+                axis = axis_for(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
                 upper = specs[source]['shape'][axis]
+                if op == 'index_select' and step['attrs'].get('wrap_negative') is True:
+                    lower = -upper
             elif op == 'linear_gather':
                 if plan.get('math', 'fp32') not in ('fp32', TF32X3_MATH):
                     raise ValueError('selected linear requires FP32 model math')
@@ -351,7 +355,7 @@ def prepare(plan):
             elif specs[index].get('dtype') != 'i64':
                 raise ValueError(f'{op} indices must have i64 dtype')
             if index in external_inputs:
-                domain={'name':index,'lower':0,'upper':upper}
+                domain={'name':index,'lower':lower,'upper':upper}
                 if domain not in expected_domains:expected_domains.append(domain)
             elif index.startswith('constant:') and index in plan.get('constants', {}):
                 import base64
@@ -359,7 +363,7 @@ def prepare(plan):
                 count = math.prod(specs[index]['shape'])
                 if len(raw) != 8 * count:
                     raise ValueError(f'constant {op} index byte count mismatch')
-                if any(v < 0 or v >= upper for (v,) in struct.iter_unpack('<q', raw)):
+                if any(v < lower or v >= upper for (v,) in struct.iter_unpack('<q', raw)):
                     raise ValueError(f'{index}: {op} index outside [0, {upper})')
     if plan.get('index_domains',[])!=expected_domains:raise ValueError('index domains differ from executable graph')
     from .kernels_ragged import ragged_domains

@@ -727,7 +727,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 lo = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "low"), 0)
                 hi = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "high"), _UNKNOWN)
                 shp = next((_eval_static(rel, kw.value, env, canonical) for kw in inner.keywords if kw.arg == "size"), _UNKNOWN)
-            if type(lo) is int and type(hi) is int and _valid_shp(shp) and 0 <= lo < hi <= 2**31:
+            if type(lo) is int and type(hi) is int and _valid_shp(shp) and -(2**31) <= lo < hi <= 2**31:
                 return ("i64", list(shp), [lo, hi])
             return None
         dims = [_eval_static(rel, arg, env, canonical) for arg in inner.args]

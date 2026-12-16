@@ -235,6 +235,49 @@ def check_gather(driver, root):
     return cases
 
 
+def check_index_select(driver, root):
+    shape, picks, axis = (4, 67, 129), 73, 1
+    index = torch.arange(picks) % shape[axis]
+    index[::2] -= shape[axis]
+    broken = index.clone()
+    broken[0], broken[-1] = -(1 << 63), 1 << 32
+    selections = (shape[0], picks, shape[2])
+    opts = {'dim': axis, 'wrap_negative': True}
+    index_spec = {'shape': (picks,), 'dtype': 'i64'}
+    samples = torch.randint(-8, 9, shape)
+    cases = []
+    for dtype, value in (('f32', samples.float() / 8), ('i64', samples * (1 << 33)), ('bool', samples > 0)):
+        kernel = emit_kernel('index_select', [{'shape': shape, 'dtype': dtype}, index_spec],
+                             {'shape': selections, 'dtype': dtype}, opts)
+        expected = value[:, index, :]
+        check(driver, root, kernel, (value, index), expected, index_status=0)
+        expected[:, (0, -1), :] = float('nan') if dtype == 'f32' else 0
+        check(driver, root, kernel, (value, broken), expected, index_status=1)
+        cases.extend([['index_select', dtype, 'valid'], ['index_select', dtype, 'invalid']])
+    words = (picks + 31) // 32
+    mask_spec = {'shape': (shape[axis], words + 1), 'dtype': 'i64'}
+    mask = torch.zeros(mask_spec['shape'], dtype=torch.int64)
+    for position, value in enumerate(broken.tolist()):
+        if -shape[axis] <= value < shape[axis]:
+            mask[value % shape[axis], 0] |= 1 << (position // 32)
+            mask[value % shape[axis], 1 + position // 32] |= 1 << (position % 32)
+    kernel = emit_kernel('index_select_mask', [index_spec], mask_spec, {'wrap_negative': True})
+    check(driver, root, kernel, (broken,), mask)
+    cases.append(['index_select_mask', list(mask.shape)])
+    seed = torch.randint(-8, 9, selections).float() / 8
+    expected = torch.zeros(shape)
+    expected.index_add_(axis, index[1:-1] % shape[axis], seed[:, 1:-1, :])
+    for mapped in (False, True):
+        specs, inputs = [{'shape': selections}, index_spec], (seed, broken)
+        if mapped:
+            specs.append(mask_spec)
+            inputs = (*inputs, mask)
+        kernel = emit_kernel('index_select_backward', specs, {'shape': shape}, opts)
+        check(driver, root, kernel, inputs, expected)
+        cases.append(['index_select_backward', list(shape), mapped])
+    return cases
+
+
 def check_wide_gather(driver, root):
     cases = []
     for width in (8192, 8193):
@@ -364,6 +407,7 @@ def main():
             cases.append(['pack_bf16_rne', [3, 5], list(padded), transpose, tiled])
         cases.extend(check_bf16_tiles(driver, root))
         cases.extend(check_gather(driver, root))
+        cases.extend(check_index_select(driver, root))
         cases.extend(check_wide_gather(driver, root))
         cases.extend(check_selected_linear(driver, root))
         cases.extend(check_selected_input_gradient(driver, root))

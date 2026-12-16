@@ -800,7 +800,7 @@ class Runtime:
             self.check_status()
 
     def check_status(self):
-        """Raise for out-of-range gather or embedding indices or cross-entropy labels.
+        """Raise for out-of-range tensor indices or cross-entropy labels.
 
         Kernels check them on the device without a host round trip: the
         affected floating-point results become NaN and a status word is set. The error surfaces
@@ -809,7 +809,7 @@ class Runtime:
         """
         if self._status is not None and self._status[0].item():
             self._status.zero_()
-            raise ValueError("gather index, embedding index or cross_entropy label outside its valid range "
+            raise ValueError("gather index, index_select index, embedding index or cross_entropy label outside its valid range "
                              "(checked on the device)")
 
     def backward(self, seeds=None, *, zero_missing=False):

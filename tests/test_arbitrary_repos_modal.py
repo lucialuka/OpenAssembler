@@ -333,6 +333,73 @@ def test_zero_toml_gather_training_and_replay_on_a100(tmp_path, middle_axis):
             torch.testing.assert_close(recovered, valid, rtol=0, atol=0)
 
 
+def test_zero_toml_tensor_indexing_trains_and_replays_on_a100(tmp_path):
+    np = pytest.importorskip("numpy")
+    repo = tmp_path / "index_select"
+    repo.mkdir()
+    model_source = (
+        "import torch\n"
+        "class Model(torch.nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.project = torch.nn.Linear(5, 17)\n"
+        "    def forward(self, features, positions):\n"
+        "        selected = features[..., positions, :]\n"
+        "        return self.project(selected.index_select(-1, torch.tensor([2, 4, 2, 1, 0])))\n"
+        "example_inputs = (torch.randn(5, 257, 9), torch.randint(-257, 257, (73,)))\n"
+    )
+    (repo / "model.py").write_text(model_source)
+    paths = []
+    for step in range(3):
+        rng = np.random.default_rng(step)
+        data = rng.normal(0, 0.15, (5, 257, 9)).astype(np.float32)
+        ids = (np.arange(73, dtype=np.int64) % 19 + step) * 11
+        ids[::3] -= 257
+        ids[0] = -257
+        target = rng.normal(0, 0.1, (5, 73, 17)).astype(np.float32)
+        path = repo / f"batch{step}.npz"
+        np.savez(path, input_0=data, input_1=ids, target=target)
+        paths.extend(["--example-batch", str(path)])
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--train", "--verify", *paths]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    assert (repo / "model.py").read_text() == model_source
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["index_domains"] == [{"name": "positions", "lower": -257, "upper": 257}]
+    assert [step["kernel"] for step in plan["steps"]].count("index_select") == 2
+    assert {"index_select_mask", "index_select_backward"} <= {step["kernel"] for step in plan["backward"]["steps"]}
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        assert any("/input_gradient/features" in check["name"] for check in report["checks"])
+        assert any("/gradient/parameter:project.weight" in check["name"] for check in report["checks"])
+
+    assert main(["run", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND, "--verify-application"]) == 0
+
+    if A100_BACKEND == "local":
+        import torch
+        from openassembler.modelfront.runtime import Runtime
+
+        features, positions = torch.from_numpy(data).cuda(), torch.from_numpy(ids).cuda()
+        result = plan["loss_output"]
+        with Runtime.load(out) as runtime:
+            valid = runtime.forward((features, positions))[result].clone()
+            runtime.synchronize()
+            runtime.forward((features, positions))  # Warm the same-address replay path.
+            runtime.synchronize()
+            positions[0] = 1 << 32
+            invalid = runtime.forward((features, positions))[result]
+            with pytest.raises(ValueError, match="index_select index"):
+                runtime.synchronize()
+            assert torch.isnan(invalid[:, 0]).all()
+            torch.testing.assert_close(invalid[:, 1:], valid[:, 1:], rtol=0, atol=0)
+            positions[0] = int(ids[0])
+            recovered = runtime.forward((features, positions))[result]
+            runtime.synchronize()
+            torch.testing.assert_close(recovered, valid, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("training", [False, True], ids=["inference", "training"])
 def test_zero_toml_selected_projection_on_a100(tmp_path, training):
     np = pytest.importorskip("numpy")

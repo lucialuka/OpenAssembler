@@ -1,4 +1,4 @@
-"""Pair FP32 gather and its dense gradient against PyTorch and Inductor."""
+"""Pair FP32 gather and index_select against PyTorch and Inductor."""
 import argparse
 from contextlib import ExitStack
 import json
@@ -9,7 +9,7 @@ from exp.triton_parity.a100_review.bench_bf16 import REPEATS, SAMPLES, capture, 
 from exp.triton_parity.a100_review.bench_conv_gradients import compile_launch
 from openassembler.gpu.cuda_driver import Driver
 from openassembler.modelfront.kernels import emit_kernel
-from openassembler.modelfront.kernels_indexing import COLUMN_TILES
+from openassembler.modelfront.kernels_indexing import COLUMN_TILES, index_select_mask_shape
 
 
 CASES = (
@@ -41,6 +41,14 @@ COLUMN_CASES = (
     ((13, 33, 35), (13, 17, 35), 1),
     ((1, 13, 3), (1, 41, 3), 1),
 )
+INDEX_SELECT_CASES = (
+    ((512, 2048), 16, 1),
+    ((512, 4096), 128, 1),
+    ((64, 197, 64), 131, 1),
+    ((171, 1536), 29, 0),
+    ((512, 768), 384, 0),
+    ((3, 257, 127), 73, 1),
+)
 
 
 def torch_gather(src, index, output, dim):
@@ -53,29 +61,46 @@ def scatter(seed, index, output, dim):
     return output.zero_().scatter_add_(dim, index, seed)
 
 
-def benchmark(torch, root, cases, use_inductor):
+def torch_select(src, index, output, dim):
+    import torch
+
+    return torch.index_select(src, dim, index, out=output)
+
+
+def select_backward(seed, index, output, dim):
+    return output.zero_().index_add_(dim, index, seed)
+
+
+def benchmark(torch, root, cases, use_inductor, *, compact=False):
     torch.empty(1, device="cuda")
     driver = Driver()
     stream = torch.cuda.current_stream().cuda_stream
     compiled = {}
+    torch_forward, torch_backward = (torch_select, select_backward) if compact else (torch_gather, scatter)
     if use_inductor:
         torch._dynamo.config.cache_size_limit = max(len(cases), torch._dynamo.config.cache_size_limit)
-        compiled = {fn: torch.compile(fn, dynamic=False, fullgraph=True) for fn in (torch_gather, scatter)}
+        compiled = {fn: torch.compile(fn, dynamic=False, fullgraph=True) for fn in (torch_forward, torch_backward)}
     for storage, selected, axis in cases:
+        index_shape = (selected,) if compact else selected
+        if compact:
+            selected = (*storage[:axis], *index_shape, *storage[axis + 1:])
         src = torch.randint(-20, 21, storage).float() / 16
-        index = torch.randint(storage[axis], selected, dtype=torch.int64)
+        index = torch.randint(storage[axis], index_shape, dtype=torch.int64)
         seed = torch.randint(-20, 21, selected).float() / 16
         src_dev, index_dev, seed_dev = src.cuda(), index.cuda(), seed.cuda()
         status = torch.zeros(1, dtype=torch.int32, pin_memory=True)
-        index_spec = {"shape": list(selected), "dtype": "i64"}
+        index_spec = {"shape": list(index_shape), "dtype": "i64"}
+        forward = "index_select" if compact else "gather"
         routes = (
-            ("gather", src_dev, src.gather(axis, index), torch_gather),
-            ("gather_backward", seed_dev, torch.zeros_like(src).scatter_add_(axis, index, seed), scatter),
+            (forward, src_dev, torch_forward(src, index, torch.empty(selected), axis), torch_forward),
+            (forward + "_backward", seed_dev, torch_backward(seed, index, torch.empty_like(src), axis), torch_backward),
         )
         for op, operand, expected, eager in routes:
             actual = torch.empty_like(expected, device="cuda")
-            extra = (status,) if op == "gather" else ()
+            extra = (status,) if op == forward else ()
             candidates = {"oa": {}}
+            if op == "index_select_backward":
+                candidates["oa_index_mask"] = {}
             if op == "gather_backward" and axis == len(storage) - 1 and storage[:-1] == selected[:-1]:
                 candidates["oa_shared_fiber"] = {"shared_fiber": True}
             if op == "gather_backward" and axis != len(storage) - 1 and cases == COLUMN_CASES:
@@ -87,10 +112,19 @@ def benchmark(torch, root, cases, use_inductor):
             with ExitStack() as resources:
                 runs, checks = {}, {}
                 for label, opts in candidates.items():
-                    kernel = emit_kernel(op, [{"shape": list(operand.shape)}, index_spec],
+                    specs, args, launches = [{"shape": list(operand.shape)}, index_spec], (operand, index_dev), []
+                    if label == "oa_index_mask":
+                        shape = index_select_mask_shape(storage, index_shape, axis)
+                        mask = torch.empty(shape, dtype=torch.int64, device="cuda")
+                        mask_spec = {"shape": list(shape), "dtype": "i64"}
+                        build_mask = emit_kernel("index_select_mask", [index_spec], mask_spec, {"wrap_negative": False})
+                        launches.append(compile_launch(root, resources, driver, build_mask, (index_dev, mask), label))
+                        specs.append(mask_spec)
+                        args = (*args, mask)
+                    kernel = emit_kernel(op, specs,
                                          {"shape": list(expected.shape)}, {"dim": axis, **opts})
-                    launch = compile_launch(root, resources, driver, kernel, (operand, index_dev, actual, *extra), label)
-                    graph, executable, _ = driver.kernel_graph([launch] * REPEATS)
+                    launches.append(compile_launch(root, resources, driver, kernel, (*args, actual, *extra), label))
+                    graph, executable, _ = driver.kernel_graph(launches * REPEATS)
                     resources.callback(driver.destroy_graph, graph, executable)
                     runs[label] = lambda executable=executable: driver.launch_graph(executable, stream)
                 torch_calls = {"pytorch": eager}
@@ -108,7 +142,7 @@ def benchmark(torch, root, cases, use_inductor):
                         raise RuntimeError(f"{op} {label} failed on {storage} / {selected}")
                 assert not status.item()
                 times, orders = measure(torch, runs, graph=True)
-            yield {"op": op, "input": list(storage), "index": list(selected), "dim": axis,
+            yield {"op": op, "input": list(storage), "index": list(index_shape), "dim": axis,
                    "exact": checks, "gpu_us": times, "sample_orders": orders}
 
 
@@ -120,6 +154,7 @@ if __name__ == "__main__":
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument("--boundary-sweep", action="store_true")
     suites.add_argument("--column-sweep", action="store_true")
+    suites.add_argument("--index-select", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     torch.manual_seed(43)
@@ -127,8 +162,9 @@ if __name__ == "__main__":
     report = {"device": torch.cuda.get_device_name(), "torch": torch.__version__,
               "samples": SAMPLES, "repeats": REPEATS, "results": []}
     with tempfile.TemporaryDirectory(prefix="oa-gather-") as folder:
-        cases = COLUMN_CASES if args.column_sweep else BOUNDARY_CASES if args.boundary_sweep else CASES
-        for row in benchmark(torch, Path(folder), cases, args.inductor):
+        cases = (INDEX_SELECT_CASES if args.index_select else COLUMN_CASES if args.column_sweep
+                 else BOUNDARY_CASES if args.boundary_sweep else CASES)
+        for row in benchmark(torch, Path(folder), cases, args.inductor, compact=args.index_select):
             report["results"].append(row)
             args.out.write_text(json.dumps(report, indent=2) + "\n")
             print(row["op"], row["input"], {name: round(x["median"], 2) for name, x in row["gpu_us"].items()},

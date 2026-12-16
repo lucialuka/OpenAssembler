@@ -179,8 +179,9 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     ranges=model.get('input_ranges',[[0,1] for _ in shapes])
     if not isinstance(ranges,list) or len(ranges)!=len(shapes):raise ModelError('input_ranges must match input count')
     for dtype,bounds in zip(dtypes,ranges):
-        if dtype=='i64' and (not isinstance(bounds,list) or len(bounds)!=2 or any(type(x) is not int for x in bounds) or not 0<=bounds[0]<bounds[1]<=2**31):
-            raise ModelError('i64 example ranges need nonnegative integer [lower, upper) bounds')
+        if dtype == 'i64' and (not isinstance(bounds, list) or len(bounds) != 2
+                              or any(type(x) is not int for x in bounds) or not -(2**31) <= bounds[0] < bounds[1] <= 2**31):
+            raise ModelError('i64 example ranges require integer [lower, upper) bounds within [-2^31, 2^31]')
     math_mode = model.get('math', 'fp32')
     if math_mode not in MODEL_MATH_MODES:
         raise ModelError(f"model.math must be one of {', '.join(MODEL_MATH_MODES)}")

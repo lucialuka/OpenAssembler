@@ -19,7 +19,7 @@ class Expression(torch.nn.Module):
     'torch.sqrt(x)','x.rsqrt()','torch.nn.functional.silu(x)',
     'torch.chunk(x,3,-1)','x.split([1,2,2],dim=-1)',
     'x[:,None,:,::2]','x[...,1]','x[1,...]','x[0,1,2]',
-    'x[...,1:4:2]','x[:,-2:,::-1]',
+    'x[...,1:4:2]','x[:,-2:,::-1]', 'x[torch.tensor([-2, 1, -2])]',
 ])
 @pytest.mark.parametrize('views,reuse',[(False,False),(True,True)])
 def test_algebra_and_basic_indexing_against_autograd(expression,views,reuse):
@@ -42,7 +42,7 @@ def test_algebra_and_basic_indexing_against_autograd(expression,views,reuse):
         if value.grad is not None:torch.testing.assert_close(gradients['inputs'][spec['name']],value.grad)
 
 @pytest.mark.parametrize('expression',[
-    'x[torch.tensor([1])]', 'x[True]', 'x[:,:,0:0]', 'x[:,:,::0]',
+    'x[torch.tensor([1]), torch.tensor([2])]', 'x[True]', 'x[:,:,0:0]', 'x[:,:,::0]',
     'torch.nn.functional.silu(x,inplace=True)', 'torch.div(x,y,rounding_mode="floor")',
     'x.div(y, rounding_mode="trunc")',
 ])

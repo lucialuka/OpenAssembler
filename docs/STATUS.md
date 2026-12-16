@@ -11,8 +11,16 @@ cuBLAS fallback in the production route.
 | Model runtime | Per-phase CUDA graphs, guarded forward fast path, on-device index/label checks, checkpoints (incl. `i64`/`bool` buffers & Philox RNG step), bounded KV decode | docs/MODELS.md |
 | Kernel inputs | Typed Python `@kernel` (math library, f16/bf16/int8 storage, shuffles, float atomics), CUDA C/C++ (fast math, warp intrinsics, atomics, dynamic shared memory, half/int8, **automatic PyTorch C++ extension `.cu` host-block isolation**), and PTX subsets; unsupported forms fail with a source location | docs/KERNELS.md |
 | Generated GEMM | FP16/BF16 tensor-core GEMM with a 44-contract measured dispatch table (36 tuned, 8 baseline); same-source ptxas is still faster on every measured contract | exp/dispatch_tuning/RESULTS.md, compiler_exp/latency_hiding |
-| Tests | 5,751 local tests passed, with 17 GPU-only tests skipped. All 17 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 102 kernel cases. Racecheck and Synccheck passed the TF32 cases. | [A100 verification](../exp/triton_parity/a100_review/README.md#compensated-tf32-projections) |
+| Tests | 5,761 local tests passed, with 18 GPU-only tests skipped. All 18 repository cases passed on Modal A100. Compute Sanitizer reported zero memory errors across 111 kernel cases. Racecheck and Synccheck passed the index-selection cases. | [A100 verification](../exp/triton_parity/a100_review/README.md#compact-index-selection) |
 | Open gaps | Original 51-item register plus acceptance gaps for kernel safety, repository integration, benchmark reproducibility, assisted discovery and compensated TF32 projection performance | [Known gaps](#known-gaps) |
+
+The tabular residual regressor in `testcases/01_tabular_residual_regressor`
+passed `cnr --verify` on A100 after omitting the TOML from a temporary copy.
+Discovery found `model.py:create_model`, `[32, 16]` FP32 inputs, MSE, and SGD
+with momentum `0.9`, weight decay `1e-4`, and learning rate `0.01`. The build
+and replay each passed 156 checks over three training iterations and recorded
+zero vendor compute launches. The CLI displayed discovery, capture, assembly,
+verification and packaging stages. [Tabular regression repository](../testcases/01_tabular_residual_regressor) · [Repository workflow](ML_REPO_GUIDE.md#compilation-progress)
 
 ## Whole-model results
 
@@ -117,6 +125,16 @@ grouping eight neighboring coordinates reduced backward from 93.95 to
 entries per column took 22.02 µs with OpenAssembler, 19.33 µs with PyTorch
 and 22.53 µs with Inductor. Tiny and cropped inputs still need tuning.
 [Paired gather benchmarks](../exp/triton_parity/a100_review/README.md#checked-gather-and-its-dense-gradient)
+
+### Compact index selection on A100
+
+Models can pass a one-dimensional int64 index directly to `index_select` or
+bracket indexing. For a `[512, 4096]` input and 128 picks, reusing the index
+map reduced gradient latency from 710.91 to 38.02 µs. Inductor took 18.56 µs,
+and both forward paths took 4.10 µs. The 29-row and odd middle-axis
+gradient cases slightly beat Inductor in the same run. The zero-TOML training
+case covers negative positions, duplicates, and replay with changed indices.
+[Paired timings and verification](../exp/triton_parity/a100_review/README.md#compact-index-selection)
 
 ### Convolution gradients on A100
 
@@ -399,7 +417,7 @@ was unsupported then) and has now been verified across variable-length batches.
 
 ### Model coverage
 - General mutable buffers beyond the supported running state and RNG contracts.
-- General gather/scatter and advanced indexing; data-dependent control flow
+- General scatter, Boolean mask indexing, and indexing with multiple tensor indices. Data-dependent control flow
   (`while` loops and runtime tensor-value `if`).
 - `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; non-constant
   `F.pad` modes; cross-entropy class weights and additional loss functions;
@@ -488,7 +506,7 @@ The original 51-item review is tracked in
 | G25 | Broadcast batched matmul | Resolved for rank 2–4 `matmul`; `bmm` needs equal batches |
 | G26 | Resource bounds excluding large ML shapes | Mostly resolved: any shape up to 2^28 elements per tensor |
 | G27–G28 | Attention features and materialized score matrices | G27 partial. `nn.MultiheadAttention` and grouped-query SDPA support Boolean masks, and SDPA also accepts FP32 additive masks with gradients. G28 partial. Eligible FP32 attention combines score scaling with the product, skips fully masked causal tiles and reads compact grouped keys and values. Scores and probabilities still use global buffers. |
-| G29 | General gather/scatter | Partial. Supports dense `torch.gather` with an arbitrary fixed axis, full int64 device bounds checks, FP32/int64/Boolean values, and deterministic FP32 backward. General scatter and tensor indexing expressions remain open. [Model operators](MODELS.md#supported-operations) |
+| G29 | General gather/scatter | Partial. Dense `torch.gather`, `index_select` and bracket selection of one int64 vector support any fixed axis, full int64 device bounds checks, and deterministic FP32 backward. General scatter, Boolean mask indexing and selection with multiple tensor indices remain open. [Model operators](MODELS.md#supported-operations) |
 | G30 | Embedding-gradient and reduction scaling | Partial. Large dense bag gradients use tiled accumulation in token order. Larger vocabularies, long bags and skewed indices need additional dispatch evidence. |
 | G31 | Loss functions | Partial: MSE and N-D mean cross-entropy with `ignore_index` and `label_smoothing` |
 | G32 | Higher-order / external autograd | Open |
@@ -502,12 +520,12 @@ The original 51-item review is tracked in
 | G42 | Real build and dependency graphs | Partial: recorded per-source flags and hashes |
 | G43 | Custom ops inserted into models | Partial: `custom_op` / `[[model.custom_ops]]` with Python, CUDA C (incl. auto-isolated PyTorch `.cu`), and PTX kernels, methods (`Class.method`), single- and multi-output backward kernels or derived gradients |
 | G44 | Host orchestration | Open |
-| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather and skip zero contributions in the input and weight gradients. Gather backward groups neighboring coordinates and uses a separate schedule for wide last-axis rows. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
+| G45–G46 | General scheduling/cost models and whole-model fusion | Partial. Measured SM80 tile selection covers dense FP32 convolution, its gradients, `Linear`, wide eval normalization, and the BF16 `512×1024×4096` GEMM shape. Eligible FP32 shortlists fuse projection and checked gather and skip zero contributions in the input and weight gradients. Gather backward groups neighboring coordinates and uses a separate schedule for wide last-axis rows. `index_select` gradients can reuse a compact bitmap across fibers. BF16 transposed packing combines conversion and transposition. Normalization fuses broadcast affine work. Profile the remaining packing, padding and output-copy costs. General scheduling and fusion across the full graph remain open. |
 | G47–G48 | Compile and per-kernel profiling attribution | Partial |
 | G49 | Full-workload comparisons | Partial. The broader branch sweep includes cold builds and larger cases. Serving workloads, deployment boundaries and optimized comparator configurations still need repeatable measurements. |
-| G50 | Independent test breadth | Partial. The selectable A100 gate covers 17 zero-TOML cases, including additive attention masks with gradients, supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 and compensated TF32 training with matrix-shape tails, gather training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
+| G50 | Independent test breadth | Partial. The selectable A100 gate covers 18 zero-TOML cases, including additive attention masks with gradients, supplied masks and labels, transposed convolutions, BatchNorm running state, BF16 and compensated TF32 training with matrix-shape tails, gather and index-selection training, and selected projection in inference and training. It needs additional independently authored projects and explicit GPU integration coverage in CI. |
 | G51 | Stale rejection and nondeterministic sampling in regressions | Resolved |
-| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather with invalid int64 indices. The selected input and weight gradients also have hardware checks for partial tiles and dense fallback with nonfinite values. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
+| G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather and index selection with invalid int64 indices. The selected input and weight gradients also have hardware checks for partial tiles and dense fallback with nonfinite values. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
 | G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The shortlist comparison covers a full SGD step with matching updates. The [attention comparison](../exp/triton_parity/a100_review/README.md#compact-fp32-attention) includes direct Triton, Inductor and full models. Extend paired tests to automated acceptance, transfers and serving workloads. |
 | G55 | Assisted discovery for complex repositories | Partial. Compilation reports live stages. Optional Nemotron discovery proposes model metadata for an incomplete local contract and records its provenance. Measure recovered repositories, incorrect proposals, abstentions, and added compile time on a held-out corpus with known contracts. [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |

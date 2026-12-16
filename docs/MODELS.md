@@ -94,7 +94,7 @@ build_backend = "modal"
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_dtypes` | `f32` each | `f32`, `i64` or `bool` |
-| `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`0 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
+| `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`-2^31 <= lo < hi <= 2^31`) for synthetic `i64` inputs. An `EmbeddingBag` offset input follows the bag's token-count contract. |
 | `math` | `fp32` | `f16_rne_f32_accum` and `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. `tf32x3_f32_accum` uses three TF32 products for selected FP32 forward projections. |
 | `mode` | `inference` | Or `training` |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
@@ -155,6 +155,7 @@ up to $2^{28}$ elements per tensor.
 | Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
 | Gather | `torch.gather` and `Tensor.gather` accept FP32, int64 or Boolean source tensors and int64 indices. Both tensors have the same positive rank. The index shape gives the output shape and fits the source on every axis except the selected axis. The axis is a static integer and may be negative. FP32 backward sums repeated indices in index order. |
+| Index selection | `torch.index_select`, `Tensor.index_select`, and bracket indexing such as `x[..., positions, :]` accept an int64 vector and an FP32, int64, or Boolean source. The index vector replaces the length of one input axis. Bracket indexing accepts negative indices and allows full slices and an ellipsis around the vector. The explicit `index_select` APIs require nonnegative indices. FP32 backward sums repeated indices in vector order. |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean or FP32 additive broadcast mask, causal mode, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
 | Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
 
@@ -168,6 +169,13 @@ Other axes can group eight contiguous output coordinates in a block and read
 contributions in groups of four before adding them in index order. Cropped
 shapes use the general kernel. The bundle records the chosen schedule.
 [A100 gather measurements](../exp/triton_parity/a100_review/README.md#checked-gather-and-its-dense-gradient)
+
+An index-selection kernel reads the one-dimensional index tensor directly.
+For eligible gradients, a separate kernel builds a bitmap of the positions
+that selected each source row or column. The gradient reuses these maps
+across the other axes and visits matching positions in ascending order.
+The shorter-vector path scans the same index vector directly.
+[A100 index selection results](../exp/triton_parity/a100_review/README.md#compact-index-selection)
 
 An eligible FP32 `Linear` followed by a last-axis `gather` compiles as one
 selected projection. Write the normal PyTorch pair, such as
@@ -254,7 +262,8 @@ with torch.no_grad():
 eager_model.eval()
 ```
 
-Not yet supported: gather/scatter and advanced indexing, data-dependent control flow
+Open coverage includes general scatter, indexing with multiple tensor indices,
+Boolean mask indexing, and data-dependent control flow
 (`while` loops or tensor-value `if`), dynamic shapes per build, `nn.MultiheadAttention`
 `bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes, arbitrary mutable buffers,
 embedding padding/max-norm/sparse options, cross-entropy class weights or
@@ -383,9 +392,9 @@ from the saved plan. The forward pass still validates these values on the host,
 so its wall time includes synchronization. Rebuild existing bundles to adopt changed
 kernel source contracts, including the FP32 GEMM final-tile fix.
 
-Out-of-range gather or embedding indices and class labels are checked on the
+Out-of-range gather, index-selection and embedding indices and class labels are checked on the
 device before using them as addresses. Invalid floating-point results become
-NaN. Invalid integer and Boolean gather results become zero. The runtime
+NaN. Invalid integer and Boolean indexing results become zero. The runtime
 raises `ValueError` at its next call or `synchronize()`. `EmbeddingBag`
 indices and offsets are validated on the host before every launch.
 

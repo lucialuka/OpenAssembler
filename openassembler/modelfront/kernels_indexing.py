@@ -1,4 +1,4 @@
-"""Checked gather and a deterministic dense derivative."""
+"""Checked tensor indexing with deterministic gradients."""
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +8,7 @@ from .kernels import KernelSpec, canonical, shape_of
 from .kernels_semantics import AUX_DTYPES, checked_index
 
 
-INDEXING_OPS = frozenset({"gather", "gather_backward"})
+INDEXING_OPS = frozenset({"gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask"})
 _STORAGE = {"f32": (4, "f32", "%f0"), "i64": (8, "u64", "%d5"), "bool": (1, "u8", "%r9")}
 COLUMN_TILES = (8, 16, 32)
 
@@ -21,6 +21,118 @@ def gather_axis(source, indices, dim):
     if any(i != axis and size > source[i] for i, size in enumerate(indices)):
         raise ValueError("gather index dimensions outside the selected axis must fit the input")
     return axis
+
+
+def index_select_axis(source, indices, dim):
+    if type(dim) is not int or not -len(source) <= dim < len(source) or len(indices) != 1:
+        raise ValueError("index_select requires a one-dimensional index and a fixed axis in the input rank")
+    return dim % len(source)
+
+
+def _wrap_index(lines, bound):
+    # Add the width once before unsigned comparison. Values below -width
+    # retain a negative sign and fail the full-width check.
+    lines += ["setp.lt.s64 %p6,%d12,0;", f"@%p6 add.u64 %d12,%d12,{bound};"]
+
+
+def index_select_mask_shape(source, indices, axis):
+    words = (indices[0] + 31) // 32
+    return (source[axis], words + (1 < words <= 32))
+
+
+def _emit_index_select_mask(inputs, output, attrs):
+    if len(inputs) != 1 or set(attrs) != {"wrap_negative"} or type(attrs["wrap_negative"]) is not bool:
+        raise ValueError("invalid index_select mask contract")
+    indices = shape_of(inputs[0], dtypes=("i64",))
+    out = shape_of(output, dtypes=("i64",))
+    if len(out) != 2 or len(indices) != 1 or out != index_select_mask_shape(out, indices, 0):
+        raise ValueError("index_select mask needs one word per 32 picks per source position")
+    width, pitch = out
+    picks = indices[0]
+    words = (picks + 31) // 32
+    summary = pitch != words
+    count = width * pitch
+    name = "oa_model_" + hashlib.sha256(canonical(["index_select_mask", indices, out, attrs])).hexdigest()[:20]
+    lines = [
+        f".visible .entry {name}(.param .u64 a0,.param .u64 output) {{",
+        ".reg .b32 %r<12>; .reg .b64 %d<13>; .reg .pred %p<7>;",
+    ]
+    lines += [
+        "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[output];",
+        "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; shr.u32 %r2,%r0,5;",
+        "and.b32 %r3,%r0,31; mad.lo.u32 %r4,%r1,4,%r2;",
+    ]
+    if summary:
+        # One warp owns the entire map for a source position and keeps the
+        # summary in registers while it writes successive mask words.
+        lines += [f"setp.ge.u32 %p0,%r4,{width}; @%p0 bra done;",
+                  "mov.u32 %r5,%r4; mov.u32 %r6,0; mov.u32 %r9,0;",
+                  "mask_word:",
+                  f"mad.lo.u32 %r4,%r5,{pitch},%r6; add.u32 %r4,%r4,1;"]
+    else:
+        lines += [f"setp.ge.u32 %p0,%r4,{count}; @%p0 bra done;",
+                  f"div.u32 %r5,%r4,{words}; rem.u32 %r6,%r4,{words};"]
+    lines += [
+        "mad.lo.u32 %r7,%r6,32,%r3;", f"setp.lt.u32 %p1,%r7,{picks};",
+        "mul.wide.u32 %d2,%r7,8; add.u64 %d2,%d0,%d2; mov.u64 %d12,0x8000000000000000;",
+        "@%p1 ld.global.u64 %d12,[%d2]; cvt.u64.u32 %d3,%r5;",
+    ]
+    if attrs["wrap_negative"]:
+        _wrap_index(lines, width)
+    lines += ["setp.eq.u64 %p2,%d12,%d3; vote.sync.ballot.b32 %r8,%p2,0xffffffff;"]
+    if picks % 32:
+        lines += [f"setp.eq.u32 %p3,%r6,{words - 1};", f"@%p3 and.b32 %r8,%r8,{(1 << (picks % 32)) - 1};"]
+    lines += [
+        "mul.wide.u32 %d2,%r4,8; add.u64 %d2,%d1,%d2; cvt.u64.u32 %d3,%r8;",
+        "setp.eq.u32 %p0,%r3,0; @%p0 st.global.u64 [%d2],%d3;",
+    ]
+    if summary:
+        lines += [
+            "setp.ne.u32 %p4,%r8,0; selp.u32 %r10,1,0,%p4; shl.b32 %r10,%r10,%r6; or.b32 %r9,%r9,%r10;",
+            f"add.u32 %r6,%r6,1; setp.lt.u32 %p5,%r6,{words}; @%p5 bra mask_word;",
+            f"mul.wide.u32 %d2,%r5,{pitch * 8}; add.u64 %d2,%d1,%d2; cvt.u64.u32 %d3,%r9;",
+            "setp.eq.u32 %p0,%r3,0; @%p0 st.global.u64 [%d2],%d3;",
+        ]
+    lines += ["done: ret;", "}"]
+    work = width if summary else count
+    return KernelSpec(name, "index_select_mask", (indices,), out, attrs, ((work + 3) // 4, 1, 1), 128,
+                      "\n".join(lines) + "\n")
+
+
+def _mapped_select_gradient(lines, source, values, axis, pitch):
+    stride = math.prod(source[axis + 1:])
+    words = (values[axis] + 31) // 32
+    summary = pitch != words
+    lines += ["mov.f32 %f0,0f00000000;", "ld.param.u64 %d1,[a2];"]
+    _fiber_address(lines, source, values, axis)
+    lines += [
+        f"div.u32 %r5,%r2,{stride}; rem.u32 %r5,%r5,{source[axis]};",
+        f"mul.wide.u32 %d3,%r5,{pitch * 8}; add.u64 %d3,%d1,%d3;",
+    ]
+    if summary:
+        lines += [
+            "ld.global.u32 %r9,[%d3]; add.u64 %d3,%d3,8;",
+            f"and.b32 %r9,%r9,{(1 << words) - 1};",
+            "mask_loop: setp.eq.u32 %p2,%r9,0; @%p2 bra write;",
+            "brev.b32 %r6,%r9; clz.b32 %r6,%r6; mul.wide.u32 %d6,%r6,8; add.u64 %d6,%d3,%d6;",
+            "ld.global.u32 %r7,[%d6]; setp.eq.u32 %p2,%r7,0; @%p2 bra next_mask;",
+        ]
+    else:
+        lines += ["mov.u32 %r6,0;", "mask_loop: ld.global.u32 %r7,[%d3]; setp.eq.u32 %p2,%r7,0; @%p2 bra next_mask;"]
+    lines += [
+        "pick_loop: brev.b32 %r8,%r7; clz.b32 %r8,%r8; mad.lo.u32 %r8,%r6,32,%r8;",
+        # The index was checked by index_select_mask. Check its upper bound
+        # here too so a malformed mask cannot extend the gradient read.
+        f"setp.lt.u32 %p4,%r8,{values[axis]};",
+        f"mad.lo.u32 %r8,%r8,{stride},%r3; mul.wide.u32 %d4,%r8,4; add.u64 %d4,%d0,%d4;",
+        "@%p4 ld.global.f32 %f1,[%d4]; @%p4 add.rn.f32 %f0,%f0,%f1;",
+        "add.u32 %r8,%r7,0xffffffff; and.b32 %r7,%r7,%r8;",
+        "setp.ne.u32 %p2,%r7,0; @%p2 bra pick_loop;",
+    ]
+    if summary:
+        lines += ["next_mask: add.u32 %r8,%r9,0xffffffff; and.b32 %r9,%r9,%r8; bra mask_loop;"]
+    else:
+        lines += ["next_mask: add.u64 %d3,%d3,8; add.u32 %r6,%r6,1;", f"setp.lt.u32 %p3,%r6,{words}; @%p3 bra mask_loop;"]
 
 
 def gather_backward_policy(source, indices, axis):
@@ -248,25 +360,40 @@ def _gather_backward_columns(name, indices, source, attrs):
 
 def emit_indexing_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
+    if op == "index_select_mask":
+        return _emit_index_select_mask(inputs, output, attrs)
+    select = op in ("index_select", "index_select_backward")
+    wrap = attrs.pop("wrap_negative", False) if select else False
+    mapped = op == "index_select_backward" and len(inputs) == 3
     shared = attrs.pop("shared_fiber", None)
     wide = attrs.pop("wide_fiber", None)
     columns = attrs.pop("shared_columns", None)
     unroll = attrs.pop("column_unroll", None)
-    if len(inputs) != 2 or set(attrs) != {"dim"}:
+    if ((not mapped and len(inputs) != 2) or set(attrs) != {"dim"} or type(wrap) is not bool
+            or (select and any(value is not None for value in (shared, wide, columns, unroll)))):
         raise ValueError(f"invalid {op} operands or attributes")
     if unroll is not None and (columns is None or type(unroll) is not int or unroll != 4):
         raise ValueError("gather column unrolling requires shared columns and a group size of four")
-    backward = op == "gather_backward"
+    backward = op in ("gather_backward", "index_select_backward")
     dtypes = ("f32",) if backward else AUX_DTYPES
     first, indices = shape_of(inputs[0], dtypes=dtypes), shape_of(inputs[1], dtypes=("i64",))
     out = shape_of(output, dtypes=dtypes)
     dtype = output.get("dtype", "f32")
     source, values = (out, first) if backward else (first, out)
-    if values != indices or inputs[0].get("dtype", "f32") != dtype:
+    axis = (index_select_axis if select else gather_axis)(source, indices, attrs["dim"])
+    expected = (*source[:axis], *indices, *source[axis + 1:]) if select else indices
+    if values != expected or inputs[0].get("dtype", "f32") != dtype:
         raise ValueError(f"invalid {op} shapes or data types")
-    axis = gather_axis(source, indices, attrs["dim"])
     # All ABI-relevant values, including integer/Boolean storage, are hashed.
     attrs = {"dim": axis, "dtype": dtype}
+    shapes = (first, indices)
+    if select:
+        attrs["wrap_negative"] = wrap
+    if mapped:
+        mask_shape = shape_of(inputs[2], dtypes=("i64",))
+        if mask_shape != index_select_mask_shape(source, indices, axis):
+            raise ValueError("index_select gradient mask shape disagrees with the source and index")
+        shapes = (*shapes, mask_shape)
     if shared is not None:
         if (shared is not True or not backward or axis != len(source) - 1 or source[:-1] != indices[:-1]
                 or source[-1] + 2 * indices[-1] > 8192):
@@ -286,14 +413,17 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         attrs["shared_columns"] = columns
         if unroll is not None:
             attrs["column_unroll"] = unroll
-    name = "oa_model_" + hashlib.sha256(canonical([op, first, indices, out, attrs])).hexdigest()[:20]
+    name = "oa_model_" + hashlib.sha256(canonical([op, *shapes, out, attrs])).hexdigest()[:20]
     if shared:
         return _gather_backward_rows(name, first, out, attrs)
     if wide:
         return _gather_backward_wide_rows(name, first, out, attrs)
     if columns is not None:
         return _gather_backward_columns(name, first, out, attrs)
-    params = ".param .u64 a0,.param .u64 a1,.param .u64 output"
+    params = ".param .u64 a0,.param .u64 a1"
+    if mapped:
+        params += ",.param .u64 a2"
+    params += ",.param .u64 output"
     if not backward:
         params += ",.param .u64 status"
     count = math.prod(out)
@@ -303,27 +433,39 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
              f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
              "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[output];"]
     size, kind, value = _STORAGE[dtype]
-    if backward:
+    stride = math.prod(source[axis + 1:])
+    picks = values[axis]
+    if mapped:
+        _mapped_select_gradient(lines, source, values, axis, mask_shape[1])
+    elif backward:
         # One thread owns each destination. Reduce that fiber in index order,
         # including duplicates, without floating-point atomics or a zero pass.
-        source_stride = math.prod(source[axis + 1:])
-        index_stride = math.prod(indices[axis + 1:])
+        seed_stride = math.prod(values[axis + 1:])
         lines += ["mov.f32 %f0,0f00000000;"]
-        _fiber_address(lines, source, indices, axis, check=True)
-        lines += [f"div.u32 %r5,%r2,{source_stride}; rem.u32 %r5,%r5,{source[axis]};",
-                  "cvt.u64.u32 %d5,%r5;",
-                  "mul.wide.u32 %d3,%r3,8; add.u64 %d3,%d1,%d3;",
-                  "mul.wide.u32 %d4,%r3,4; add.u64 %d4,%d0,%d4;",
-                  "mov.u32 %r6,0;",
-                  "index_loop: ld.global.u64 %d12,[%d3]; setp.eq.u64 %p2,%d12,%d5;",
+        _fiber_address(lines, source, values, axis, check=True)
+        lines += [f"div.u32 %r5,%r2,{stride}; rem.u32 %r5,%r5,{source[axis]};", "cvt.u64.u32 %d5,%r5;"]
+        if select:
+            lines.append("mov.u64 %d3,%d1;")
+        else:
+            lines.append("mul.wide.u32 %d3,%r3,8; add.u64 %d3,%d1,%d3;")
+        lines += ["mul.wide.u32 %d4,%r3,4; add.u64 %d4,%d0,%d4;", "mov.u32 %r6,0;",
+                  "index_loop: ld.global.u64 %d12,[%d3];"]
+        if wrap:
+            _wrap_index(lines, source[axis])
+        lines += ["setp.eq.u64 %p2,%d12,%d5;",
                   "@%p2 ld.global.f32 %f1,[%d4]; @%p2 add.rn.f32 %f0,%f0,%f1;",
-                  f"add.u64 %d3,%d3,{index_stride * 8}; add.u64 %d4,%d4,{index_stride * 4};",
-                  f"add.u32 %r6,%r6,1; setp.lt.u32 %p3,%r6,{indices[axis]}; @%p3 bra index_loop;"]
+                  f"add.u64 %d3,%d3,{8 if select else seed_stride * 8}; add.u64 %d4,%d4,{seed_stride * 4};",
+                  f"add.u32 %r6,%r6,1; setp.lt.u32 %p3,%r6,{picks}; @%p3 bra index_loop;"]
     else:
-        _fiber_address(lines, indices, source, axis)
-        lines += ["mul.wide.u32 %d3,%r2,8; add.u64 %d3,%d1,%d3; ld.global.u64 %d12,[%d3];"]
+        _fiber_address(lines, values, source, axis)
+        index = "%r2"
+        if select:
+            lines.append(f"div.u32 %r6,%r2,{stride}; rem.u32 %r6,%r6,{picks};")
+            index = "%r6"
+        lines.append(f"mul.wide.u32 %d3,{index},8; add.u64 %d3,%d1,%d3; ld.global.u64 %d12,[%d3];")
+        if wrap:
+            _wrap_index(lines, source[axis])
         checked_index(lines, "%d12", source[axis])
-        stride = math.prod(source[axis + 1:])
         lines += ["cvt.u32.u64 %r5,%d12;", f"mad.lo.u32 %r3,%r5,{stride},%r3;",
                   f"mul.wide.u32 %d4,%r3,{size}; add.u64 %d4,%d0,%d4;",
                   f"@%p7 ld.global.{kind} {value},[%d4];"]
@@ -331,5 +473,5 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         lines.append(f"@!%p7 mov.{move} {value},{'0f7fc00000' if dtype == 'f32' else 0};")
     lines += ["write:", f"mul.wide.u32 %d3,%r2,{size}; add.u64 %d3,%d2,%d3;",
               f"st.global.{kind} [%d3],{value};", "done: ret;", "}"]
-    return KernelSpec(name, op, (first, indices), out, attrs, ((count + 127) // 128, 1, 1), 128,
+    return KernelSpec(name, op, shapes, out, attrs, ((count + 127) // 128, 1, 1), 128,
                       "\n".join(lines) + "\n")

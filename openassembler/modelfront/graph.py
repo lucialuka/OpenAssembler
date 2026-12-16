@@ -402,6 +402,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean",
         torch.gather: "gather",
+        torch.index_select: "index_select",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
@@ -444,7 +445,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
-               "tril", "triu", "repeat", "repeat_interleave", "gather"}
+               "tril", "triu", "repeat", "repeat_interleave", "gather", "index_select"}
     shape_ops = {operator.getitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
@@ -1168,6 +1169,28 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             return any(_has_tensor_ref(v) for v in obj.values())
         return False
 
+    def lower_index_select(node, source, index, axis, *, wrap_negative):
+        from .kernels_indexing import index_select_axis
+
+        src, ids = plan["buffers"][source], plan["buffers"][index]
+        if ids["dtype"] != "i64":
+            fail(node, "index_select requires int64 indices")
+        try:
+            axis = index_select_axis(src["shape"], ids["shape"], axis)
+        except ValueError as exc:
+            fail(node, str(exc))
+        dims = shape(node)
+        expected = [*src["shape"][:axis], *ids["shape"], *src["shape"][axis + 1:]]
+        if dims != expected:
+            fail(node, "index_select output shape differs from shape propagation")
+        width = src["shape"][axis]
+        if index in {item["name"] for item in plan["inputs"]}:
+            domain = {"name": index, "lower": -width if wrap_negative else 0, "upper": width}
+            if domain not in plan.setdefault("index_domains", []):
+                plan["index_domains"].append(domain)
+        return emit("index_select", [source, index], buffer(node.name, dims, dtype=src["dtype"]),
+                    {"dim": axis, "wrap_negative": wrap_negative})
+
     input_index = 0
     for node in traced.graph.nodes:
         if node.op == "placeholder":
@@ -1209,8 +1232,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 src_dtype = plan["buffers"][source]["dtype"]
                 if src_dtype not in ("f32", "i64", "bool"):
                     fail(node, "basic tensor slicing requires FP32, int64 or Boolean input")
+                key = _resolve_slice_arg(node.args[1])
+                if _has_tensor_ref(key):
+                    parts = key if isinstance(key, tuple) else (key,)
+                    indexed = [i for i, part in enumerate(parts) if _has_tensor_ref(part)]
+                    if (len(indexed) != 1 or sum(part is Ellipsis for part in parts) > 1
+                            or any(i != indexed[0] and part is not Ellipsis and part != slice(None)
+                                   for i, part in enumerate(parts))):
+                        fail(node, "tensor indexing supports one integer vector with full slices and an optional ellipsis")
+                    axis = indexed[0]
+                    index = tensor(parts[axis], node)
+                    if any(part is Ellipsis for part in parts[:axis]):
+                        axis += len(plan["buffers"][source]["shape"]) - len(parts)
+                    values[node] = lower_index_select(node, source, index, axis, wrap_negative=True)
+                    continue
                 try:
-                    selected, index = normalize_index(plan["buffers"][source]["shape"], _resolve_slice_arg(node.args[1]))
+                    selected, index = normalize_index(plan["buffers"][source]["shape"], key)
                 except ValueError as error:
                     fail(node, str(error))
                 name = buffer(node.name, selected, dtype=src_dtype)
@@ -1477,6 +1514,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         if node.op == "call_function" and isinstance(node.target, CustomOp):
             values[node] = lower_custom(node)
+            continue
+        if op == "index_select":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            if get(3, "out") is not None:
+                fail(node, "index_select requires an implicit output")
+            values[node] = lower_index_select(node, tensor(get(0, "input"), node), tensor(get(2, "index"), node),
+                                             resolve(get(1, "dim")), wrap_negative=False)
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
@@ -2196,18 +2240,18 @@ def _differentiate(plan, trainable):
     grads, steps, seeds = {}, [], {}
     serial = 0
 
-    def fresh(stem, shape):
+    def fresh(stem, shape, dtype="f32"):
         nonlocal serial
         serial += 1
         name = f"_oa_grad_{stem}_{serial}"
         while name in plan["buffers"]:
             serial += 1
             name = f"_oa_grad_{stem}_{serial}"
-        plan["buffers"][name] = {"shape": list(shape), "dtype": "f32"}
+        plan["buffers"][name] = {"shape": list(shape), "dtype": dtype}
         return name
 
-    def emit(op, args, shape, attrs=None):
-        name = fresh(op, shape)
+    def emit(op, args, shape, attrs=None, *, dtype="f32"):
+        name = fresh(op, shape, dtype)
         steps.append({"kernel": op, "inputs": list(args), "output": name, "attrs": attrs or {}})
         return name
 
@@ -2319,6 +2363,18 @@ def _differentiate(plan, trainable):
             from .kernels_indexing import gather_backward_policy
             policy = gather_backward_policy(shapes[0], shapes[1], attrs["dim"])
             accumulate(args[0], emit("gather_backward", [dy, args[1]], shapes[0], {**attrs, **policy}))
+        elif op == "index_select":
+            from .kernels_indexing import index_select_mask_shape
+
+            axis = attrs["dim"]
+            source, indices = shapes
+            mask_shape = index_select_mask_shape(source, indices, axis)
+            fibers = math.prod(source[:axis]) * math.prod(source[axis + 1:])
+            backward_inputs = [dy, args[1]]
+            if indices[0] >= 16 and fibers >= 32 and math.prod(mask_shape) <= 1 << 20:
+                backward_inputs.append(emit("index_select_mask", [args[1]], mask_shape,
+                                            {"wrap_negative": attrs["wrap_negative"]}, dtype="i64"))
+            accumulate(args[0], emit("index_select_backward", backward_inputs, source, attrs))
         elif op == "broadcast_to":
             accumulate(args[0], emit("sum_to", [dy], shapes[0]))
         elif op == "sum_to":
