@@ -23,6 +23,8 @@ GEMM_TILES = {
     "64x32": (64, 32, 16, 4, 2),
     "32x64": (32, 64, 16, 2, 4),
     "32x32": (32, 32, 16, 2, 2),
+    "16x32": (16, 32, 16, 2, 2),
+    "32x32x32": (32, 32, 32, 2, 2),
 }
 SM_COUNT = 108
 PAD = 4  # floats; keeps every shared row 16-byte aligned for vector reads.

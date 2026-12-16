@@ -685,11 +685,14 @@ derivatives all read the compact gradient. For example, a batch of 512 rows
 with 8,192 output classes and 16 picks replaces a 16 MiB upstream gradient
 with 32 KiB of gradient values and 64 KiB of class bitmaps.
 
-The input derivative visits unique classes in ascending order. On larger
-shortlists, a thread block stages the ordered classes and their gradient values
-in shared memory so the dot products can reuse them. If the weights contain
-NaN or infinity, or skipping terms could change the sign of zero, the kernel
-reconstructs the full reduction from the compact gradient. Weight and bias
+The input derivative visits unique classes in ascending order. The scalar
+schedule stages larger vectors in shared memory. The packed schedule instead
+orders both operands by class and lets the tiled FP32 matrix kernel reuse
+values across activation rows and input features. It packs one contribution
+per class. Duplicate and padding slots contribute negative zero, which
+preserves the accumulator's sign when it is already zero. A final check
+replays the original reduction for possible negative zeros or when the weights
+contain NaN or infinity. Weight and bias
 derivatives expand back to full parameter shape by copying the first result
 for each selected class. A feature scan preserves NaN propagation when omitted
 weight-gradient rows would multiply a zero gradient by a nonfinite value.
@@ -742,7 +745,7 @@ and final-parameter comparisons within FP32 tolerance.
 The smaller four-pick workload uses the previous backward path because the
 compact setup consumed more time than it saved. OpenAssembler beats Inductor
 on the original graph in four cases. Packed Inductor is faster in all six.
-The 512-pick kernel profile attributes 393.25 µs to the input derivative and
+That 512-pick kernel profile attributes 393.25 µs to the input derivative and
 117.00 µs to MSE, making them the largest measured costs in that case.
 [Raw paired training timings and operator profile](shared-shortlist-backward-results.json)
 
@@ -758,6 +761,57 @@ PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py \
   --shared-index --inductor --triton --out /tmp/oa-shared-shortlist.json
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
   --shared-index --sgd --inductor --profile-stages --out /tmp/oa-shared-shortlist-sgd.json
+```
+
+### Packed FP32 matrix schedules for inference and training
+
+Eligible packed projections can use a 16×32 output tile or a 32×32 output
+tile with a 32-element reduction tile. The compiler selects a tile that
+preserves the original projection's treatment of the reduction tail. The
+timing includes selecting weight and bias rows and computing the projection.
+Every native candidate matched the full OpenAssembler projection bit for
+bit, including the 770-feature tail.
+
+| Rows × output width × input width | Picks | Default packed OA (µs) | Tiled packed OA (µs) | Packed Inductor (µs) | Direct Triton (µs) |
+|---|---:|---:|---:|---:|---:|
+| 512×4096×1024 | 32 | 75.01 | 61.82 | 116.86 | 71.68 |
+| 128×4096×770 | 128 | 63.23 | 57.47 | 20.10 | 59.90 |
+| 512×4096×512 | 512 | 73.73 | 56.06 | 44.03 | 110.59 |
+| 512×1024×4096 | 64 | 222.08 | 178.18 | 103.81 | 216.58 |
+| 384×4096×512 | 512 | 52.48 | 49.02 | 35.46 | 77.44 |
+| 512×4096×256 | 384 | 30.85 | 29.06 | 27.14 | 40.32 |
+
+The original tiles led four of five separate tests on large dense
+projections. The packed schedule applies to operators whose captured
+projection feeds an eligible shortlist.
+
+The paired training benchmark keeps the forward and MSE schedules identical
+between candidates. It compares the scalar shortlist input derivative with
+the sorted packed matrix product and its final check. The comparison covers
+the first loss, prediction and gradients, and the final parameters after
+repeated SGD steps. All OpenAssembler pairs matched bit for bit.
+
+| Rows × output width × input width | Picks | Scalar input derivative SGD (µs) | Packed input derivative SGD (µs) | Inductor SGD (µs) | Packed Inductor SGD (µs) |
+|---|---:|---:|---:|---:|---:|
+| 512×4096×512 | 32 | 225.50 | 211.18 | 585.52 | 71.60 |
+| 128×4096×770 | 128 | 264.60 | 219.60 | 298.62 | 83.75 |
+| 512×4096×512 | 512 | 785.14 | 365.69 | 591.66 | 153.77 |
+| 32×4096×128 | 512 | 275.66 | 151.51 | 72.05 | 56.01 |
+
+On the 512-row, 512-pick case, packing both derivative operands, multiplying,
+and checking the result took 71.21 µs in the operator trace. Packed Inductor
+still led all four training cases. All 21 repository cases passed. Compute
+Sanitizer found zero memory errors across 158 kernel cases, and Racecheck
+and Synccheck passed the packed schedules. Coverage includes invalid IDs,
+duplicate picks, signed zeros, nonfinite weights and shifted operands.
+[Raw timing samples, correctness checks and operator profiles](tiled-shortlist-results.json)
+
+```bash
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py \
+  --shared-index --inductor --triton --out /tmp/oa-tiled-shortlist-inference.json
+PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
+  --shared-index --sgd --inductor --compare-scalar-shortlist-dx --profile-stages \
+  --out /tmp/oa-packed-shortlist-training.json
 ```
 
 ## Tiled mean squared error

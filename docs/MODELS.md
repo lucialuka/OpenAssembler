@@ -182,16 +182,18 @@ A shared shortlist can also follow a linear projection, for example
 `self.project(features).index_select(-1, positions)`. If the projection only
 feeds that selection, the compiler can skip the unselected outputs. Short
 lists use a single checked projection. Where packing is faster, native index
-selection reads the requested weight and bias rows once, then the regular
-FP32 matrix kernel multiplies the smaller matrix. The output keeps the
-original index order, including repeats.
+selection reads the requested weight and bias rows once, then an FP32 matrix
+kernel multiplies the smaller matrix with a tile selected for its shape. The
+output keeps the original index order, including repeats.
 
 For eligible training shapes, the compiler also keeps the gradient flowing
 into the projection compact. It adds the contributions of repeated picks in
 their original order, then uses just those classes to compute the input,
-weight, and bias gradients. The input derivative visits classes in ascending
-order and can reconstruct the original reduction when it encounters nonfinite
-weights or needs to preserve signed zero. The optimizer and callers receive
+weight, and bias gradients. For larger shortlists, the compiler packs the
+input derivative's operands in ascending class order and uses a tiled matrix
+product. If the weights contain a nonfinite value or a result needs a signed
+zero check, the original reduction can be reconstructed directly from the
+compact gradient. The optimizer and callers receive
 the original full-sized parameter gradients. The compact path is available
 for eligible shared vectors with 4 to 512 picks, 32 to 512 activation rows,
 4,096 to 32,768 output classes and 128 to 1,024 input features.

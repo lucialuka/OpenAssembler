@@ -43,6 +43,20 @@ def pack_shared_projection(data, weight, count, fused, *, original_tile=None):
     return fused is None or (rows >= 256 and depth >= 1024)
 
 
+def packed_projection_attrs(rows, depth, picks):
+    if depth < 256:
+        return {}
+    previous = choose_tile(1, rows, picks)
+    wide_output = previous == "64x64" and 384 <= depth <= 1024
+    deep_reduction = depth == 1024 and min(rows, picks) >= 384
+    tile = "16x32" if wide_output or deep_reduction else "32x32x32"
+    previous_depth = GEMM_TILES[previous][2]
+    tile_depth = GEMM_TILES[tile][2]
+    if bool(depth % previous_depth) != bool(depth % tile_depth):
+        return {}
+    return {"forward_tile": tile, "vector_loads": tile == "32x32x32" and depth % tile_depth == 0}
+
+
 def _whole_depth(k, n, vector):
     """Stage a complete dot product for small row counts."""
     pitch = (k + (4 if vector else 1)) * 4

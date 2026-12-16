@@ -53,6 +53,7 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
             if check_zero_sign:
                 zeros = expected == 0
                 torch.testing.assert_close(result[zeros].view(torch.int32), expected[zeros].view(torch.int32))
+        return result
     finally:
         driver.unload(module)
 
@@ -412,15 +413,15 @@ def check_expanded_weight_gradient(driver, root):
 
 
 def check_compact_shortlist_gradient(driver, root):
-    from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape
+    from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape, shortlist_matrix_depth
 
     def spec(value, dtype='f32'):
         return {'shape': list(value.shape), 'dtype': dtype}
 
     cases = []
-    rows, width, depth = 5, 1453, 19
+    rows, depth = 5, 19
     wrap = {'wrap_negative': True}
-    for picks in (129, 512):
+    for picks, width in ((129, 1472), (512, 1453)):
         index = torch.randint(7, width - 1, (picks,))
         index[[0, 32, picks - 1]] = torch.tensor([1, 1 - width, 1])
         index[63], index[64] = 1 << 32, -(1 << 63)
@@ -475,10 +476,63 @@ def check_compact_shortlist_gradient(driver, root):
                              {'shape': [rows, depth]})
         check(driver, root, kernel, (compact, weight, order, mask, flags), dense @ weight, check_zero_sign=True)
         cases.append(['linear_dx_compact', picks, 'finite and signed-zero tail'])
+
+        # Keep dummy entries in the packed GEMM to exercise negative-zero
+        # identity when sorted picks collide or the reduction has a tail.
+        padded = shortlist_matrix_depth(picks)
+        sorted_classes = classes[positions]
+        unique = sorted_classes < width
+        unique[1:] &= sorted_classes[1:] != sorted_classes[:-1]
+        locations = torch.where(unique)[0]
+        seed_matrix = torch.full((rows, padded), -0.0)
+        seed_matrix[:, locations] = compact[:, positions[locations]]
+        packed_seeds = check(driver, root, emit_kernel('shortlist_matrix_seeds', [spec(compact), index_spec],
+                                                       spec(seed_matrix), {'width': width}),
+                             (compact, order), seed_matrix, check_zero_sign=True)
+        weight[:, :2] = -1
+        weight[1, :2] = torch.finfo(torch.float32).tiny / 2
+        weight[-1, 0] = 1
+        weight_matrix = torch.zeros(padded, depth)
+        weight_matrix[locations] = weight[sorted_classes[locations]]
+        packed_weights = check(driver, root, emit_kernel('shortlist_matrix_weights', [spec(weight), index_spec],
+                                                         spec(weight_matrix)), (weight, order), weight_matrix)
+        result_spec = {'shape': [rows, depth]}
+        partial = check(driver, root, emit_kernel('linear_dx', [spec(seed_matrix), spec(weight_matrix)], result_spec),
+                        (packed_seeds, packed_weights), dense @ weight)
+        assert partial[0, :2].signbit().all(), 'packing erased a negative zero before correction'
+        checked = emit_kernel('linear_dx_checked',
+                              [spec(compact), spec(weight), result_spec, mask_spec, spec(flags, 'bool')], result_spec)
+        expected = dense @ weight
+        if width % 16 == 0:
+            expected[0, 1] = -0.0
+        check(driver, root, checked, (compact, weight, partial, mask, flags), expected, check_zero_sign=True)
+        cases.extend([['shortlist_matrix_seeds', picks], ['shortlist_matrix_weights', picks],
+                      ['linear_dx_packed_product', picks], ['linear_dx_checked', picks, 'signed zero']])
+
         weight[-1, -2:] = torch.tensor([float('inf'), float('nan')])
         flags[-1] = True
         check(driver, root, kernel, (compact, weight, order, mask, flags), dense @ weight, equal_nan=True)
+        check(driver, root, checked, (compact, weight, partial, mask, flags), dense @ weight, equal_nan=True)
         cases.append(['linear_dx_compact', picks, 'nonfinite unselected weights'])
+        cases.append(['linear_dx_checked', picks, 'nonfinite unselected weights'])
+    return cases
+
+
+def check_packed_projection_tiles(driver, root):
+    cases = []
+    for rows, width, depth, tile, vector in [(35, 33, 513, '32x32x32', False),
+                                             (35, 33, 512, '32x32x32', True),
+                                             (37, 35, 512, '16x32', False)]:
+        values = [torch.randint(-8, 9, shape).float() / 8 for shape in ((rows, depth), (width, depth), (width,))]
+        inputs = []
+        for value in values:
+            shifted = torch.empty(value.numel() + 1, device='cuda')[1:].view(value.shape)
+            shifted.copy_(value)
+            inputs.append(shifted)
+        kernel = emit_kernel('linear', [{'shape': list(value.shape)} for value in values],
+                             {'shape': [rows, width]}, {'forward_tile': tile, 'vector_loads': vector})
+        check(driver, root, kernel, inputs, torch.nn.functional.linear(*values), check_zero_sign=True)
+        cases.append(['packed_projection_tile', rows, width, depth, tile, vector, 'shifted operands'])
     return cases
 
 
@@ -556,6 +610,7 @@ def main():
         cases.extend(check_index_select(driver, root))
         cases.extend(check_wide_gather(driver, root))
         cases.extend(check_selected_linear(driver, root))
+        cases.extend(check_packed_projection_tiles(driver, root))
         cases.extend(check_selected_input_gradient(driver, root))
         cases.extend(check_selected_weight_gradient(driver, root))
         cases.extend(check_expanded_weight_gradient(driver, root))

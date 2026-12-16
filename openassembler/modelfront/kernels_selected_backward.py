@@ -34,6 +34,14 @@ def nonzero_row_shape(gradient):
     return ((gradient[0] + 31) // 32, gradient[1])
 
 
+def shortlist_matrix_depth(picks):
+    return (picks + 15) // 16 * 16
+
+
+def packed_shortlist_dx_policy(rows, picks):
+    return (rows >= 64 and picks >= 32) or picks >= 128
+
+
 def selected_gradient_policy(op, gradient, operand, index):
     rows, width = gradient
     picks = index[-1]
@@ -45,9 +53,10 @@ def selected_gradient_policy(op, gradient, operand, index):
 def emit_selected_backward(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
     wrap = attrs.pop("wrap_negative", False) if op in ("linear_dx_selected", "shortlist_order") else False
-    width = attrs.pop("width", None) if op == "shortlist_order" else None
+    width = attrs.pop("width", None) if op in ("shortlist_order", "shortlist_matrix_seeds") else None
     arity = {"nonfinite_tiles": 1, "nonfinite_columns": 1, "nonzero_rows": 1, "linear_dw_expand": 3,
-             "bias_grad_expand": 2, "shortlist_order": 1, "linear_dx_compact": 5}
+             "bias_grad_expand": 2, "shortlist_order": 1, "linear_dx_compact": 5, "linear_dx_checked": 5,
+             "shortlist_matrix_seeds": 2, "shortlist_matrix_weights": 2}
     if attrs or type(wrap) is not bool or len(inputs) != arity.get(op, 4):
         raise ValueError(f"invalid {op} operands or attributes")
     if op == "nonfinite_tiles":
@@ -62,8 +71,10 @@ def emit_selected_backward(op, inputs, output, attrs=None):
         return _emit_expanded_gradient(op, inputs, output)
     if op == "shortlist_order":
         return _emit_shortlist_order(inputs[0], output, width, wrap)
-    if op == "linear_dx_compact":
-        return _emit_compact_dx(inputs, output)
+    if op in ("shortlist_matrix_seeds", "shortlist_matrix_weights"):
+        return _emit_shortlist_matrix(op, inputs, output, width)
+    if op in ("linear_dx_compact", "linear_dx_checked"):
+        return _emit_compact_dx(inputs, output, checked=op == "linear_dx_checked")
     return _emit_selected_dw(inputs, output)
 
 
@@ -223,20 +234,67 @@ def _emit_shortlist_order(index, output, width, wrap):
                    {"width": width, "wrap_negative": wrap})
 
 
-def _emit_compact_dx(inputs, output):
+def _emit_shortlist_matrix(op, inputs, output, width):
+    source = shape_of(inputs[0])
+    order = shape_of(inputs[1], dtypes=("i64",))
+    out = shape_of(output)
+    if len(source) != 2 or len(order) != 1 or order[0] > 512:
+        raise ValueError("shortlist packing requires a matrix and up to 512 ordered picks")
+    picks = order[0]
+    padded = shortlist_matrix_depth(picks)
+    seeds = op == "shortlist_matrix_seeds"
+    attrs = {}
+    if seeds:
+        if (source[1] != picks or out != (source[0], padded)
+                or type(width) is not int or not 0 < width < (1 << 22)):
+            raise ValueError("invalid ordered shortlist seed shape or class width")
+        attrs = {"width": width}
+    else:
+        width = source[0]
+        if out != (padded, source[1]):
+            raise ValueError("invalid ordered shortlist weight shape")
+    count = math.prod(out)
+    columns = out[1]
+    # A dummy term has -0 in the seed matrix and +0 in the weight matrix.
+    # Its FMA is the identity even when the accumulator is already -0.
+    default = "0x80000000" if seeds else "0"
+    pick = "%r4" if seeds else "%r3"
+    lines = [
+        "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[output];",
+        "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mad.lo.u32 %r2,%r1,128,%r0;",
+        f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
+        f"div.u32 %r3,%r2,{columns}; rem.u32 %r4,%r2,{columns}; mov.b32 %r7,{default};",
+        f"setp.ge.u32 %p0,{pick},{picks}; @%p0 bra store;",
+        f"mul.wide.u32 %d3,{pick},8; add.u64 %d3,%d1,%d3; ld.global.u64 %d4,[%d3];",
+        "mov.b64 {%r5,%r6},%d4;",
+        f"setp.ge.u32 %p0,%r6,{width}; @%p0 bra store; setp.ge.u32 %p0,%r5,{picks}; @%p0 bra store;",
+        f"setp.eq.u32 %p0,{pick},0; @%p0 bra load;",
+        "sub.u64 %d3,%d3,4; ld.global.u32 %r8,[%d3]; setp.eq.u32 %p0,%r8,%r6; @%p0 bra store;",
+        "load:",
+        (f"mad.lo.u32 %r8,%r3,{picks},%r5;" if seeds else f"mad.lo.u32 %r8,%r6,{columns},%r4;"),
+        "mul.wide.u32 %d3,%r8,4; add.u64 %d3,%d0,%d3; ld.global.u32 %r7,[%d3];",
+        "store: mul.wide.u32 %d3,%r2,4; add.u64 %d3,%d2,%d3; st.global.u32 [%d3],%r7; done: ret;",
+    ]
+    return _kernel(op, (source, order), out, (count + 127) // 128,
+                   ".reg .b32 %r<9>; .reg .b64 %d<5>; .reg .pred %p0;", lines, attrs)
+
+
+def _emit_compact_dx(inputs, output, *, checked=False):
     compact, weight = (shape_of(s) for s in inputs[:2])
-    order, mask = (shape_of(s, dtypes=("i64",)) for s in inputs[2:4])
+    order = shape_of(inputs[2], dtypes=("f32",) if checked else ("i64",))
+    mask = shape_of(inputs[3], dtypes=("i64",))
     flags = shape_of(inputs[4], dtypes=("bool",))
     out = shape_of(output)
     if len(compact) != 2 or len(weight) != 2 or compact[1] > 512:
         raise ValueError("compact input gradients require two matrices and at most 512 picks")
     rows, picks = compact
     width, depth = weight
-    if (order != (picks,) or mask != index_select_mask_shape(weight, order, 0) or out != (rows, depth)
+    if (order != (out if checked else (picks,)) or mask != index_select_mask_shape(weight, (picks,), 0)
+            or out != (rows, depth)
             or flags != nonfinite_tile_shape(weight)):
         raise ValueError("invalid compact input gradient operands")
     blocks = (depth + 127) // 128
-    stage_picks = picks > 16
+    stage_picks = not checked and picks > 16
     lines = [
         ".shared .align 4 .b8 bad_warp[16];",
         *([f".shared .align 8 .b8 ordered_seeds[{picks * 8}];"] if stage_picks else []),
@@ -276,23 +334,32 @@ def _emit_compact_dx(inputs, output):
     lines += [
         f"setp.ge.u32 %p0,%r3,{depth}; @%p0 bra done;",
         "setp.ne.u32 %p0,%r6,0; @%p0 bra dense_start;",
-        f"mov.u32 %r9,{width}; mov.u32 %r10,0; mov.f32 %f0,0f00000000;",
-        *(["sparse: mad.lo.u32 %r11,%r10,8,%r4; ld.shared.v2.b32 {%r8,%f1},[%r11];"] if stage_picks else [
-            "sparse: mul.wide.u32 %d4,%r10,8; add.u64 %d4,%d2,%d4; ld.global.u64 %d5,[%d4];",
-            "mov.b64 {%r5,%r8},%d5;",
-            f"setp.ge.u32 %p0,%r5,{picks}; @%p0 bra dense_start;",
-        ]),
-        f"setp.ge.u32 %p0,%r8,{width}; @%p0 bra check_zero;",
-        "setp.eq.u32 %p0,%r9,%r8; @%p0 bra sparse_next; mov.u32 %r9,%r8;",
     ]
+    if checked:
+        # Restoring omitted zero terms can turn a compact -0 into +0. Replay
+        # the original dense reduction for those outputs.
+        lines += [f"mad.lo.u32 %r11,%r2,{depth},%r3; mul.wide.u32 %d4,%r11,4; add.u64 %d4,%d2,%d4;",
+                  "ld.global.f32 %f0,[%d4]; mov.b32 %r9,%f0; setp.ne.u32 %p0,%r9,0x80000000; @%p0 bra store;"]
+    else:
+        lines += [
+            f"mov.u32 %r9,{width}; mov.u32 %r10,0; mov.f32 %f0,0f00000000;",
+            *(["sparse: mad.lo.u32 %r11,%r10,8,%r4; ld.shared.v2.b32 {%r8,%f1},[%r11];"] if stage_picks else [
+                "sparse: mul.wide.u32 %d4,%r10,8; add.u64 %d4,%d2,%d4; ld.global.u64 %d5,[%d4];",
+                "mov.b64 {%r5,%r8},%d5;",
+                f"setp.ge.u32 %p0,%r5,{picks}; @%p0 bra dense_start;",
+            ]),
+            f"setp.ge.u32 %p0,%r8,{width}; @%p0 bra check_zero;",
+            "setp.eq.u32 %p0,%r9,%r8; @%p0 bra sparse_next; mov.u32 %r9,%r8;",
+        ]
     term = [
         f"mad.lo.u32 %r11,%r8,{depth},%r3; mul.wide.u32 %d4,%r11,4; add.u64 %d4,%d1,%d4;",
         "ld.global.f32 %f2,[%d4]; fma.rn.f32 %f0,%f1,%f2,%f0;",
     ]
-    lines += [*([] if stage_picks else load_seed), *term,
-              f"sparse_next: add.u32 %r10,%r10,1; setp.lt.u32 %p0,%r10,{picks}; @%p0 bra sparse;",
-              "check_zero: mov.b32 %r9,%f0; setp.ne.u32 %p0,%r9,0x80000000; @%p0 bra store;",
-              "dense_start: mov.u32 %r8,0; mov.f32 %f0,0f00000000;",
+    if not checked:
+        lines += [*([] if stage_picks else load_seed), *term,
+                  f"sparse_next: add.u32 %r10,%r10,1; setp.lt.u32 %p0,%r10,{picks}; @%p0 bra sparse;",
+                  "check_zero: mov.b32 %r9,%f0; setp.ne.u32 %p0,%r9,0x80000000; @%p0 bra store;"]
+    lines += ["dense_start: mov.u32 %r8,0; mov.f32 %f0,0f00000000;",
               f"dense: mul.wide.u32 %d4,%r8,{mask[1]*8}; add.u64 %d4,%d3,%d4; mov.f32 %f1,0f00000000;"]
     _first_mask_pick(lines, picks, mask[1], "dense_term")
     lines += [*load_seed, "dense_term:", *term,
@@ -301,7 +368,8 @@ def _emit_compact_dx(inputs, output):
         lines.append("add.rn.f32 %f0,%f0,0f00000000;")
     lines += [f"store: mad.lo.u32 %r11,%r2,{depth},%r3; mul.wide.u32 %d4,%r11,4; add.u64 %d4,%d9,%d4;",
               "st.global.f32 [%d4],%f0; done: ret;"]
-    return _kernel("linear_dx_compact", (compact, weight, order, mask, flags), out, rows * blocks,
+    op = "linear_dx_checked" if checked else "linear_dx_compact"
+    return _kernel(op, (compact, weight, order, mask, flags), out, rows * blocks,
                    ".reg .b32 %r<12>; .reg .b64 %d<10>; .reg .pred %p<2>; .reg .f32 %f<3>;", lines)
 
 

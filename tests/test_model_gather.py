@@ -365,9 +365,15 @@ def test_shared_shortlist_preserves_signed_indices_and_derivatives(features, wid
         assert forward.count("index_select") == (1 if expose else 2)
         linear, = (step for step in steps if step["kernel"] == "linear" and step["phase"] == "forward")
         assert optimized["buffers"][linear["output"]]["shape"][-1] == (width if expose else count)
+        if count == 129:
+            assert linear["attrs"] == {"forward_tile": "32x32x32", "vector_loads": False}
     backward = {step["kernel"] for step in steps if step["phase"] == "backward"}
     if width >= 4096 and features[0] * features[1] >= 128:
-        assert {"linear_dx_compact", "linear_dw_expand", "bias_grad_expand", "shortlist_grad"} <= backward
+        assert {"linear_dw_expand", "bias_grad_expand", "shortlist_grad"} <= backward
+        if count == 129:
+            assert {"shortlist_matrix_seeds", "shortlist_matrix_weights", "linear_dx", "linear_dx_checked"} <= backward
+        else:
+            assert "linear_dx_compact" in backward
         assert "index_select_backward" not in backward
     elif width >= 4096:
         assert {"index_select_backward", "linear_dx_selected"} <= backward

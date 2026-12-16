@@ -133,6 +133,22 @@ class CPUReference:
                 index = torch.where((index >= 0) & (index < width), index, width)
                 ordered = index.argsort(stable=True)
                 result = (index[ordered] << 32) | positions[ordered]
+            elif op in ("shortlist_matrix_seeds", "shortlist_matrix_weights"):
+                source, order = xs
+                classes = order >> 32
+                picks = order & 0xffffffff
+                unique = torch.ones_like(order, dtype=torch.bool)
+                unique[1:] = classes[1:] != classes[:-1]
+                seeds = op == "shortlist_matrix_seeds"
+                width = attrs["width"] if seeds else source.shape[0]
+                valid = unique & (classes < width) & (picks < order.numel())
+                slots = torch.where(valid)[0]
+                if seeds:
+                    result = source.new_full(dims, -0.0)
+                    result[:, slots] = source[:, picks[slots]]
+                else:
+                    result = source.new_zeros(dims)
+                    result[slots] = source[classes[slots]]
             elif op == "linear_dx_compact":
                 compact, weight, order, _, _ = xs
                 classes = order >> 32
@@ -140,6 +156,15 @@ class CPUReference:
                 valid = (classes < weight.shape[0]) & (picks < compact.shape[-1])
                 dense = compact.new_zeros((compact.shape[0], weight.shape[0]))
                 dense[:, classes[valid]] = compact[:, picks[valid]]
+                result = self._matrix(dense, weight)
+            elif op == "linear_dx_checked":
+                compact, weight, _, mask, _ = xs
+                positions = torch.arange(compact.shape[1])
+                header = int(compact.shape[1] > 32)
+                hits = (mask.index_select(1, positions // 32 + header) >> (positions % 32)) & 1
+                present = hits.any(1)
+                dense = compact.new_zeros((compact.shape[0], weight.shape[0]))
+                dense[:, present] = compact[:, hits[present].argmax(1)]
                 result = self._matrix(dense, weight)
             elif op == "nonzero_rows":
                 rows, width = xs[0].shape

@@ -83,7 +83,8 @@ def emit_kernel(op, inputs, output, attrs=None):
         from .kernels_selected_linear import emit_selected_linear
         return emit_selected_linear(inputs, output, attrs)
     if op in ("nonfinite_tiles", "nonfinite_columns", "nonzero_rows", "linear_dx_selected", "linear_dw_selected",
-              "linear_dw_expand", "bias_grad_expand", "shortlist_order", "linear_dx_compact"):
+              "linear_dw_expand", "bias_grad_expand", "shortlist_order", "linear_dx_compact",
+              "shortlist_matrix_seeds", "shortlist_matrix_weights", "linear_dx_checked"):
         from .kernels_selected_backward import emit_selected_backward
         return emit_selected_backward(op, inputs, output, attrs)
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy
@@ -185,10 +186,12 @@ def emit_kernel(op, inputs, output, attrs=None):
                 raise ValueError("linear weight/bias shape mismatch")
             tile = attrs.get("forward_tile")
             vector_loads = attrs.get("vector_loads", False)
-            if ("forward_tile" in attrs and tile != "64x64") or type(vector_loads) is not bool:
+            if ("forward_tile" in attrs and tile not in ("64x64", "16x32", "32x32x32")) or type(vector_loads) is not bool:
                 raise ValueError("unsupported linear tile policy")
-            if vector_loads and (tile != "64x64" or k % 16):
-                raise ValueError("vector linear loads require a 64x64 tile and K divisible by 16")
+            if vector_loads:
+                from .kernels_general import GEMM_TILES
+                if tile not in ("64x64", "32x32x32") or k % GEMM_TILES[tile][2]:
+                    raise ValueError("vector linear loads require a supported tile and K divisible by its depth")
         elif op == "linear_dx":
             m, n = shapes[0]; nw, k = shapes[1]; expected = (m, k)
             if n != nw:

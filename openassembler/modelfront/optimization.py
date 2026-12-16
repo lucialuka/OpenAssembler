@@ -90,6 +90,8 @@ def _fuse_selected_linear(plan):
 
 def _pack_projection_weights(select, linear, index, count, specs, wrap):
     """Select weight and bias rows once for all activation rows."""
+    from .kernels_selected_linear import packed_projection_attrs
+
     output = select["output"]
     source, *parameters = linear["inputs"]
     steps, args = [], [source]
@@ -106,9 +108,11 @@ def _pack_projection_weights(select, linear, index, count, specs, wrap):
         steps.append({"kernel": "index_select", "inputs": [operand, index], "output": packed,
                       "attrs": {"dim": 0, "wrap_negative": wrap}})
         args.append(packed)
-    flat_shape = [specs[source]["shape"][0], count]
+    rows, depth = specs[source]["shape"]
+    flat_shape = [rows, count]
     flat = output if specs[output]["shape"] == flat_shape else buffer("flat", flat_shape)
-    steps.append({"kernel": "linear", "inputs": args, "output": flat, "attrs": {}})
+    steps.append({"kernel": "linear", "inputs": args, "output": flat,
+                  "attrs": packed_projection_attrs(rows, depth, count)})
     if flat != output:
         steps.append({"kernel": "copy", "inputs": [flat], "output": output, "attrs": {}, "view": True})
     return steps
@@ -117,7 +121,10 @@ def _pack_projection_weights(select, linear, index, count, specs, wrap):
 def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
     from .kernels_general import GEMM_TILES, choose_tile
     from .kernels_indexing import index_select_mask_shape
-    from .kernels_selected_backward import nonfinite_tile_shape, nonzero_row_shape, selected_gradient_policy
+    from .kernels_selected_backward import (
+        nonfinite_tile_shape, nonzero_row_shape, packed_shortlist_dx_policy, selected_gradient_policy,
+        shortlist_matrix_depth,
+    )
 
     steps = backward.get("steps", [])
     producers = {step["output"]: step for step in steps}
@@ -197,7 +204,14 @@ def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
                 else:
                     order = emit("shortlist_order", [index], [count], "i64", {"width": width, "wrap_negative": wrap})
                     nonfinite = emit("nonfinite_tiles", [operand], nonfinite_tile_shape(operand_shape), "bool")
-                    step.update(kernel="linear_dx_compact", inputs=[packed, operand, order, mask, nonfinite], attrs={})
+                    if packed_shortlist_dx_policy(rows, count):
+                        padded = shortlist_matrix_depth(count)
+                        ordered_seeds = emit("shortlist_matrix_seeds", [packed, order], [rows, padded], attrs={"width": width})
+                        ordered_weights = emit("shortlist_matrix_weights", [operand, order], [padded, depth])
+                        product = emit("linear_dx", [ordered_seeds, ordered_weights], [rows, depth])
+                        step.update(kernel="linear_dx_checked", inputs=[packed, operand, product, mask, nonfinite], attrs={})
+                    else:
+                        step.update(kernel="linear_dx_compact", inputs=[packed, operand, order, mask, nonfinite], attrs={})
                 prunable.update((key, gradient))
                 rewritten.append(step)
                 continue

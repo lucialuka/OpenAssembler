@@ -10,7 +10,9 @@ from exp.triton_parity.a100_review.bench_conv_gradients import compile_launch
 from openassembler.gpu.cuda_driver import Driver
 from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_general import dense_linear_tile
-from openassembler.modelfront.kernels_selected_linear import pack_shared_projection, selected_linear_policy
+from openassembler.modelfront.kernels_selected_linear import (
+    pack_shared_projection, packed_projection_attrs, selected_linear_policy,
+)
 
 
 # Batch, output width, input width, number of picks, and bias.
@@ -43,6 +45,8 @@ VECTOR_CASES = (
     (128, 4096, 770, 128, True),
     (512, 4096, 512, 512, False),
     (512, 1024, 4096, 64, True),
+    (384, 4096, 512, 512, True),
+    (512, 4096, 256, 384, True),
 )
 
 
@@ -127,9 +131,15 @@ def benchmark(torch, root, cases, use_inductor, *, shared=False, use_triton=Fals
                     kernel = emit_kernel("index_select", [spec(tensor), index_spec], spec(selected), {"dim": 0})
                     launches.append(compile_launch(root, resources, driver, kernel, (tensor, index, selected, status), "pack"))
                     compact.append(selected)
-                kernel = emit_kernel("linear", [spec(tensor) for tensor in compact], spec(actual))
-                launches.append(compile_launch(root, resources, driver, kernel, (*compact, actual), "packed_linear"))
-                runs["oa_packed"] = graph_replay(driver, resources, launches, stream)
+                packed_specs = [spec(tensor) for tensor in compact]
+                packed_attrs = packed_projection_attrs(batch, depth, count)
+                variants = {"oa_packed": {}}
+                if packed_attrs:
+                    variants["oa_packed_tiled"] = packed_attrs
+                for label, attrs in variants.items():
+                    kernel = emit_kernel("linear", packed_specs, spec(actual), attrs)
+                    product = compile_launch(root, resources, driver, kernel, (*compact, actual), label)
+                    runs[label] = graph_replay(driver, resources, [*launches, product], stream)
             variants = ({f"oa_selected_{picks}": {"picks_per_block": picks} for picks in (4, 8, 16)}
                         if depth % 32 == 0 and (not shared or count <= 128) else {})
             if variants and depth <= 1024 and (not shared or count <= 64):
@@ -152,7 +162,7 @@ def benchmark(torch, root, cases, use_inductor, *, shared=False, use_triton=Fals
                 checks[label] = {"max_abs_vs_cpu": (got - expected).abs().max().item()}
                 if label == "oa_unfused":
                     unfused = got
-                elif label.startswith("oa_selected") or label == "oa_packed":
+                elif label.startswith(("oa_selected", "oa_packed")):
                     checks[label]["same_bits_as_unfused"] = torch.equal(got.view(torch.int32), unfused.view(torch.int32))
                     if shared:
                         assert checks[label]["same_bits_as_unfused"], (label, batch, width, depth, count)
@@ -160,7 +170,7 @@ def benchmark(torch, root, cases, use_inductor, *, shared=False, use_triton=Fals
             times, orders = measure(torch, runs, graph=True)
         policy = selected_linear_policy(x.shape, weight.shape, (batch, count) if shared else index.shape, shared=shared)
         if shared and pack_shared_projection(x.shape, weight.shape, count, policy):
-            policy = {"pack_weights": True}
+            policy = {"pack_weights": True, **packed_projection_attrs(batch, depth, count)}
         yield {"batch": batch, "width": width, "depth": depth, "count": count, "bias": use_bias, "policy": policy,
                "dense_intermediate_bytes": dense.numel() * dense.element_size(), "checks": checks,
                "gpu_us": times, "sample_orders": orders}
