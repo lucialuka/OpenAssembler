@@ -1,0 +1,45 @@
+model:
+  node_dim: 256
+  pair_dim: 128
+  n_blocks: 8
+  ipa_heads: 8
+  ipa_query_points: 4
+  ipa_value_points: 8
+  time_embed_dim: 128
+  self_conditioning_prob: 0.5
+  coordinate_scale: 10.0
+
+diffusion:
+  min_t: 0.01
+  max_t: 1.0
+  trans_beta_min: 0.1
+  trans_beta_max: 20.0
+  rot_sigma_min: 0.05
+  rot_sigma_max: 1.5
+  num_inference_steps: 100
+
+data:
+  max_quadratic_tokens_per_gpu: 180000
+  min_chain_len: 64
+  max_chain_len: 384
+  num_workers: 4
+  seed: 4208
+
+loss:
+  fape_weight: 1.0
+  fape_clamp_distance: 10.0
+  rot_score_weight: 0.5
+  trans_score_weight: 1.0
+  distogram_weight: 0.3
+  clash_weight: 0.25
+  clash_min_dist: 3.6
+
+training:
+  total_steps: 100000
+  learning_rate: 1.5e-4
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  ema_decay: 0.999
+  bf16: true
+  log_interval: 25
+  checkpoint_interval: 5000

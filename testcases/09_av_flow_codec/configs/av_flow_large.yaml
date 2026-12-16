@@ -1,0 +1,49 @@
+audio:
+  sample_rate: 24000
+  clip_seconds: 2.0
+  hop_length: 320
+  rvq_stages: 4
+  codebook_size: 1024
+  codebook_dim: 256
+  ema_decay: 0.99
+
+video:
+  fps: 24
+  num_frames: 16
+  height: 128
+  width: 128
+  patch_size: [2, 16, 16]
+
+model:
+  hidden_dim: 768
+  n_heads: 12
+  n_layers: 12
+  mlp_ratio: 4.0
+  cfg_dropout_prob: 0.1
+
+data:
+  batch_size_per_gpu: 4
+  num_workers: 4
+  seed: 4209
+
+loss:
+  flow_video_weight: 1.0
+  flow_audio_weight: 1.0
+  stft_weight: 0.5
+  rvq_commit_weight: 0.25
+  av_sync_nce_weight: 0.2
+  nce_temperature: 0.07
+
+training:
+  total_steps: 80000
+  flow_lr: 2.0e-4
+  codec_lr: 3.0e-4
+  weight_decay: 0.01
+  grad_clip_norm: 1.0
+  bf16: true
+  log_interval: 25
+  checkpoint_interval: 5000
+
+inference:
+  ode_steps: 32
+  cfg_scale: 3.5

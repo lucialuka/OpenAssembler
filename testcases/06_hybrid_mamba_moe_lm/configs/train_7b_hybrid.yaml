@@ -1,0 +1,55 @@
+model:
+  vocab_size: 65536
+  d_model: 2048
+  n_layers: 24
+  # Interleave pattern: M = Mamba-2 SSM, A = GQA Attention
+  layer_schedule: "MMMA"
+  ssm_state_dim: 64
+  ssm_expand: 2
+  ssm_conv_kernel: 4
+  n_heads: 16
+  n_kv_heads: 4
+  rope_theta: 500000.0
+  moe_every_n_layers: 2
+  num_experts: 8
+  top_k_experts: 2
+  expert_hidden_dim: 3584
+  expert_capacity_factor: 1.25
+  mtp_horizon: 2
+  rms_norm_eps: 1.0e-6
+
+data:
+  seq_len: 4096
+  micro_batch_size: 4
+  num_workers: 4
+  prefetch_factor: 3
+  eos_token_id: 2
+  pack_documents: true
+  seed: 4206
+
+loss:
+  label_smoothing: 0.0
+  aux_balance_weight: 0.02
+  router_z_loss_weight: 0.001
+  mtp_weight: 0.25
+  mtp_temperature: 1.5
+
+training:
+  total_steps: 50000
+  grad_accum_steps: 8
+  learning_rate: 3.0e-4
+  min_learning_rate: 3.0e-5
+  warmup_steps: 1500
+  weight_decay: 0.1
+  grad_clip_norm: 1.0
+  bf16: true
+  activation_checkpointing: true
+  fsdp_sharding_strategy: "HYBRID_SHARD"
+  log_interval: 20
+  checkpoint_interval: 2500
+
+inference:
+  max_batch_size: 32
+  max_seq_len: 8192
+  dtype: "bfloat16"
+  use_cuda_scan_kernel: true

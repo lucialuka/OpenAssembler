@@ -1,0 +1,52 @@
+sensor_rig:
+  num_cameras: 6
+  image_size: [256, 704]
+  lidar_point_dim: 5
+  max_points_per_sweep: 32768
+  bev_grid:
+    x_range: [-51.2, 51.2]
+    y_range: [-51.2, 51.2]
+    z_range: [-5.0, 3.0]
+    bev_h: 128
+    bev_w: 128
+    depth_bins: 64
+    depth_range: [1.0, 60.0]
+
+model:
+  img_feat_dim: 128
+  lidar_feat_dim: 128
+  bev_channels: 256
+  temporal_queue_len: 4
+  num_queries: 300
+  num_decoder_layers: 6
+  num_classes: 10
+  occ_z_bins: 16
+  occ_classes: 17
+
+data:
+  batch_size_per_gpu: 2
+  num_workers: 4
+  use_cbgs: true
+  bev_rot_range: [-0.3925, 0.3925]
+  bev_scale_range: [0.95, 1.05]
+  seed: 4207
+
+loss:
+  cls_weight: 2.0
+  box_l1_weight: 0.25
+  giou_3d_weight: 1.0
+  velocity_weight: 0.5
+  depth_bce_weight: 3.0
+  occ_ce_weight: 1.5
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+
+training:
+  epochs: 24
+  learning_rate: 2.0e-4
+  weight_decay: 0.01
+  grad_clip_norm: 35.0
+  ema_decay: 0.999
+  amp_fp16: true
+  sync_bn: true
+  log_interval: 25

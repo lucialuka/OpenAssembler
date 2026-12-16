@@ -1,0 +1,44 @@
+pde:
+  grid_shape: [32, 32, 32]
+  field_channels: 5   # [u, v, w, pressure, temperature]
+  dt: 0.05
+  dx: 0.0625
+  reynolds_range: [200.0, 4000.0]
+  prandtl: 0.71
+  num_mesh_nodes: 256
+  mesh_k_neighbors: 8
+
+model:
+  fno_width: 48
+  fno_modes: [12, 12, 12]
+  n_fno_layers: 4
+  mesh_hidden_dim: 96
+  n_mesh_mp_steps: 3
+  cond_dim: 32
+
+data:
+  num_trajectories: 512
+  trajectory_steps: 12
+  batch_size_per_gpu: 2
+  num_workers: 4
+  seed: 4210
+
+loss:
+  rel_l2_weight: 1.0
+  sobolev_h1_weight: 0.35
+  divergence_weight: 0.5
+  momentum_pde_weight: 0.25
+  rollout_discount: 0.85
+
+training:
+  epochs: 50
+  max_pushforward_steps: 4
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  grad_clip_norm: 2.0
+  bf16: false
+  log_interval: 20
+
+inference:
+  rollout_steps: 40
+  helmholtz_project: true
