@@ -871,6 +871,7 @@ def _add_example_batch_arg(parser: argparse.ArgumentParser) -> None:
 
 def _add_compile_args(pc: argparse.ArgumentParser) -> None:
     import json
+    from openassembler.modelfront.discovery_assistant import ASSISTANTS
     from openassembler.modelfront.precision import MODEL_MATH_MODES
     def shapes_option(text):
         try:
@@ -884,8 +885,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
-    pc.add_argument('--discovery-assistant', choices=('nemotron',),
-                    help='allow selected Python excerpts to be sent to NVIDIA when local model discovery is incomplete')
+    pc.add_argument('--discovery-assistant', choices=ASSISTANTS,
+                    help='resolve an incomplete model contract with hosted NVIDIA Nemotron or local Ollama')
     _add_example_batch_arg(pc)
     pc.add_argument('--train', action='store_true',
                     help='override model mode to training without editing openassembler.toml')

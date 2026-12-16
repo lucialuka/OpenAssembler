@@ -41,29 +41,57 @@ Try the usual compile command first. The tabular residual regressor builds
 without a TOML file because its Python sources identify the factory,
 `[32, 16]` FP32 input, MSE loss, and SGD. Its shipped TOML also specifies a
 cosine learning-rate schedule. Keep that setting if you want to reproduce
-the configured training run. If local discovery cannot resolve a
-model contract from the available evidence, you can opt in to NVIDIA Nemotron.
-Set `NVIDIA_API_KEY` in the client environment and run:
+the configured training run. If static discovery leaves the model contract
+incomplete, you can ask an assistant to infer it from the repository.
+
+For on-device discovery, start Ollama on the client and install the model.
+
+```bash
+ollama pull nemotron-mini:4b
+openassembler cnr my_repo --discovery-assistant ollama --verify --backend modal
+```
+
+The assistant request goes to Ollama on `127.0.0.1:11434`. Set
+`OPENASSEMBLER_OLLAMA_MODEL` to use another installed model that supports
+structured output. The `--backend` flag still selects where native GPU code
+compiles and runs. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+For hosted discovery, set `NVIDIA_API_KEY` in the client environment and select
+Nemotron.
 
 ```bash
 openassembler cnr my_repo --discovery-assistant nemotron --verify --backend modal
 ```
 
-This flag allows the client to send static discovery observations, relative
-file names, and the first 6,000 bytes of up to eight selected Python files
-to NVIDIA. There is no API call when local discovery succeeds or during a dry
-run. The API key stays on the client. The default model is Nemotron 3.5
-Lightning. Set `OPENASSEMBLER_NEMOTRON_MODEL` to another model ID available to
-your NVIDIA API account. [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer)
+This option sends a bounded evidence packet to NVIDIA. The default model is
+Nemotron 3.5 Lightning. Set `OPENASSEMBLER_NEMOTRON_MODEL` to another model ID
+available to your NVIDIA API account. [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer)
 
-Nemotron can propose an existing Python factory, finite constructor arguments,
-and input shapes and data types. OpenAssembler checks the proposal before CPU
-capture and builds the same native artifact format. Your explicit CLI options,
-TOML fields, and supplied batch take precedence. After a successful assisted
-build, review `output/inferred-openassembler.toml` and
-`output/model-discovery.json` for the exact contract and its provenance.
-Use `--example-batch` with `--verify` to test your own data. Reuse the inferred
-TOML when you want the same contract on later builds.
+Both providers receive relative file names, static observations, and numbered
+excerpts from up to eight Python files. OpenAssembler prioritizes model
+definitions, calls, tensor creation, and shape-related assignments throughout
+each file. The assistant can point to recognized tensor assignments, which
+lets OpenAssembler reuse their shapes and types directly. Example archives,
+data files, and environment files are outside the
+evidence packet. Source excerpts can include literals and comments. Successful
+static discovery and dry runs skip assistant requests.
+
+The assistant proposes a factory, constructor values, and fixed input shapes,
+data types, and integer ranges. OpenAssembler checks the factory against the
+inspected source and validates signatures, shapes, and supplied hints. It can
+retry once with the reason a proposal failed. The CLI prints when it contacts
+the provider, validates a proposal, or retries. A contract that passes those
+checks still goes through CPU capture and the normal native compiler. Explicit
+CLI options, TOML fields, and supplied batches take precedence.
+
+After an assisted build, inspect `output/inferred-openassembler.toml` for the
+effective contract and `output/model-discovery.json` for the source files,
+provider, attempts, and elapsed discovery time. Use `--example-batch` with
+`--verify` to check representative inputs. Reuse the inferred TOML to pin the
+contract for later builds. For an abstention, specify the intended entrypoint
+and supply an example batch or its exact input shapes. See the
+[discovery evaluation](../exp/model_discovery/README.md) for recovery rates,
+abstentions, and the extra time each provider run added.
 
 **Contents**
 

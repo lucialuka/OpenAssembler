@@ -57,7 +57,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     path = Path(root) / 'openassembler.toml'
     report = None
 
-    def discover(entry, shapes):
+    def discover(entry, shapes, *, dtypes=None, explicit_constructor=False):
         from .discovery import discover_model
         if progress:
             progress('Discovering the model entrypoint, input shapes and data types')
@@ -66,14 +66,16 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
         except ValueError as exc:
             raise ModelError(str(exc)) from None
-        if discovery_assistant == 'nemotron' and not result['ready']:
+        if discovery_assistant and not result['ready']:
             from .discovery_assistant import AssistError, assist
             try:
                 result = assist(Path(root).resolve(), files, result, entrypoint=entry,
-                                input_shapes=shapes, progress=progress)
+                                input_shapes=shapes, input_dtypes=example_batch.dtypes if example_batch is not None else dtypes,
+                                assistant=discovery_assistant, explicit_constructor=explicit_constructor, progress=progress)
             except AssistError as exc:
                 reason = result.get('error') or 'Model discovery was incomplete'
-                raise ModelError(f'{reason}. Nemotron discovery: {exc}') from None
+                provider = 'Ollama' if discovery_assistant == 'ollama' else 'Nemotron'
+                raise ModelError(f'{reason}. {provider} discovery: {exc}') from None
         return result
 
     ov = {k: v for k, v in (overrides or {}).items() if v is not None}
@@ -103,7 +105,9 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 fac_s = explicit_model.get('factory')
                 disc_ep = f'{ep_s}:{fac_s}' if (isinstance(fac_s, str) and ':' not in ep_s) else ep_s
             disc_shapes = eff_shapes if eff_shapes is not None else explicit_model.get('input_shapes')
-            report = discover(disc_ep, disc_shapes)
+            report = discover(disc_ep, disc_shapes, dtypes=explicit_model.get('input_dtypes'), explicit_constructor=any(
+                key in explicit_model for key in ('factory_args', 'factory_args_json', 'factory_kwargs',
+                                                 'factory_kwargs_json', 'factory_config')))
             if report['ready'] and isinstance(report.get('model'), dict):
                 discovered = dict(report['model'])
                 if 'optimizer' in explicit_model and explicit_model['optimizer'] != discovered.get('optimizer'):
@@ -459,8 +463,10 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
-    if discovery_assistant not in (None, 'nemotron'):
-        raise ModelError('discovery assistant must be nemotron')
+    if discovery_assistant is not None:
+        from .discovery_assistant import ASSISTANTS
+        if discovery_assistant not in ASSISTANTS:
+            raise ModelError('discovery assistant must be nemotron or ollama')
     source_inside_output = root.is_relative_to(out_dir)
     compile_stage('Reading the model configuration and example batches')
     if dry_run and discovery_assistant:

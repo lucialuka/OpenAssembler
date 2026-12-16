@@ -6,6 +6,7 @@ import pytest
 
 from openassembler.cli import main
 from openassembler.modelfront.frontend import ModelError, load_config, resolve_model_output
+from openassembler.repository import select_frontend
 
 
 @pytest.mark.parametrize(
@@ -23,6 +24,8 @@ def test_nemotron_assists_incomplete_discovery(tmp_path, monkeypatch, suggestion
 
     (tmp_path / 'model.py').write_text(
         'import torch\nclass Model(torch.nn.Module):\n    def forward(self, x):\n        return x\n'
+        '\ndef recorded_inference():\n    batch = torch.zeros((5, 8), dtype=torch.bool)\n    return invoke(Model, batch)\n'
+        '\ndef invoke(factory, values):\n    return factory()(values)\n'
     )
     (tmp_path / '.env').write_text('SECRET=not-in-request\n')
     (tmp_path / 'dataset.csv').write_text('private,data\n')
@@ -61,7 +64,63 @@ def test_nemotron_assists_incomplete_discovery(tmp_path, monkeypatch, suggestion
         with pytest.raises(ModelError, match='cannot infer'):
             frontend.compile_model_repository(tmp_path, tmp_path / 'out', dry_run=True,
                                               discovery_assistant='nemotron')
-from openassembler.repository import select_frontend
+
+
+def test_ollama_assisted_discovery_repairs_a_conflicting_proposal(tmp_path, monkeypatch):
+    from openassembler.modelfront import discovery_assistant, frontend
+
+    (tmp_path / 'model.py').write_text(
+        'import torch\nclass Model(torch.nn.Module):\n'
+        '    def __init__(self, width):\n        super().__init__()\n        self.fc = torch.nn.Linear(width, 2)\n'
+        '    def forward(self, x):\n        return self.fc(x)\n'
+        + '# Irrelevant details that span the head excerpt.\n' * 200
+        + 'def deployment():\n    sizes = (13,)\n    batch = torch.ones(7, 13)\n    return invoke(Model, sizes, batch)\n'
+        '\ndef invoke(factory, sizes, batch):\n    return factory(*sizes)(batch)\n'
+    )
+    (tmp_path / '.env').write_text('API_KEY=not-for-discovery')
+    evidence_seen = []
+
+    def respond(endpoint, payload, *, headers=None):
+        assert endpoint == discovery_assistant.OLLAMA_ENDPOINT
+        assert headers is None and payload['format'] == discovery_assistant._SCHEMA
+        evidence = json.loads(payload['messages'][1]['content'])
+        assert len(payload['messages'][1]['content']) <= 6400
+        assert set(evidence['python_excerpts']) == {'model.py'}
+        excerpt = evidence['python_excerpts']['model.py']
+        assert 'return invoke(Model, sizes, batch)' in excerpt
+        assert excerpt.count('Irrelevant details') < 15
+        evidence_seen.append(evidence)
+        observed = next(item for item in evidence['tensor_evidence'] if item['name'] == 'batch')
+        proposal = {'entrypoint': 'model.py', 'factory': 'Model', 'input_refs': [observed['id']]}
+        if len(evidence_seen) == 2:
+            assert 'signature' in evidence['local_validation']
+            proposal['factory_args'] = [13]
+        return {'message': {'content': json.dumps(proposal)}, 'prompt_eval_count': 240, 'eval_count': 35}
+
+    monkeypatch.setattr(discovery_assistant, '_send', respond)
+    stages = []
+    config, report = frontend._load_config(tmp_path, discovery_assistant='ollama', progress=stages.append)
+    assert (config['factory_args'], config['input_shapes']) == ([13], [[7, 13]])
+    attempts = report['assistance']['attempts']
+    assert [attempt['result'] for attempt in attempts] == ['constructor_signature', 'accepted']
+    assert attempts[-1]['prompt_tokens'] == 240
+    assert any(stage.startswith('Retrying Ollama') for stage in stages)
+
+
+@pytest.mark.parametrize('source', [
+    'class Model(torch.nn.Module):\n    def forward(self, x): return x.relu()\n',
+    'class Model(torch.nn.Module):\n    def forward(self, x): return x.relu()\n'
+    'class Other(torch.nn.Module):\n    def forward(self, x): return x.square()\n'
+    'small = Model()\nlarge = Other()\n'
+    'small(torch.ones(2, 6))\nlarge(torch.ones(3, 7))\n',
+])
+def test_ollama_discovery_keeps_local_abstentions(tmp_path, monkeypatch, source):
+    from openassembler.modelfront import discovery_assistant, frontend
+
+    (tmp_path / 'model.py').write_text('import torch\n' + source)
+    monkeypatch.setattr(discovery_assistant, '_send', lambda *a, **k: pytest.fail('unexpected network call'))
+    with pytest.raises(ModelError, match='did not establish a unique model contract'):
+        frontend._load_config(tmp_path, discovery_assistant='ollama')
 
 
 def repository(tmp_path):

@@ -1,0 +1,985 @@
+{
+  "provider": "ollama",
+  "model": "nemotron-mini:4b",
+  "machine": "arm64",
+  "system": "Darwin",
+  "python": "3.13.11",
+  "scope": "Controlled fixtures and the tabular example with its TOML omitted. CPU capture and native planning.",
+  "results": [
+    {
+      "case": "tabular_control",
+      "method": "static",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 44.21395808458328,
+      "capture_ms": 3687.6095831394196,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "tabular_control",
+      "method": "single_pass",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 42.0906669460237,
+      "capture_ms": 48.971083015203476,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "tabular_control",
+      "method": "harness",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 42.447375133633614,
+      "capture_ms": 44.40025007352233,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "late_batch",
+      "method": "static",
+      "status": "discovery_incomplete",
+      "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract. Candidates: model.py:Projection",
+      "discovery_ms": 34.879792015999556,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            7,
+            12
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "late_batch",
+      "method": "single_pass",
+      "status": "unsupported_fields",
+      "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract. Ollama discovery: the proposed model contract contains unsupported fields or values",
+      "discovery_ms": 5314.7034998983145,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 5549,
+        "attempts": [
+          {
+            "prompt_tokens": 1460,
+            "completion_tokens": 27,
+            "result": "unsupported_fields",
+            "ms": 5253.146582748741
+          }
+        ],
+        "elapsed_ms": 5253.896583337337
+      },
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            7,
+            12
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "late_batch",
+      "method": "harness",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            7,
+            12
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 4339.660459198058,
+      "capture_ms": 101.83570766821504,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 1236,
+        "attempts": [
+          {
+            "prompt_tokens": 791,
+            "completion_tokens": 68,
+            "result": "accepted",
+            "ms": 4260.64774999395
+          }
+        ],
+        "elapsed_ms": 4261.952165979892
+      },
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            7,
+            12
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "constructor_binding",
+      "method": "static",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      },
+      "discovery_ms": 82.25166704505682,
+      "capture_ms": 18.852541223168373,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      }
+    },
+    {
+      "case": "constructor_binding",
+      "method": "single_pass",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      },
+      "discovery_ms": 64.69033379107714,
+      "capture_ms": 26.133709121495485,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      }
+    },
+    {
+      "case": "constructor_binding",
+      "method": "harness",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      },
+      "discovery_ms": 88.18129217252135,
+      "capture_ms": 19.847665913403034,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "Projection",
+        "input_shapes": [
+          [
+            3,
+            11
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [
+          11
+        ],
+        "factory_kwargs": {
+          "outputs": 4
+        }
+      }
+    },
+    {
+      "case": "mixed_types",
+      "method": "static",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 43.74037543311715,
+      "capture_ms": 33.02737511694431,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "mixed_types",
+      "method": "single_pass",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 66.58229185268283,
+      "capture_ms": 15.289084054529667,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "mixed_types",
+      "method": "harness",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 45.46750010922551,
+      "capture_ms": 262.4813341535628,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "TokenFilter",
+        "input_shapes": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "i64",
+          "bool"
+        ],
+        "input_ranges": [
+          [
+            0,
+            32
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      }
+    },
+    {
+      "case": "registry_factory",
+      "method": "static",
+      "status": "discovery_incomplete",
+      "error": "no Python model entrypoint found",
+      "discovery_ms": 39.22029212117195,
+      "assistance": {},
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "build_model",
+        "input_shapes": [
+          [
+            4,
+            5
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "shape_hint": [
+        [
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "case": "registry_factory",
+      "method": "single_pass",
+      "status": "abstained",
+      "error": "Model discovery was incomplete. Ollama discovery: the source evidence did not establish a unique model contract",
+      "discovery_ms": 334.2354171909392,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 284,
+        "attempts": [
+          {
+            "prompt_tokens": 525,
+            "completion_tokens": 2,
+            "result": "abstained",
+            "ms": 298.03116619586945
+          }
+        ],
+        "elapsed_ms": 298.6342078074813
+      },
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "build_model",
+        "input_shapes": [
+          [
+            4,
+            5
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "shape_hint": [
+        [
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "case": "registry_factory",
+      "method": "harness",
+      "status": "exact_and_captured",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "build_model",
+        "input_shapes": [
+          [
+            4,
+            5
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 6188.276083208621,
+      "capture_ms": 53.835084196180105,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 326,
+        "attempts": [
+          {
+            "prompt_tokens": 546,
+            "completion_tokens": 64,
+            "result": "input_dtypes",
+            "ms": 3008.48100008443
+          },
+          {
+            "prompt_tokens": 561,
+            "completion_tokens": 68,
+            "result": "accepted",
+            "ms": 3111.8433326482773
+          }
+        ],
+        "elapsed_ms": 6121.210082899779
+      },
+      "expected": {
+        "entrypoint": "model.py",
+        "factory": "build_model",
+        "input_shapes": [
+          [
+            4,
+            5
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "shape_hint": [
+        [
+          4,
+          5
+        ]
+      ]
+    },
+    {
+      "case": "missing_shape",
+      "method": "static",
+      "status": "correct_abstention",
+      "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract. Candidates: model.py:Identity",
+      "discovery_ms": 68.7145828269422,
+      "assistance": {},
+      "expected": null
+    },
+    {
+      "case": "missing_shape",
+      "method": "single_pass",
+      "status": "invalid_json",
+      "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract. Ollama discovery: the response did not contain a valid JSON model contract",
+      "discovery_ms": 2933.302292134613,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 327,
+        "attempts": [
+          {
+            "prompt_tokens": 523,
+            "completion_tokens": 62,
+            "result": "invalid_json",
+            "ms": 2856.4478340558708
+          }
+        ],
+        "elapsed_ms": 2857.3613329790533
+      },
+      "expected": null
+    },
+    {
+      "case": "missing_shape",
+      "method": "harness",
+      "status": "correct_abstention",
+      "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract. Ollama discovery: the source evidence did not establish a unique model contract",
+      "discovery_ms": 52.5225424207747,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 363,
+        "attempts": [],
+        "elapsed_ms": 0.9735831990838051
+      },
+      "expected": null
+    },
+    {
+      "case": "ambiguous_deployment",
+      "method": "static",
+      "status": "correct_abstention",
+      "error": "multiple model/constructor/shape contracts were found; select --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]'. Candidates: model.py:Small, model.py:Wide",
+      "discovery_ms": 69.66500030830503,
+      "assistance": {},
+      "expected": null
+    },
+    {
+      "case": "ambiguous_deployment",
+      "method": "single_pass",
+      "status": "incorrect_contract",
+      "actual": {
+        "entrypoint": "model.py",
+        "factory": "Small",
+        "input_shapes": [
+          [
+            2,
+            7
+          ]
+        ],
+        "input_dtypes": [
+          "f32"
+        ],
+        "input_ranges": [
+          [
+            0,
+            1
+          ]
+        ],
+        "factory_args": [],
+        "factory_kwargs": {}
+      },
+      "discovery_ms": 3205.6692498736084,
+      "capture_ms": 30.496166087687016,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 830,
+        "attempts": [
+          {
+            "prompt_tokens": 692,
+            "completion_tokens": 50,
+            "result": "accepted",
+            "ms": 3148.7442920915782
+          }
+        ],
+        "elapsed_ms": 3150.3251250833273
+      },
+      "expected": null
+    },
+    {
+      "case": "ambiguous_deployment",
+      "method": "harness",
+      "status": "correct_abstention",
+      "error": "multiple model/constructor/shape contracts were found; select --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]'. Ollama discovery: the source evidence did not establish a unique model contract",
+      "discovery_ms": 49.7190416790545,
+      "assistance": {
+        "provider": "ollama",
+        "model": "nemotron-mini:4b",
+        "source_files": [
+          "model.py"
+        ],
+        "context_bytes": 886,
+        "attempts": [],
+        "elapsed_ms": 1.2001660652458668
+      },
+      "expected": null
+    }
+  ],
+  "outcomes": {
+    "static": {
+      "exact_and_captured": 3,
+      "discovery_incomplete": 2,
+      "correct_abstention": 2
+    },
+    "single_pass": {
+      "exact_and_captured": 3,
+      "unsupported_fields": 1,
+      "abstained": 1,
+      "invalid_json": 1,
+      "incorrect_contract": 1
+    },
+    "harness": {
+      "exact_and_captured": 5,
+      "correct_abstention": 2
+    }
+  }
+}
