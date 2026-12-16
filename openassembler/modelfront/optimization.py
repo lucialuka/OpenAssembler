@@ -116,11 +116,14 @@ def _pack_projection_weights(select, linear, index, count, specs, wrap):
 
 def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
     from .kernels_general import GEMM_TILES, choose_tile
+    from .kernels_indexing import index_select_mask_shape
     from .kernels_selected_backward import nonfinite_tile_shape, nonzero_row_shape, selected_gradient_policy
 
     steps = backward.get("steps", [])
     producers = {step["output"]: step for step in steps}
     rewritten, flags, masks = [], {}, {}
+    compact = {}
+    prunable = set()
 
     def emit(op, inputs, shape, dtype="f32", attrs=None):
         name = f"_oa_{op}_{len(rewritten)}"
@@ -132,16 +135,27 @@ def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
 
     for step in steps:
         op = step["kernel"]
-        if op not in ("linear_dx", "linear_dw"):
+        if op not in ("linear_dx", "linear_dw", "bias_grad"):
             rewritten.append(step)
             continue
-        gradient, operand = step["inputs"]
-        scatter = producers.get(gradient)
-        if scatter and scatter["kernel"] == "copy" and scatter.get("view") and not scatter["attrs"]:
-            scatter = producers.get(scatter["inputs"][0])
+        gradient, *operands = step["inputs"]
+        view = producers.get(gradient)
+        scatter = view
+        if view and view["kernel"] == "copy" and view.get("view") and not view["attrs"]:
+            scatter = producers.get(view["inputs"][0])
         if not scatter or scatter["kernel"] not in ("gather_backward", "index_select_backward"):
             rewritten.append(step)
             continue
+        key = scatter["output"]
+        if op == "bias_grad":
+            if key in compact and specs[gradient]["shape"] == [math.prod(specs[key]["shape"][:-1]), specs[key]["shape"][-1]]:
+                packed, mask = compact[key]
+                picked_bias = emit("bias_grad", [packed], [specs[packed]["shape"][1]])
+                step.update(kernel="bias_grad_expand", inputs=[picked_bias, mask], attrs={})
+                prunable.add(gradient)
+            rewritten.append(step)
+            continue
+        operand, = operands
         index = scatter["inputs"][1]
         shared = scatter["kernel"] == "index_select_backward"
         dense_shape = specs[scatter["output"]]["shape"]
@@ -150,26 +164,45 @@ def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
         gradient_shape = specs[gradient]["shape"]
         # A sum between the gather derivative and projection could introduce
         # values outside the shortlist. A contiguous reshape preserves them.
-        if ((op, operand, index) in shortlist_operands
-                and scatter["attrs"]["dim"] == len(dense_shape) - 1
-                and (shared or dense_shape[:-1] == index_shape[:-1])
-                and gradient_shape == [math.prod(dense_shape[:-1]), dense_shape[-1]]
-                and selected_gradient_policy(op, gradient_shape, operand_shape,
-                                             [gradient_shape[0], index_shape[0]] if shared else index_shape)):
-            wrap = scatter["attrs"].get("wrap_negative", False)
-            if shared and op == "linear_dw":
-                rows, width = gradient_shape
-                count, depth = index_shape[0], operand_shape[1]
-                dense_tile, compact_tile = (choose_tile(1, size, depth) for size in (width, count))
-                if bool(rows % GEMM_TILES[dense_tile][2]) == bool(rows % GEMM_TILES[compact_tile][2]):
-                    packed = emit("index_select", [gradient, index], [rows, count],
-                                  attrs={"dim": 1, "wrap_negative": wrap})
+        rows, width = math.prod(dense_shape[:-1]), dense_shape[-1]
+        if ((op, operand, index) not in shortlist_operands or scatter["attrs"]["dim"] != len(dense_shape) - 1
+                or (not shared and dense_shape[:-1] != index_shape[:-1]) or gradient_shape != [rows, width]):
+            rewritten.append(step)
+            continue
+        wrap = scatter["attrs"].get("wrap_negative", False)
+        count, depth = index_shape[-1], operand_shape[1]
+        # The shortest reductions on small projections can cost less than the
+        # extra launches for preparing and expanding compact gradients.
+        substantial = rows * width >= (1 << 19) or count >= 8
+        if (shared and substantial and 32 <= rows <= 512 and 4096 <= width <= 32768
+                and 4 <= count <= 512 and 128 <= depth <= 1024):
+            dense_tile, compact_tile = (choose_tile(1, size, depth) for size in (width, count))
+            # Changing whether a zero-padded FMA is present can change signed zero.
+            same_padding = bool(rows % GEMM_TILES[dense_tile][2]) == bool(rows % GEMM_TILES[compact_tile][2])
+            if op == "linear_dx" or same_padding:
+                if key not in compact:
+                    if len(scatter["inputs"]) == 3:
+                        mask = scatter["inputs"][2]
+                    else:
+                        mask = emit("index_select_mask", [index], index_select_mask_shape([width], index_shape, 0),
+                                    "i64", {"wrap_negative": wrap})
+                    packed = emit("shortlist_grad", [scatter["inputs"][0], index, mask], [rows, count],
+                                  attrs={"wrap_negative": wrap})
+                    compact[key] = (packed, mask)
+                packed, mask = compact[key]
+                if op == "linear_dw":
                     selected = emit("linear_dw", [packed, operand], [count, depth])
-                    mask = emit("index_select_mask", [index], [width, 1], "i64", {"wrap_negative": wrap})
                     columns = emit("nonfinite_columns", [operand], [depth], "bool")
                     step.update(kernel="linear_dw_expand", inputs=[selected, mask, columns], attrs={})
-                    rewritten.append(step)
-                    continue
+                else:
+                    order = emit("shortlist_order", [index], [count], "i64", {"width": width, "wrap_negative": wrap})
+                    nonfinite = emit("nonfinite_tiles", [operand], nonfinite_tile_shape(operand_shape), "bool")
+                    step.update(kernel="linear_dx_compact", inputs=[packed, operand, order, mask, nonfinite], attrs={})
+                prunable.update((key, gradient))
+                rewritten.append(step)
+                continue
+        selection_layout = [rows, count] if shared else index_shape
+        if selected_gradient_policy(op, gradient_shape, operand_shape, selection_layout):
             if operand not in flags:
                 flags[operand] = emit("nonfinite_tiles", [operand], nonfinite_tile_shape(operand_shape), "bool")
             metadata = index
@@ -180,7 +213,16 @@ def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
             options = {"wrap_negative": True} if op == "linear_dx" and wrap else {}
             step.update(kernel=f"{op}_selected", inputs=[gradient, operand, metadata, flags[operand]], attrs=options)
         rewritten.append(step)
-    backward["steps"] = rewritten
+    live = set(backward.get("grad_inputs", {}).values()) | set(backward.get("grad_parameters", {}).values())
+    kept = []
+    for step in reversed(rewritten):
+        name = step["output"]
+        if name in prunable and name not in live:
+            del specs[name]
+        else:
+            live.update(step["inputs"])
+            kept.append(step)
+    backward["steps"] = kept[::-1]
 
 
 def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool = False) -> dict:

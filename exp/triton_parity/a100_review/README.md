@@ -678,14 +678,21 @@ original matrix kernel needs zero padding at the end of the reduction.
 Small aligned selections use the fused shape rules. The original dense
 projection stays live if the model exposes its complete output.
 
-Training keeps the original gradient shapes. The selection gradient adds
-repeated positions in input order. For eligible small shared shortlists, the
-compiler multiplies just the selected weight-gradient rows and expands the
-result to the original shape. The expansion copies the first result for each
-class and writes zero to untouched rows. A separate feature scan preserves
-NaN propagation for zero gradients multiplied by nonfinite features. The
-input gradient uses the original ascending class order and falls back to the
-full reduction when needed for nonfinite values or signed zero.
+Training keeps the public gradient shapes. The backward pass builds a bitmap
+of pick positions for each class and accumulates repeated positions in input
+order. On eligible shapes with up to 512 picks, the input, weight, and bias
+derivatives all read the compact gradient. For example, a batch of 512 rows
+with 8,192 output classes and 16 picks replaces a 16 MiB upstream gradient
+with 32 KiB of gradient values and 64 KiB of class bitmaps.
+
+The input derivative visits unique classes in ascending order. On larger
+shortlists, a thread block stages the ordered classes and their gradient values
+in shared memory so the dot products can reuse them. If the weights contain
+NaN or infinity, or skipping terms could change the sign of zero, the kernel
+reconstructs the full reduction from the compact gradient. Weight and bias
+derivatives expand back to full parameter shape by copying the first result
+for each selected class. A feature scan preserves NaN propagation when omitted
+weight-gradient rows would multiply a zero gradient by a nonfinite value.
 
 On A100-SXM4-40GB, the inference results below include all launches in each
 route. The raw samples contain nine randomized rounds of eight CUDA graph
@@ -707,38 +714,50 @@ and the faster of its two tested tile shapes.
 | 512×4096×512 | 512 | 206.46 | 73.86 | 178.94 | 44.67 | 110.98 |
 | 512×1024×4096 | 64 | 660.61 | 274.94 | 433.66 | 129.41 | 277.50 |
 
-For `512×8192×512` with 16 picks, compact weight-gradient preparation,
-multiplication and expansion together took 70.14 µs. The previous sparse
-weight-gradient pipeline took 662.27 µs in the same run. Input, weight and
-bias gradients matched the dense OpenAssembler derivatives bit for bit on
-all 11 tested shapes. The full SGD benchmark also compared first-step
-outputs and gradients and final weights after repeated replay against both
-Inductor controls.
+The original 11-shape sweep checked the derivatives bit for bit against the
+dense OpenAssembler kernels. Its full SGD measurements used the earlier
+optimizer, which still materialized the full upstream gradient.
+[Raw inference and earlier gradient measurements](shared-shortlist-results.json)
 
-| Rows × output width × input width | Picks | OpenAssembler SGD (µs) | Inductor SGD (µs) | Packed Inductor SGD (µs) |
-|---|---:|---:|---:|---:|
-| 512×8192×512 | 16 | 280.19 | 854.91 | 80.64 |
-| 128×8193×256 | 13 | 109.70 | 155.26 | 46.98 |
-| 32×8192×128 | 4 | 58.50 | 48.64 | 33.79 |
-| 512×4096×512 | 32 | 271.36 | 462.34 | 55.42 |
-| 128×4096×770 | 128 | 587.01 | 296.96 | 82.05 |
+### Paired training with compact gradients
 
-OpenAssembler still builds the full upstream gradient for the input and bias
-derivatives, and the compact weight-gradient path currently covers up to 32
-picks. The 770-feature, 128-pick case uses dense derivatives and trails both
-Inductor controls. [Raw inference, SGD and gradient profile samples](shared-shortlist-results.json)
+The full SGD timings below include the forward pass, mean squared error,
+backward pass and parameter updates. Each candidate replays eight steps per
+sample, with nine samples taken in randomized order on the same
+A100-SXM4-40GB. The previous OpenAssembler optimizer is from `ac75c40`.
+Both OpenAssembler plans use the same compiler and runtime. The two plans
+matched bit for bit on first-step loss, predictions, gradients and final
+parameters. Eager PyTorch and both Inductor controls passed the first-step
+and final-parameter comparisons within FP32 tolerance.
 
-The fused training and packed inference repositories compiled and replayed
-without TOML or source edits, including supplied batches with negative and
-duplicate positions. All 20 repository cases passed on A100. Compute
-Sanitizer found zero memory errors across 123 cases. Racecheck and Synccheck
-also passed the shared shortlist kernels.
+| Rows × output width × input width | Picks | Previous OA (µs) | Compact OA (µs) | Inductor (µs) | Packed Inductor (µs) |
+|---|---:|---:|---:|---:|---:|
+| 512×8192×512 | 16 | 328.19 | 254.46 | 1,041.79 | 90.37 |
+| 128×8193×256 | 13 | 111.62 | 93.98 | 157.02 | 49.16 |
+| 32×8192×128 | 4 | 76.61 | 76.15 | 64.02 | 43.86 |
+| 512×4096×512 | 32 | 346.93 | 236.47 | 585.29 | 78.81 |
+| 128×4096×770 | 128 | 589.49 | 279.94 | 301.36 | 87.32 |
+| 512×4096×512 | 512 | 1,297.76 | 937.24 | 590.01 | 155.47 |
+
+The smaller four-pick workload uses the previous backward path because the
+compact setup consumed more time than it saved. OpenAssembler beats Inductor
+on the original graph in four cases. Packed Inductor is faster in all six.
+The 512-pick kernel profile attributes 393.25 µs to the input derivative and
+117.00 µs to MSE, making them the largest measured costs in that case.
+[Raw paired training timings and operator profile](shared-shortlist-backward-results.json)
+
+All 21 zero-TOML repository cases passed on A100. The fused and packed examples
+include signed and duplicate positions. The packed training case uses 770
+features and 129 picks. Compute Sanitizer passed 137 kernel cases, including
+multiword bitmaps, out-of-range int64 IDs, nonfinite weight and feature tails,
+and a signed-zero underflow. Racecheck and Synccheck also passed the shared
+shortlist kernels.
 
 ```bash
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_selected_linear.py \
   --shared-index --inductor --triton --out /tmp/oa-shared-shortlist.json
 PYTHONPATH=. python exp/triton_parity/a100_review/bench_shortlist_backward.py \
-  --shared-index --sgd --inductor --out /tmp/oa-shared-shortlist-sgd.json
+  --shared-index --sgd --inductor --profile-stages --out /tmp/oa-shared-shortlist-sgd.json
 ```
 
 ## Shortlist training on A100

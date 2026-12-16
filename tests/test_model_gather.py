@@ -330,6 +330,7 @@ def test_selected_linear_plan_preserves_observable_values_and_gradients(shape, w
 @pytest.mark.parametrize("features,width,count,expose", [
     ((4, 8, 128), 4096, 7, False),
     ((16, 8, 128), 4096, 7, False),
+    ((4, 32, 770), 4096, 129, False),
     ((8, 4, 130), 1024, 72, False),
     ((8, 4, 130), 1024, 72, True),
 ])
@@ -360,13 +361,16 @@ def test_shared_shortlist_preserves_signed_indices_and_derivatives(features, wid
     forward = [step["kernel"] for step in steps if step["phase"] == "forward"]
     if count == 7:
         assert "linear_gather" in forward and "linear" not in forward
-        assert any(step["kernel"] == "linear_dx_selected" and step["attrs"] == {"wrap_negative": True} for step in steps)
-        expanded = any(step["kernel"] == "linear_dw_expand" for step in steps)
-        assert expanded is (features[0] * features[1] >= 128)
     else:
         assert forward.count("index_select") == (1 if expose else 2)
         linear, = (step for step in steps if step["kernel"] == "linear" and step["phase"] == "forward")
         assert optimized["buffers"][linear["output"]]["shape"][-1] == (width if expose else count)
+    backward = {step["kernel"] for step in steps if step["phase"] == "backward"}
+    if width >= 4096 and features[0] * features[1] >= 128:
+        assert {"linear_dx_compact", "linear_dw_expand", "bias_grad_expand", "shortlist_grad"} <= backward
+        assert "index_select_backward" not in backward
+    elif width >= 4096:
+        assert {"index_select_backward", "linear_dx_selected"} <= backward
     weights = extract_weights(model, plan)
     control, variant = CPUReference(plan, weights), CPUReference(optimized, weights)
     expected = control.forward((x, index))

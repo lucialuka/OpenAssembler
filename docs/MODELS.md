@@ -184,8 +184,17 @@ feeds that selection, the compiler can skip the unselected outputs. Short
 lists use a single checked projection. Where packing is faster, native index
 selection reads the requested weight and bias rows once, then the regular
 FP32 matrix kernel multiplies the smaller matrix. The output keeps the
-original index order, including repeats. Training still computes gradients
-for the original parameter shapes.
+original index order, including repeats.
+
+For eligible training shapes, the compiler also keeps the gradient flowing
+into the projection compact. It adds the contributions of repeated picks in
+their original order, then uses just those classes to compute the input,
+weight, and bias gradients. The input derivative visits classes in ascending
+order and can reconstruct the original reduction when it encounters nonfinite
+weights or needs to preserve signed zero. The optimizer and callers receive
+the original full-sized parameter gradients. The compact path is available
+for eligible shared vectors with 4 to 512 picks, 32 to 512 activation rows,
+4,096 to 32,768 output classes and 128 to 1,024 input features.
 [A100 shared shortlist results](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists)
 
 An eligible FP32 `Linear` followed by a last-axis `gather` compiles as one

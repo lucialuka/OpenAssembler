@@ -177,7 +177,22 @@ def training_step(features, weight, bias, index, target, *, packed=False):
     return loss, prediction, dx, dw, db
 
 
-def benchmark_training(torch, root, compare_inductor, *, shared=False):
+def profile_native_operators(torch, runtime, graph):
+    """Report device time per step after timing the unprofiled replays."""
+    replays = 5
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as profile:
+        for _ in range(replays):
+            graph.replay()
+        torch.cuda.synchronize()
+    totals = {}
+    for event in profile.events():
+        if event.device_type == torch.autograd.DeviceType.CUDA and event.name in runtime.kernels:
+            op = runtime.kernels[event.name].op
+            totals[op] = totals.get(op, 0.0) + event.device_time_total
+    return {op: elapsed / (replays * REPEATS) for op, elapsed in totals.items()}
+
+
+def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_stages=False):
     class Shortlist(torch.nn.Module):
         def __init__(self, depth, width):
             super().__init__()
@@ -193,7 +208,8 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False):
         if shared:
             controls["inductor_packed"] = torch.compile(partial(training_step, packed=True), dynamic=False, fullgraph=True)
 
-    cases = (CASES[0], CASES[1], CASES[4], CASES[6], (128, 4096, 770, 128)) if shared else CASES[:7]
+    cases = (CASES[0], CASES[1], CASES[4], CASES[6], (128, 4096, 770, 128),
+             (512, 4096, 512, 512)) if shared else CASES[:7]
     for rows, width, depth, picks in cases:
         model = Shortlist(depth, width)
         features = torch.randn(rows, depth) / 8
@@ -202,7 +218,7 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False):
         target = torch.randn(rows, picks, device="cuda") / 8
         plan = optimize_plan(capture_model(model, (features, index)))
         weights = extract_weights(model, plan)
-        destination = root / f"model-{rows}-{width}-{depth}"
+        destination = root / f"model-{rows}-{width}-{depth}-{picks}"
         build_bundle(plan, weights, destination, cache=False, sass_listings=False)
         features, index = features.cuda(), index.cuda()
 
@@ -238,10 +254,14 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False):
                 for actual, reference in zip(observed, native_weights):
                     torch.testing.assert_close(actual, reference, atol=4e-5, rtol=3e-4)
                 checks[label]["final_weights"] = True
+            operators = profile_native_operators(torch, runtime, native_graph) if profile_stages else None
         if compare_inductor:
             torch.compiler.reset()
-        yield {"rows": rows, "width": width, "depth": depth, "picks": picks, "checks": checks,
+        row = {"rows": rows, "width": width, "depth": depth, "picks": picks, "checks": checks,
                "gpu_us": times, "sample_orders": orders}
+        if operators is not None:
+            row["native_operator_gpu_us"] = operators
+        yield row
 
 
 if __name__ == "__main__":
@@ -250,9 +270,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inductor", action="store_true")
     parser.add_argument("--sgd", action="store_true", help="Capture the original model and time MSE and the SGD update")
+    parser.add_argument("--profile-stages", action="store_true", help="Profile native GPU operators after timing SGD")
     parser.add_argument("--shared-index", action="store_true", help="Use a shared index vector")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.profile_stages and not args.sgd:
+        parser.error("--profile-stages requires --sgd")
     torch.manual_seed(14)
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
@@ -260,6 +283,8 @@ if __name__ == "__main__":
     report = {"device": torch.cuda.get_device_name(), "torch": torch.__version__,
               "samples": SAMPLES, "repeats": REPEATS, "includes_sgd_update": args.sgd, "results": []}
     suite = partial(benchmark_training if args.sgd else benchmark, shared=args.shared_index)
+    if args.sgd:
+        suite = partial(suite, profile_stages=args.profile_stages)
     with tempfile.TemporaryDirectory(prefix="oa-shortlist-backward-") as directory:
         for row in suite(torch, Path(directory), args.inductor):
             report["results"].append(row)

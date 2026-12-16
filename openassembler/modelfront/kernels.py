@@ -79,7 +79,8 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "linear_gather":
         from .kernels_selected_linear import emit_selected_linear
         return emit_selected_linear(inputs, output, attrs)
-    if op in ("nonfinite_tiles", "nonfinite_columns", "nonzero_rows", "linear_dx_selected", "linear_dw_selected", "linear_dw_expand"):
+    if op in ("nonfinite_tiles", "nonfinite_columns", "nonzero_rows", "linear_dx_selected", "linear_dw_selected",
+              "linear_dw_expand", "bias_grad_expand", "shortlist_order", "linear_dx_compact"):
         from .kernels_selected_backward import emit_selected_backward
         return emit_selected_backward(op, inputs, output, attrs)
     from .kernels_coverage import COVERAGE_OPS, emit_coverage_kernel, emit_wide_cross_entropy

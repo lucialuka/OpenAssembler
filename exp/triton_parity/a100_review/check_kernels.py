@@ -13,7 +13,8 @@ from openassembler.modelfront.kernels import emit_kernel
 from openassembler.modelfront.kernels_ragged import _tiled_bag_gradient
 
 
-def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None, equal_nan=False):
+def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=None, index_status=None,
+          equal_nan=False, check_zero_sign=False):
     if cubin is None:
         source = directory / (kernel.name + '.ptx')
         source.write_text(kernel.ptx if kernel.ptx.startswith('.version') else
@@ -47,7 +48,11 @@ def check(driver, directory, kernel, values, expected, *, tokens=None, cubin=Non
             if index_status is not None:
                 assert status.item() == index_status
                 status.zero_()
-            torch.testing.assert_close(actual.cpu(), expected, equal_nan=equal_nan or index_status == 1, **tolerance)
+            result = actual.cpu()
+            torch.testing.assert_close(result, expected, equal_nan=equal_nan or index_status == 1, **tolerance)
+            if check_zero_sign:
+                zeros = expected == 0
+                torch.testing.assert_close(result[zeros].view(torch.int32), expected[zeros].view(torch.int32))
     finally:
         driver.unload(module)
 
@@ -381,6 +386,77 @@ def check_expanded_weight_gradient(driver, root):
     return [['nonfinite_columns', list(features.shape)], ['linear_dw_expand', list(result.shape)]]
 
 
+def check_compact_shortlist_gradient(driver, root):
+    from openassembler.modelfront.kernels_selected_backward import nonfinite_tile_shape
+
+    def spec(value, dtype='f32'):
+        return {'shape': list(value.shape), 'dtype': dtype}
+
+    cases = []
+    rows, width, depth = 5, 1453, 19
+    wrap = {'wrap_negative': True}
+    for picks in (129, 512):
+        index = torch.randint(7, width - 1, (picks,))
+        index[[0, 32, picks - 1]] = torch.tensor([1, 1 - width, 1])
+        index[63], index[64] = 1 << 32, -(1 << 63)
+        normalized = torch.where(index < 0, index + width, index)
+        valid = (normalized >= 0) & (normalized < width)
+        classes = torch.where(valid, normalized, width)
+        positions = torch.argsort(classes, stable=True)
+        order = (classes[positions] << 32) | positions
+        mask = torch.zeros(width, 1 + (picks + 31) // 32, dtype=torch.int64)
+        for slot, cls in enumerate(classes.tolist()):
+            if cls < width:
+                word, bit = divmod(slot, 32)
+                mask[cls, 0] |= 1 << word
+                mask[cls, 1 + word] |= 1 << bit
+        seeds = torch.randint(-8, 9, (rows, picks)).float() / 8
+        seeds[1, [0, 32, picks - 1]] = torch.tensor([1e20, -1e20, 1.0])
+        seeds[0] = 0
+        seeds[0, 0] = -torch.finfo(torch.float32).tiny / 2
+        dense = torch.zeros(rows, width)
+        dense.index_add_(1, classes[valid], seeds[:, valid])
+        compact = torch.zeros_like(seeds)
+        compact[:, valid] = dense[:, classes[valid]]
+        index_spec, mask_spec = spec(index, 'i64'), spec(mask, 'i64')
+        for op, inputs, expected, attrs, result_spec in (
+            ('index_select_mask', (index,), mask, wrap, mask_spec),
+            ('shortlist_order', (index,), order, {'width': width, **wrap}, index_spec),
+            ('shortlist_grad', (seeds, index, mask), compact, wrap, spec(compact)),
+        ):
+            specs = [index_spec] if len(inputs) == 1 else [spec(seeds), index_spec, mask_spec]
+            check(driver, root, emit_kernel(op, specs, result_spec, attrs), inputs, expected)
+            cases.append([op, picks, 'signed duplicates and invalid int64'])
+
+        features = torch.randint(-8, 9, (rows, depth)).float() / 8
+        features[3, -1] = float('inf')
+        bad_columns = (~features.isfinite()).any(0)
+        for op, packed, original, extra, extra_specs in (
+            ('bias_grad_expand', compact.sum(0), dense.sum(0), (), []),
+            ('linear_dw_expand', compact.T @ features, dense.T @ features,
+             (bad_columns,), [spec(bad_columns, 'bool')]),
+        ):
+            kernel = emit_kernel(op, [spec(packed), mask_spec, *extra_specs], spec(original))
+            check(driver, root, kernel, (packed, mask, *extra), original, equal_nan=True)
+            cases.append([op, picks, 'class expansion'])
+
+        weight = torch.randint(-8, 9, (width, depth)).float() / 8
+        weight[:, 0] = 0
+        weight[1, 0] = torch.finfo(torch.float32).tiny / 2
+        flags_shape = nonfinite_tile_shape(weight.shape)
+        flags = torch.zeros(flags_shape, dtype=torch.bool)
+        kernel = emit_kernel('linear_dx_compact',
+                             [spec(compact), spec(weight), index_spec, mask_spec, spec(flags, 'bool')],
+                             {'shape': [rows, depth]})
+        check(driver, root, kernel, (compact, weight, order, mask, flags), dense @ weight, check_zero_sign=True)
+        cases.append(['linear_dx_compact', picks, 'finite and signed-zero tail'])
+        weight[-1, -2:] = torch.tensor([float('inf'), float('nan')])
+        flags[-1] = True
+        check(driver, root, kernel, (compact, weight, order, mask, flags), dense @ weight, equal_nan=True)
+        cases.append(['linear_dx_compact', picks, 'nonfinite unselected weights'])
+    return cases
+
+
 def check_selected_linear(driver, root):
     data = torch.randint(-8, 9, (5, 64)).float() / 8
     weight = torch.randint(-8, 9, (17, 64)).float() / 8
@@ -457,6 +533,7 @@ def main():
         cases.extend(check_selected_input_gradient(driver, root))
         cases.extend(check_selected_weight_gradient(driver, root))
         cases.extend(check_expanded_weight_gradient(driver, root))
+        cases.extend(check_compact_shortlist_gradient(driver, root))
         for rows, width in [(7, 4097), (64, 27648)]:
             x = torch.randint(-2, 3, (rows, width)).float()
             kernel = emit_kernel('sum_to', [{'shape': [rows, width]}], {'shape': [rows, 1]})

@@ -116,13 +116,31 @@ class CPUReference:
                                       for tile in xs[0].flatten().split(NONFINITE_TILE_ELEMENTS)])
             elif op == "nonfinite_columns":
                 result = (~xs[0].isfinite()).any(0)
-            elif op == "linear_dw_expand":
-                selected, mask, nonfinite = xs
-                bits = (mask >> torch.arange(selected.shape[0])) & 1
+            elif op in ("linear_dw_expand", "bias_grad_expand"):
+                selected, mask, *flags = xs
+                positions = torch.arange(selected.shape[0])
+                header = int(selected.shape[0] > 32)
+                bits = (mask.index_select(1, positions // 32 + header) >> (positions % 32)) & 1
                 matched = bits.any(1)
                 result = selected.new_zeros(dims)
-                result[:, nonfinite] = float("nan")
+                if flags:
+                    result[:, flags[0]] = float("nan")
                 result[matched] = selected[bits[matched].argmax(1)]
+            elif op == "shortlist_order":
+                width = attrs["width"]
+                positions = torch.arange(dims[0])
+                index = torch.where(xs[0] < 0, xs[0] + width, xs[0]) if attrs["wrap_negative"] else xs[0]
+                index = torch.where((index >= 0) & (index < width), index, width)
+                ordered = index.argsort(stable=True)
+                result = (index[ordered] << 32) | positions[ordered]
+            elif op == "linear_dx_compact":
+                compact, weight, order, _, _ = xs
+                classes = order >> 32
+                picks = order & 0xffffffff
+                valid = (classes < weight.shape[0]) & (picks < compact.shape[-1])
+                dense = compact.new_zeros((compact.shape[0], weight.shape[0]))
+                dense[:, classes[valid]] = compact[:, picks[valid]]
+                result = self._matrix(dense, weight)
             elif op == "nonzero_rows":
                 rows, width = xs[0].shape
                 groups = dims[0]
@@ -213,6 +231,13 @@ class CPUReference:
                 result.flatten().scatter_add_(0, index * pitch + picks // 32 + summary, 1 << (picks % 32))
                 if summary:
                     result[:, 0] = ((result[:, 1:] != 0).long() << torch.arange(words)).sum(1)
+            elif op == "shortlist_grad":
+                seeds, index, mask = xs
+                width = mask.shape[0]
+                index = torch.where(index < 0, index + width, index) if attrs["wrap_negative"] else index
+                seeds = seeds.reshape(dims)
+                dense = seeds.new_zeros((dims[0], width)).index_add_(1, index, seeds)
+                result = dense.index_select(1, index)
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

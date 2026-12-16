@@ -8,7 +8,8 @@ from .kernels import KernelSpec, canonical, shape_of
 from .kernels_semantics import AUX_DTYPES, checked_index
 
 
-INDEXING_OPS = frozenset({"gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask"})
+INDEXING_OPS = frozenset({"gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
+                          "shortlist_grad"})
 _STORAGE = {"f32": (4, "f32", "%f0"), "i64": (8, "u64", "%d5"), "bool": (1, "u8", "%r9")}
 COLUMN_TILES = (8, 16, 32)
 
@@ -101,14 +102,19 @@ def _emit_index_select_mask(inputs, output, attrs):
 
 def _mapped_select_gradient(lines, source, values, axis, pitch):
     stride = math.prod(source[axis + 1:])
-    words = (values[axis] + 31) // 32
-    summary = pitch != words
     lines += ["mov.f32 %f0,0f00000000;", "ld.param.u64 %d1,[a2];"]
     _fiber_address(lines, source, values, axis)
     lines += [
         f"div.u32 %r5,%r2,{stride}; rem.u32 %r5,%r5,{source[axis]};",
         f"mul.wide.u32 %d3,%r5,{pitch * 8}; add.u64 %d3,%d1,%d3;",
     ]
+    _sum_masked_seeds(lines, values[axis], pitch, stride)
+
+
+def _sum_masked_seeds(lines, picks, pitch, stride):
+    """Accumulate pick bits in order from the mask at d3 and seed row at r3."""
+    words = (picks + 31) // 32
+    summary = pitch != words
     if summary:
         lines += [
             "ld.global.u32 %r9,[%d3]; add.u64 %d3,%d3,8;",
@@ -123,7 +129,7 @@ def _mapped_select_gradient(lines, source, values, axis, pitch):
         "pick_loop: brev.b32 %r8,%r7; clz.b32 %r8,%r8; mad.lo.u32 %r8,%r6,32,%r8;",
         # The index was checked by index_select_mask. Check its upper bound
         # here too so a malformed mask cannot extend the gradient read.
-        f"setp.lt.u32 %p4,%r8,{values[axis]};",
+        f"setp.lt.u32 %p4,%r8,{picks};",
         f"mad.lo.u32 %r8,%r8,{stride},%r3; mul.wide.u32 %d4,%r8,4; add.u64 %d4,%d0,%d4;",
         "@%p4 ld.global.f32 %f1,[%d4]; @%p4 add.rn.f32 %f0,%f0,%f1;",
         "add.u32 %r8,%r7,0xffffffff; and.b32 %r7,%r7,%r8;",
@@ -133,6 +139,42 @@ def _mapped_select_gradient(lines, source, values, axis, pitch):
         lines += ["next_mask: add.u32 %r8,%r9,0xffffffff; and.b32 %r9,%r9,%r8; bra mask_loop;"]
     else:
         lines += ["next_mask: add.u64 %d3,%d3,8; add.u32 %r6,%r6,1;", f"setp.lt.u32 %p3,%r6,{words}; @%p3 bra mask_loop;"]
+
+
+def _emit_shortlist_grad(inputs, output, attrs):
+    if len(inputs) != 3 or set(attrs) != {"wrap_negative"} or type(attrs["wrap_negative"]) is not bool:
+        raise ValueError("shortlist gradients need seeds, an index vector and its mask")
+    seeds = shape_of(inputs[0])
+    indices, mask = (shape_of(s, dtypes=("i64",)) for s in inputs[1:])
+    out = shape_of(output)
+    if (not seeds or len(indices) != 1 or len(mask) != 2 or indices[0] != seeds[-1]
+            or mask != index_select_mask_shape(mask, indices, 0)
+            or out != (math.prod(seeds[:-1]), indices[0])):
+        raise ValueError("shortlist gradient shapes must agree with the picks and mask")
+    width, pitch = mask
+    rows, picks = out
+    count = rows * picks
+    shapes = (seeds, indices, mask)
+    name = "oa_model_" + hashlib.sha256(canonical(["shortlist_grad", shapes, out, attrs])).hexdigest()[:20]
+    lines = [
+        f".visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,.param .u64 output) {{",
+        ".reg .b32 %r<10>; .reg .b64 %d<13>; .reg .f32 %f<2>; .reg .pred %p<7>;",
+        "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[a2]; ld.param.u64 %d5,[output];",
+        "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mad.lo.u32 %r2,%r1,128,%r0;",
+        f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
+        f"rem.u32 %r4,%r2,{picks}; sub.u32 %r3,%r2,%r4; mov.f32 %f0,0f00000000;",
+        "mul.wide.u32 %d3,%r4,8; add.u64 %d3,%d1,%d3; ld.global.u64 %d12,[%d3];",
+    ]
+    if attrs["wrap_negative"]:
+        wrap_negative_index(lines, width)
+    lines += [
+        f"setp.ge.u64 %p1,%d12,{width}; @%p1 bra write;",
+        f"cvt.u32.u64 %r5,%d12; mul.wide.u32 %d3,%r5,{pitch * 8}; add.u64 %d3,%d2,%d3;",
+    ]
+    _sum_masked_seeds(lines, picks, pitch, 1)
+    lines += ["write: mul.wide.u32 %d4,%r2,4; add.u64 %d4,%d5,%d4; st.global.f32 [%d4],%f0; done: ret;", "}"]
+    return KernelSpec(name, "shortlist_grad", shapes, out, attrs, ((count + 127) // 128, 1, 1), 128,
+                      "\n".join(lines) + "\n")
 
 
 def gather_backward_policy(source, indices, axis):
@@ -367,6 +409,8 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
     if op == "index_select_mask":
         return _emit_index_select_mask(inputs, output, attrs)
+    if op == "shortlist_grad":
+        return _emit_shortlist_grad(inputs, output, attrs)
     select = op in ("index_select", "index_select_backward")
     wrap = attrs.pop("wrap_negative", False) if select else False
     mapped = op == "index_select_backward" and len(inputs) == 3

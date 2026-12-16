@@ -1,0 +1,1072 @@
+{
+  "device": "NVIDIA A100-SXM4-40GB",
+  "torch": "2.7.1+cu128",
+  "samples": 9,
+  "repeats": 8,
+  "includes_sgd_update": true,
+  "results": [
+    {
+      "rows": 512,
+      "width": 8192,
+      "depth": 512,
+      "picks": 16,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 254.46400046348572,
+          "raw": [
+            281.3439965248108,
+            254.97600436210632,
+            254.46400046348572,
+            254.59200143814087,
+            255.10400533676147,
+            212.73599565029144,
+            212.351992726326,
+            211.96800470352173,
+            212.73599565029144
+          ]
+        },
+        "oa_previous": {
+          "median": 328.19199562072754,
+          "raw": [
+            348.6720025539398,
+            329.21600341796875,
+            328.3199965953827,
+            328.575998544693,
+            328.19199562072754,
+            309.7600042819977,
+            280.95999360084534,
+            280.95999360084534,
+            280.8319926261902
+          ]
+        },
+        "pytorch": {
+          "median": 1099.776029586792,
+          "raw": [
+            1106.0479879379272,
+            1099.90394115448,
+            1100.160002708435,
+            1099.6479988098145,
+            1099.776029586792,
+            1100.160002708435,
+            904.3200016021729,
+            903.4240245819092,
+            903.551995754242
+          ]
+        },
+        "inductor": {
+          "median": 1041.7920351028442,
+          "raw": [
+            1045.632004737854,
+            1041.7920351028442,
+            1042.1760082244873,
+            1042.3040390014648,
+            1041.7920351028442,
+            854.52800989151,
+            854.3999791145325,
+            853.8879752159119,
+            854.3999791145325
+          ]
+        },
+        "inductor_packed": {
+          "median": 90.36800265312195,
+          "raw": [
+            114.17599767446518,
+            90.87999910116196,
+            90.62399715185165,
+            90.36800265312195,
+            90.7519981265068,
+            81.15199953317642,
+            80.76799660921097,
+            80.76799660921097,
+            80.76799660921097
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "linear_gather": 26.545525000000044,
+        "mse": 6.246400000000028,
+        "mse_grad": 1.651199999999858,
+        "index_select_mask": 3.9408249999999496,
+        "shortlist_grad": 2.668800000000078,
+        "shortlist_order": 1.9343999999997776,
+        "nonfinite_tiles": 23.38954999999994,
+        "linear_dx_compact": 30.098324999999942,
+        "linear_dw": 28.01757500000007,
+        "nonfinite_columns": 11.88952500000014,
+        "linear_dw_expand": 26.744674999999926,
+        "bias_grad": 13.911949999999923,
+        "bias_grad_expand": 2.346449999999993,
+        "sgd": 34.23750000000009
+      }
+    },
+    {
+      "rows": 128,
+      "width": 8193,
+      "depth": 256,
+      "picks": 13,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 93.97599846124649,
+          "raw": [
+            120.57600170373917,
+            99.01200234889984,
+            95.2880010008812,
+            93.97599846124649,
+            93.91199797391891,
+            93.81599724292755,
+            93.8199982047081,
+            93.57599914073944,
+            94.70400214195251
+          ]
+        },
+        "oa_previous": {
+          "median": 111.61600053310394,
+          "raw": [
+            134.5279961824417,
+            114.18800055980682,
+            111.79599910974503,
+            111.12000048160553,
+            111.29599809646606,
+            111.82799935340881,
+            111.28000169992447,
+            111.12800240516663,
+            111.61600053310394
+          ]
+        },
+        "pytorch": {
+          "median": 194.13599371910095,
+          "raw": [
+            224.87999498844147,
+            196.73599302768707,
+            194.85199451446533,
+            194.32799518108368,
+            193.52799654006958,
+            193.94400715827942,
+            194.13599371910095,
+            193.8599944114685,
+            193.75599920749664
+          ]
+        },
+        "inductor": {
+          "median": 157.02000260353088,
+          "raw": [
+            173.90400171279907,
+            159.26000475883484,
+            158.13200175762177,
+            157.02000260353088,
+            156.58800303936005,
+            156.5680056810379,
+            156.50400519371033,
+            156.7160040140152,
+            157.14800357818604
+          ]
+        },
+        "inductor_packed": {
+          "median": 49.164000898599625,
+          "raw": [
+            70.41600346565247,
+            51.711998879909515,
+            50.255998969078064,
+            49.39199984073639,
+            49.15999993681908,
+            48.73200133442879,
+            48.8319993019104,
+            48.75199869275093,
+            49.164000898599625
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "linear_gather": 8.050174999999996,
+        "mse": 3.0407499999999685,
+        "mse_grad": 1.5664000000000216,
+        "index_select_mask": 3.959949999999975,
+        "shortlist_grad": 2.2791499999999587,
+        "shortlist_order": 1.9791250000000105,
+        "nonfinite_tiles": 13.496674999999971,
+        "linear_dx_compact": 8.883,
+        "linear_dw": 7.3207250000000155,
+        "nonfinite_columns": 3.8454999999999813,
+        "linear_dw_expand": 13.968600000000043,
+        "bias_grad": 4.567849999999959,
+        "bias_grad_expand": 2.0984000000000265,
+        "sgd": 15.479799999999893
+      }
+    },
+    {
+      "rows": 32,
+      "width": 8192,
+      "depth": 128,
+      "picks": 4,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 76.15199685096741,
+          "raw": [
+            112.03200370073318,
+            75.92800259590149,
+            76.88000053167343,
+            76.30400359630585,
+            76.39999687671661,
+            76.15199685096741,
+            75.99599659442902,
+            74.39599931240082,
+            76.09999924898148
+          ]
+        },
+        "oa_previous": {
+          "median": 76.60800218582153,
+          "raw": [
+            90.32399952411652,
+            82.04399794340134,
+            77.91599631309509,
+            76.71999931335449,
+            76.48400217294693,
+            76.43599808216095,
+            76.3159990310669,
+            76.45600289106369,
+            76.60800218582153
+          ]
+        },
+        "pytorch": {
+          "median": 88.85999768972397,
+          "raw": [
+            157.83600509166718,
+            92.42799878120422,
+            90.28399735689163,
+            88.98399770259857,
+            88.6479988694191,
+            88.85999768972397,
+            88.72800320386887,
+            88.75200152397156,
+            88.76000344753265
+          ]
+        },
+        "inductor": {
+          "median": 64.02400135993958,
+          "raw": [
+            102.24799811840057,
+            65.23200124502182,
+            64.28000330924988,
+            63.947997987270355,
+            64.02400135993958,
+            63.896000385284424,
+            63.93600255250931,
+            64.02800232172012,
+            63.947997987270355
+          ]
+        },
+        "inductor_packed": {
+          "median": 43.855998665094376,
+          "raw": [
+            97.21600264310837,
+            45.871999114751816,
+            45.476000756025314,
+            43.827999383211136,
+            43.89199987053871,
+            43.855998665094376,
+            43.6520017683506,
+            43.71599853038788,
+            43.84399950504303
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "mse": 3.3720250000000873,
+        "mse_grad": 1.8009000000001152,
+        "index_select_backward": 6.040074999999945,
+        "nonfinite_tiles": 16.221899999999902,
+        "linear_dx_selected": 5.294450000000017,
+        "linear_dw": 19.151575000000015,
+        "bias_grad": 3.5200500000000603,
+        "sgd": 12.307475000000045,
+        "linear_gather": 5.908075000000065
+      }
+    },
+    {
+      "rows": 512,
+      "width": 4096,
+      "depth": 512,
+      "picks": 32,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 236.46800220012665,
+          "raw": [
+            260.85999608039856,
+            234.57999527454376,
+            237.12800443172455,
+            236.46800220012665,
+            236.27600073814392,
+            236.73999309539795,
+            236.0599935054779,
+            232.81200230121613,
+            237.2640073299408
+          ]
+        },
+        "oa_previous": {
+          "median": 346.93199396133423,
+          "raw": [
+            374.7600018978119,
+            345.2480137348175,
+            346.46400809288025,
+            346.59600257873535,
+            349.82800483703613,
+            346.93199396133423,
+            346.5240001678467,
+            348.2840061187744,
+            349.3640124797821
+          ]
+        },
+        "pytorch": {
+          "median": 605.0800085067749,
+          "raw": [
+            611.6920113563538,
+            605.9039831161499,
+            605.3239703178406,
+            605.184018611908,
+            605.0800085067749,
+            604.80797290802,
+            604.9559712409973,
+            604.7919988632202,
+            604.6159863471985
+          ]
+        },
+        "inductor": {
+          "median": 585.2919816970825,
+          "raw": [
+            589.6880030632019,
+            586.5240097045898,
+            585.4039788246155,
+            585.2439999580383,
+            584.9239826202393,
+            585.3520035743713,
+            585.0080251693726,
+            585.2919816970825,
+            585.207998752594
+          ]
+        },
+        "inductor_packed": {
+          "median": 78.81200313568115,
+          "raw": [
+            104.47199642658234,
+            86.87199652194977,
+            78.8320004940033,
+            78.81200313568115,
+            78.34800332784653,
+            78.09200137853622,
+            77.37600058317184,
+            77.33999937772751,
+            80.1360011100769
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "mse": 10.011149999999816,
+        "mse_grad": 2.4976000000000114,
+        "index_select_mask": 3.5736249999999474,
+        "shortlist_grad": 3.3663999999999303,
+        "shortlist_order": 2.5608000000000173,
+        "nonfinite_tiles": 17.444800000000008,
+        "linear_dx_compact": 39.74722500000007,
+        "linear_dw": 33.96320000000007,
+        "nonfinite_columns": 13.007199999999898,
+        "linear_dw_expand": 18.01120000000003,
+        "bias_grad": 17.50560000000014,
+        "bias_grad_expand": 2.596774999999866,
+        "sgd": 20.10805000000005,
+        "linear_gather": 40.68159999999993
+      }
+    },
+    {
+      "rows": 128,
+      "width": 4096,
+      "depth": 770,
+      "picks": 128,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 279.94000911712646,
+          "raw": [
+            307.3920011520386,
+            280.90399503707886,
+            280.9560000896454,
+            279.88800406455994,
+            281.8480134010315,
+            279.94000911712646,
+            278.2280147075653,
+            278.9439857006073,
+            279.41998839378357
+          ]
+        },
+        "oa_previous": {
+          "median": 589.4880294799805,
+          "raw": [
+            601.4800071716309,
+            589.4880294799805,
+            589.2599821090698,
+            589.5320177078247,
+            590.4520153999329,
+            588.7879729270935,
+            590.9000039100647,
+            588.6359810829163,
+            587.6320004463196
+          ]
+        },
+        "pytorch": {
+          "median": 309.28000807762146,
+          "raw": [
+            335.79200506210327,
+            309.9119961261749,
+            309.29601192474365,
+            309.0600073337555,
+            312.18400597572327,
+            309.00800228118896,
+            308.31998586654663,
+            309.21998620033264,
+            309.28000807762146
+          ]
+        },
+        "inductor": {
+          "median": 301.36001110076904,
+          "raw": [
+            315.9720003604889,
+            302.32399702072144,
+            301.0199964046478,
+            301.36001110076904,
+            302.0400106906891,
+            301.580011844635,
+            300.92400312423706,
+            301.2720048427582,
+            301.0520040988922
+          ]
+        },
+        "inductor_packed": {
+          "median": 87.3199999332428,
+          "raw": [
+            110.69200187921524,
+            87.3199999332428,
+            88.93200010061264,
+            89.10399675369263,
+            87.30000257492065,
+            86.7839977145195,
+            86.08400076627731,
+            87.1720016002655,
+            88.42399716377258
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "index_select": 6.524824999999919,
+        "linear": 67.19372499999986,
+        "mse": 11.956824999999991,
+        "mse_grad": 2.537650000000002,
+        "index_select_mask": 6.201600000000025,
+        "shortlist_grad": 4.470400000000057,
+        "shortlist_order": 3.6464250000000447,
+        "nonfinite_tiles": 21.460099999999944,
+        "linear_dx_compact": 67.76415000000011,
+        "linear_dw": 10.692024999999921,
+        "nonfinite_columns": 5.239199999999903,
+        "linear_dw_expand": 26.535349999999973,
+        "bias_grad": 5.942400000000129,
+        "bias_grad_expand": 2.9800000000001376,
+        "sgd": 28.64972500000011
+      }
+    },
+    {
+      "rows": 512,
+      "width": 4096,
+      "depth": 512,
+      "picks": 512,
+      "checks": {
+        "pytorch": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "inductor_packed": {
+          "first_step": true,
+          "final_weights": true
+        },
+        "oa_previous": {
+          "first_step_bitwise": true,
+          "final_weights_bitwise": true
+        }
+      },
+      "gpu_us": {
+        "oa": {
+          "median": 937.2439980506897,
+          "raw": [
+            969.7840213775635,
+            942.0999884605408,
+            941.0160183906555,
+            936.2959861755371,
+            938.6320114135742,
+            936.2599849700928,
+            937.2439980506897,
+            742.4399852752686,
+            747.4200129508972
+          ]
+        },
+        "oa_previous": {
+          "median": 1297.7639436721802,
+          "raw": [
+            1323.2159614562988,
+            1303.3920526504517,
+            1305.6520223617554,
+            1297.6839542388916,
+            1297.7639436721802,
+            1301.3440370559692,
+            1199.9720335006714,
+            1047.8719472885132,
+            1047.6560592651367
+          ]
+        },
+        "pytorch": {
+          "median": 626.8479824066162,
+          "raw": [
+            635.0839734077454,
+            630.4280161857605,
+            628.0519962310791,
+            626.6720294952393,
+            626.8479824066162,
+            626.9879937171936,
+            626.7960071563721,
+            494.45998668670654,
+            494.65999007225037
+          ]
+        },
+        "inductor": {
+          "median": 590.008020401001,
+          "raw": [
+            596.8800187110901,
+            593.0920243263245,
+            590.008020401001,
+            589.7719860076904,
+            590.3760194778442,
+            590.3040170669556,
+            589.9400115013123,
+            465.6960070133209,
+            465.60001373291016
+          ]
+        },
+        "inductor_packed": {
+          "median": 155.47199547290802,
+          "raw": [
+            181.29199743270874,
+            159.82000529766083,
+            158.4399938583374,
+            155.47199547290802,
+            155.51599860191345,
+            155.2640050649643,
+            154.8359990119934,
+            124.14400279521942,
+            124.4639977812767
+          ]
+        }
+      },
+      "sample_orders": [
+        [
+          "oa_previous",
+          "inductor_packed",
+          "inductor",
+          "pytorch",
+          "oa"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor"
+        ],
+        [
+          "oa_previous",
+          "oa",
+          "pytorch",
+          "inductor_packed",
+          "inductor"
+        ],
+        [
+          "oa",
+          "oa_previous",
+          "pytorch",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "oa_previous",
+          "inductor",
+          "inductor_packed"
+        ],
+        [
+          "pytorch",
+          "oa_previous",
+          "inductor",
+          "inductor_packed",
+          "oa"
+        ],
+        [
+          "pytorch",
+          "inductor_packed",
+          "inductor",
+          "oa",
+          "oa_previous"
+        ],
+        [
+          "oa",
+          "inductor_packed",
+          "pytorch",
+          "inductor",
+          "oa_previous"
+        ],
+        [
+          "pytorch",
+          "oa",
+          "inductor",
+          "oa_previous",
+          "inductor_packed"
+        ]
+      ],
+      "native_operator_gpu_us": {
+        "linear": 65.0210250000002,
+        "mse": 116.99882499999998,
+        "mse_grad": 3.522399999999982,
+        "index_select_mask": 13.615974999999992,
+        "shortlist_grad": 7.1488500000001185,
+        "shortlist_order": 6.520850000000064,
+        "nonfinite_tiles": 18.760000000000126,
+        "linear_dx_compact": 393.25329999999997,
+        "linear_dw": 50.22652499999991,
+        "nonfinite_columns": 9.700775000000068,
+        "linear_dw_expand": 14.580175000000088,
+        "bias_grad": 14.82554999999985,
+        "bias_grad_expand": 2.6400000000002932,
+        "sgd": 16.025599999999837,
+        "index_select": 5.8456249999999725
+      }
+    }
+  ],
+  "baseline_optimization_commit": "ac75c40aaa31e3aa7da97d9e0d7542caf5e046df",
+  "baseline_description": "The previous graph optimizer builds its plan with the same capture, kernel compiler and runtime as the current optimizer.",
+  "timing": "Paired CUDA graph replays on one A100 per workload. Each graph performs eight full forward, MSE, backward and SGD steps.",
+  "profile": "Mean CUDA operator duration per step across five additional replays of the native graph. Measurements exclude CUDA graph timing gaps and profiler overhead on the host."
+}
