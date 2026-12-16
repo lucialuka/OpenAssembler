@@ -116,6 +116,31 @@ class CPUReference:
                                       for tile in xs[0].flatten().split(NONFINITE_TILE_ELEMENTS)])
             elif op == "nonfinite_columns":
                 result = (~xs[0].isfinite()).any(0)
+            elif op in ("argmax", "argmin"):
+                result = getattr(torch, op)(xs[0], **attrs)
+            elif op in ("argmax_partials", "argmin_partials"):
+                from .kernels_arg_extreme import ARG_TILE, arg_geometry
+
+                _, width, _, _ = arg_geometry(xs[0].shape, attrs["dim"], attrs["keepdim"])
+                rows = xs[0].reshape(-1, width)
+                maximum = op == "argmax_partials"
+                padded = torch.nn.functional.pad(rows, (0, (-width) % ARG_TILE),
+                                                 value=float("-inf" if maximum else "inf"))
+                tiles = padded.reshape(*dims, ARG_TILE)
+                local_index = (tiles.argmax if maximum else tiles.argmin)(-1, keepdim=True)
+                values = tiles.gather(-1, local_index).squeeze(-1).contiguous()
+                bits = values.view(torch.int32).to(torch.int64) & 0xffffffff
+                bits = torch.where(values == 0, 0, bits)
+                ordered = torch.where(bits < 0x80000000, bits ^ 0x80000000, bits ^ 0xffffffff)
+                if not maximum:
+                    ordered ^= 0xffffffff
+                ordered = torch.where(values.isnan(), 0xffffffff, ordered)
+                index = local_index.squeeze(-1) + ARG_TILE * torch.arange(dims[-1])
+                result = (ordered << 32) | (index ^ 0xffffffff)
+            elif op == "arg_extreme_finish":
+                # Flip the sign bit so the signed tensor max compares unsigned keys.
+                winner = (xs[0] ^ -(1 << 63)).amax(-1)
+                result = ((winner & 0xffffffff) ^ 0xffffffff).reshape(dims)
             elif op in ("linear_dw_expand", "bias_grad_expand"):
                 selected, mask, *flags = xs
                 positions = torch.arange(selected.shape[0])

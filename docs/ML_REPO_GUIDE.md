@@ -4,6 +4,9 @@ This guide is for engineers who have an ML repository (a PyTorch model, a traini
 optionally hand-written GPU kernels) and want OpenAssembler to **compile it to A100 machine code
 and run it** with as little adaptation as possible.
 
+If you would rather have an AI coding agent inspect and adapt your repository when needed, give it
+[ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md). It is built on this guide.
+
 In many cases you do **not** need to edit your model or write an `openassembler.toml` first. Point
 OpenAssembler at your unmodified repository:
 
@@ -18,9 +21,6 @@ On a successful zero-config build, OpenAssembler saves the exact inferred contra
 `openassembler init`, CLI flags, a partial/full `openassembler.toml`, or small source edits when
 discovery cannot infer something, you want to override settings, or you want to wire custom kernels
 into the model.
-
-If you would rather have an AI coding agent inspect and adapt your repository when needed, give it
-[ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md). It is built on this guide.
 
 Five complete example repositories live in [`testcases/`](../testcases/), and five unmodified
 zero-config repositories (tiny GPT, ResNet, MHA+GQA transformer, HuggingFace-style LM, and a
@@ -78,66 +78,22 @@ the checklist degrades automatically to sequential plain-text lines (`[…]`, `[
 
 ### Assisted model discovery
 
-Try the usual zero-TOML `compile` / `cnr` command first. Simple repos such as
-`testcases/01_tabular_residual_regressor` build without a TOML file because static AST discovery
-directly finds the factory, `[32, 16]` FP32 input, MSE loss, and SGD (keep its shipped TOML if you
-want its cosine LR schedule).
-
-However, **deterministic static AST discovery alone fails on complex custom repositories** (for
-example `testcases/02..05` without `openassembler.toml`, external YAML/JSON configs, multi-model
-registries, factories placed past byte 6,000 in long files, multi-input `f32`/`i64`/`bool`
-signatures, custom `.cu`/`@kernel` ops, tuple/dict outputs, `autograd.Function`, or FP64 CPU
-initializations), recovering only **1/17 (5.9%)** of solvable held-out repos. Conversely, **raw
-single-shot LLM discovery is unsafe**: a 6 KB file prefix truncates bottom-of-file factories, a
-7-field legacy schema drops `input_dtypes`/`input_ranges`/training/ergonomics/`custom_ops`, raw
-JSON parsing breaks on `<think>` reasoning tags or markdown fences, and skipping FX verification
-admits invalid contracts—producing **12/21 (57.1%) incorrect proposals** in the 21-repo simulated
-ablation.
-
-OpenAssembler replaces raw single-shot prompting with a **Compiler-Grounded Discovery Harness**
-(`discovery_context.py`, `discovery_policy.py`, `discovery_harness.py`) featuring:
-
-- **AST Repo Map & Head/Tail/Symbol-Span Slicing:** Pure stdlib static analysis (zero user code
-  execution; skips `.env`, keys/certs, checkpoints, datasets, symlinks, and outside-repo paths)
-  extracts constants (with tuple unpacking and cross-file propagation), `nn.Module`s, factories and
-  registries, dataclasses, YAML/JSON/TOML configs, training signals, and custom kernel matches,
-  slicing up to 12 Python files (10 KB/file) around `nn.Module`/factory/dataclass/`example_inputs`
-  spans.
-- **Full Allowlisted Schema & Resilient Parser:** Covers 33 allowlisted `[model]` and `custom_ops`
-  fields while strictly forbidding `build_backend`, `host`, `gpu`, `budget`, `rtol`, `atol`, or
-  paths outside the repo; strips `<think>` tags and markdown fences before balanced JSON parsing.
-- **3-Gate Verification Pipeline:**
-  1. *Gate 1 (Static / Security):* strict field allowlist, repo-root path containment (no `..` or
-     symlinks), AST symbol and kernel (`@kernel`, `__global__ void`, `.entry`) checks, CLI hint
-     consistency.
-  2. *Gate 2 (Config Schema):* full `[model]` bounds ($\le 2^{28}$ elements), `f32`/`i64`/`bool`
-     dtypes, half-open `i64` ranges, optimizer/schedule rules, mutually exclusive
-     `output_key`/`output_index`, and `custom_ops` validation.
-  3. *Gate 3 (Isolated CPU FX Preflight):* runs `openassembler.modelfront.worker`
-     `action="preflight"` (`check_training=True` for training) in a fresh isolated Python
-     subprocess (using CPU eager forward + static `.cu` `__global__` checks when local `nvcc` is
-     absent for `.cu` custom ops).
-- **Deterministic Micro-Repair & Bounded 3-Round CEGIS:** Deterministically repairs
-  compiler-diagnosed `allow_inplace`, `dropout`, `autograd_functions`, `prepare`,
-  `output_key`/`output_index`, and `i64`/`bool` dtypes/ranges (up to 4 fixes per round, re-checked
-  through Gates 1–3), and feeds structured Gate 1–3 counterexamples back to Nemotron for up to 3
-  rounds (`OPENASSEMBLER_DISCOVERY_ROUNDS`), failing closed on ambiguous or unsolvable repos.
-- **Content-Addressed Discovery Cache:** Verified contracts are cached under
-  `~/.cache/openassembler/discovery` (keyed by harness version, source digest, provider/model, and
-  CLI hints; set `OPENASSEMBLER_DISCOVERY_CACHE=0` to disable or
-  `OPENASSEMBLER_DISCOVERY_CACHE_DIR` to relocate) and re-checked through Gates 1–2 on load.
-
-Choose one of three modes via `--discovery-assistant` on `compile`, `compiler`, `cnr`, `inspect`,
-or `init`:
+Choose one of four modes via `--discovery-assistant` on `compile`, `compiler`, `cnr`, `inspect`,
+or `init` (`ollama` is also supported on `compile`, `compiler`, `cnr`, `inspect`, and `init` with
+local Ollama):
 
 ```bash
 # 1. Offline local ML/RL policy + 3-gate CPU FX verification (zero API keys, zero network calls)
 openassembler cnr my_repo --discovery-assistant local --verify --backend modal
 
-# 2. Hybrid: runs local ML policy first; escalates to Nemotron only on abstention/failure
+# 2. Local Ollama structured-output assistant (127.0.0.1:11434, default nemotron-mini:4b)
+ollama pull nemotron-mini:4b
+openassembler cnr my_repo --discovery-assistant ollama --verify --backend modal
+
+# 3. Hybrid: runs local ML policy first; escalates to Nemotron only on abstention/failure
 NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant hybrid --verify --backend modal
 
-# 3. Direct NVIDIA Nemotron 3-round CEGIS harness (requires client-only NVIDIA_API_KEY)
+# 4. Direct NVIDIA Nemotron 3-round CEGIS harness (requires client-only NVIDIA_API_KEY)
 NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --verify --backend modal
 ```
 
@@ -145,6 +101,12 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
   20 AST/config features trained on a strictly disjoint 54-repo synthetic corpus under a compiler
   reward schedule and threshold-calibrated for `0%` incorrect proposals) plus 3-gate verification.
   No API key or network access required.
+- **`ollama` (On-device Ollama):** Sends targeted AST excerpts and `tensor_evidence` references to a
+  local Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default
+  `nemotron-mini:4b`; [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs))
+  with local signature/dtype validation and 1-retry feedback (`--dry-run` skips network calls). See
+  the [7-case local Nemotron benchmark](../exp/model_discovery/README.md) (`5/5` exact capture,
+  `2/2` abstentions, two Modal A100 builds verified).
 - **`nemotron` (Method 2):** Sends the AST repo map, extracted symbols, and bounded symbol-span
   excerpts from the client to NVIDIA Nemotron (`nvidia/nemotron-3.5-lightning-30b-a3b` by default;
   override via `OPENASSEMBLER_NEMOTRON_MODEL`,
@@ -157,7 +119,8 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
 
 **Measured evaluation on the 21-repository held-out corpus** (17 solvable: 5 real `testcases/01..05`
 without TOML + 12 complex custom repos; 4 negative/ambiguous/security repos; full methodology and
-raw results in [discovery harness evaluation](../compiler_exp/discovery_harness/README.md)):
+raw results in [discovery harness evaluation](../compiler_exp/discovery_harness/README.md), and
+on-device Ollama `nemotron-mini:4b` evaluation in [model discovery](../exp/model_discovery/README.md)):
 
 | Configuration | Evidence scope | Solvable recovery | Full-contract exact | Custom-op P / R | Incorrect proposals | Group C rejections | Repair / CEGIS lift | Median / P95 time | API calls |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -180,7 +143,8 @@ precedence. Assisted discovery runs strictly before CPU FX capture and has **zer
 compiled SM80 binaries or runtime execution**. After a successful build, review
 `output/inferred-openassembler.toml` and `output/model-discovery.json` for the exact verified
 contract and full provenance (provider, mode, rounds, repairs, gate statuses, confidence, and
-cache status).
+cache status). Use `--example-batch` with `--verify` to test representative inputs, and reuse the
+inferred TOML to pin the contract for later builds.
 
 **Contents**
 
@@ -470,7 +434,10 @@ unrequested scores on supported shapes. The optimization applies if the
 full projection has a single consumer. During training on eligible shapes,
 the backward pass can work from the shortlist directly. Signed indices and
 repeated picks follow the same PyTorch semantics, and parameter gradients have
-the shapes expected by the optimizer. [Linear and indexing operators](MODELS.md#supported-operations)
+the shapes expected by the optimizer. An eligible native training step with
+plain SGD also combines gradient expansion with the weight update. A repo can
+use the same PyTorch expression and training command to get this path.
+[Linear and indexing operators](MODELS.md#supported-operations)
 
 For a model called as `model(features, mask)`, save one NumPy archive per
 batch. Number the inputs in the same order as the positional arguments.

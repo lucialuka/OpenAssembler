@@ -1,0 +1,1541 @@
+{
+  "benchmark": {
+    "device": "NVIDIA A100-SXM4-40GB",
+    "torch": "2.7.1+cu128",
+    "samples": 9,
+    "repeats": 8,
+    "check_only": false,
+    "results": [
+      {
+        "op": "argmax",
+        "input_shape": [
+          1,
+          32769
+        ],
+        "dim": -1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax_partials",
+            "grid": [
+              33,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          },
+          {
+            "op": "arg_extreme_finish",
+            "grid": [
+              1,
+              1,
+              1
+            ],
+            "threads": 64,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 8.063999935984612,
+            "raw": [
+              8.320000022649765,
+              8.063999935984612,
+              8.063999935984612,
+              8.063999935984612,
+              8.063999935984612,
+              7.935999892652035,
+              8.063999935984612,
+              8.063999935984612,
+              8.063999935984612
+            ]
+          },
+          "openassembler_initial": {
+            "median": 9.855999611318111,
+            "raw": [
+              11.04000024497509,
+              9.855999611318111,
+              9.727999567985535,
+              11.52000017464161,
+              9.727999567985535,
+              9.727999567985535,
+              9.855999611318111,
+              9.727999567985535,
+              9.855999611318111
+            ]
+          },
+          "pytorch": {
+            "median": 15.615999698638916,
+            "raw": [
+              15.744000673294067,
+              15.744000673294067,
+              15.48799965530634,
+              15.744000673294067,
+              15.615999698638916,
+              15.615999698638916,
+              15.48799965530634,
+              15.48799965530634,
+              15.744000673294067
+            ]
+          },
+          "inductor": {
+            "median": 14.720000326633453,
+            "raw": [
+              14.84800036996603,
+              14.976000413298607,
+              14.720000326633453,
+              14.720000326633453,
+              14.976000413298607,
+              14.84800036996603,
+              14.720000326633453,
+              14.720000326633453,
+              14.720000326633453
+            ]
+          },
+          "triton": {
+            "median": 5.632000043988228,
+            "raw": [
+              6.144000217318535,
+              5.632000043988228,
+              6.912000011652708,
+              5.632000043988228,
+              5.375999957323074,
+              5.375999957323074,
+              5.632000043988228,
+              5.504000000655651,
+              5.504000000655651
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          3,
+          128257
+        ],
+        "dim": -1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax_partials",
+            "grid": [
+              378,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          },
+          {
+            "op": "arg_extreme_finish",
+            "grid": [
+              2,
+              1,
+              1
+            ],
+            "threads": 64,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 8.960000239312649,
+            "raw": [
+              9.216000325977802,
+              11.264000087976456,
+              8.960000239312649,
+              8.960000239312649,
+              8.960000239312649,
+              8.960000239312649,
+              8.832000195980072,
+              8.832000195980072,
+              8.960000239312649
+            ]
+          },
+          "openassembler_initial": {
+            "median": 10.367999784648418,
+            "raw": [
+              11.467999778687954,
+              10.367999784648418,
+              10.495999827980995,
+              10.367999784648418,
+              10.367999784648418,
+              10.367999784648418,
+              10.367999784648418,
+              10.367999784648418,
+              10.367999784648418
+            ]
+          },
+          "pytorch": {
+            "median": 46.08000069856644,
+            "raw": [
+              46.720001846551895,
+              46.08000069856644,
+              46.20800167322159,
+              46.08000069856644,
+              45.951999723911285,
+              45.951999723911285,
+              46.08000069856644,
+              46.20800167322159,
+              46.08000069856644
+            ]
+          },
+          "inductor": {
+            "median": 40.57599976658821,
+            "raw": [
+              40.832001715898514,
+              40.44799879193306,
+              40.57599976658821,
+              40.32000154256821,
+              40.57599976658821,
+              40.44799879193306,
+              40.44799879193306,
+              40.70400074124336,
+              40.57599976658821
+            ]
+          },
+          "triton": {
+            "median": 6.527999881654978,
+            "raw": [
+              6.783999968320131,
+              6.6559999249875546,
+              6.527999881654978,
+              6.399999838322401,
+              6.527999881654978,
+              6.399999838322401,
+              6.399999838322401,
+              6.399999838322401,
+              6.527999881654978
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          32,
+          32768
+        ],
+        "dim": -1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax_partials",
+            "grid": [
+              1024,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          },
+          {
+            "op": "arg_extreme_finish",
+            "grid": [
+              16,
+              1,
+              1
+            ],
+            "threads": 64,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 10.623999871313572,
+            "raw": [
+              10.751999914646149,
+              10.623999871313572,
+              10.623999871313572,
+              10.495999827980995,
+              10.623999871313572,
+              10.623999871313572,
+              10.623999871313572,
+              10.623999871313572,
+              10.623999871313572
+            ]
+          },
+          "openassembler_initial": {
+            "median": 12.671999633312225,
+            "raw": [
+              15.744000673294067,
+              12.671999633312225,
+              12.671999633312225,
+              12.543999589979649,
+              12.671999633312225,
+              12.543999589979649,
+              12.543999589979649,
+              12.927999719977379,
+              12.543999589979649
+            ]
+          },
+          "pytorch": {
+            "median": 16.383999958634377,
+            "raw": [
+              17.27999933063984,
+              16.383999958634377,
+              16.383999958634377,
+              16.383999958634377,
+              18.688000738620758,
+              16.51199907064438,
+              16.383999958634377,
+              16.256000846624374,
+              16.383999958634377
+            ]
+          },
+          "inductor": {
+            "median": 13.952000066637993,
+            "raw": [
+              14.336000196635723,
+              14.08000010997057,
+              13.952000066637993,
+              13.952000066637993,
+              15.359999611973763,
+              13.952000066637993,
+              13.952000066637993,
+              13.952000066637993,
+              13.952000066637993
+            ]
+          },
+          "triton": {
+            "median": 8.063999935984612,
+            "raw": [
+              8.704000152647495,
+              8.191999979317188,
+              8.063999935984612,
+              8.063999935984612,
+              8.191999979317188,
+              8.063999935984612,
+              8.191999979317188,
+              8.063999935984612,
+              7.935999892652035
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          512,
+          4097
+        ],
+        "dim": -1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax",
+            "grid": [
+              512,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 11.264000087976456,
+            "raw": [
+              11.52000017464161,
+              11.264000087976456,
+              11.392000131309032,
+              11.392000131309032,
+              11.392000131309032,
+              11.264000087976456,
+              11.136000044643879,
+              11.136000044643879,
+              11.264000087976456
+            ]
+          },
+          "openassembler_initial": {
+            "median": 16.127999871969223,
+            "raw": [
+              17.108000814914703,
+              16.127999871969223,
+              16.00000075995922,
+              16.127999871969223,
+              16.00000075995922,
+              16.00000075995922,
+              16.127999871969223,
+              16.00000075995922,
+              16.127999871969223
+            ]
+          },
+          "pytorch": {
+            "median": 26.75200067460537,
+            "raw": [
+              26.623999699950218,
+              26.623999699950218,
+              26.75200067460537,
+              26.75200067460537,
+              26.623999699950218,
+              26.87999978661537,
+              26.75200067460537,
+              26.75200067460537,
+              26.75200067460537
+            ]
+          },
+          "inductor": {
+            "median": 11.392000131309032,
+            "raw": [
+              11.52000017464161,
+              11.392000131309032,
+              14.08000010997057,
+              11.392000131309032,
+              11.264000087976456,
+              11.392000131309032,
+              11.264000087976456,
+              11.264000087976456,
+              11.264000087976456
+            ]
+          },
+          "triton": {
+            "median": 13.69599997997284,
+            "raw": [
+              14.08000010997057,
+              13.824000023305416,
+              13.567999936640263,
+              13.567999936640263,
+              13.567999936640263,
+              13.567999936640263,
+              13.69599997997284,
+              13.69599997997284,
+              13.69599997997284
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          257,
+          513
+        ],
+        "dim": -1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax",
+            "grid": [
+              129,
+              1,
+              1
+            ],
+            "threads": 64,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 5.888000130653381,
+            "raw": [
+              5.888000130653381,
+              5.888000130653381,
+              5.888000130653381,
+              5.888000130653381,
+              5.888000130653381,
+              5.888000130653381,
+              5.760000087320805,
+              5.888000130653381,
+              5.888000130653381
+            ]
+          },
+          "openassembler_initial": {
+            "median": 8.576000109314919,
+            "raw": [
+              9.584000334143639,
+              8.576000109314919,
+              8.704000152647495,
+              8.576000109314919,
+              8.576000109314919,
+              8.576000109314919,
+              8.576000109314919,
+              8.576000109314919,
+              8.576000109314919
+            ]
+          },
+          "pytorch": {
+            "median": 7.807999849319458,
+            "raw": [
+              7.807999849319458,
+              7.807999849319458,
+              7.807999849319458,
+              7.935999892652035,
+              7.807999849319458,
+              7.935999892652035,
+              7.807999849319458,
+              7.679999805986881,
+              7.807999849319458
+            ]
+          },
+          "inductor": {
+            "median": 3.9679999463260174,
+            "raw": [
+              4.095999989658594,
+              4.095999989658594,
+              3.9679999463260174,
+              3.9679999463260174,
+              3.9679999463260174,
+              4.095999989658594,
+              3.9679999463260174,
+              3.8399999029934406,
+              3.9679999463260174
+            ]
+          },
+          "triton": {
+            "median": 3.584000049158931,
+            "raw": [
+              4.095999989658594,
+              3.584000049158931,
+              3.8399999029934406,
+              3.584000049158931,
+              3.584000049158931,
+              3.584000049158931,
+              3.584000049158931,
+              3.7120000924915075,
+              3.584000049158931
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          4,
+          67,
+          97
+        ],
+        "dim": 1,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax",
+            "grid": [
+              28,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 6.016000173985958,
+            "raw": [
+              6.144000217318535,
+              6.016000173985958,
+              5.888000130653381,
+              6.016000173985958,
+              6.016000173985958,
+              6.016000173985958,
+              5.888000130653381,
+              5.888000130653381,
+              5.888000130653381
+            ]
+          },
+          "openassembler_initial": {
+            "median": 22.52800017595291,
+            "raw": [
+              23.652000352740288,
+              22.52800017595291,
+              22.52800017595291,
+              22.52800017595291,
+              22.52800017595291,
+              22.655999287962914,
+              22.52800017595291,
+              22.52800017595291,
+              22.52800017595291
+            ]
+          },
+          "pytorch": {
+            "median": 16.256000846624374,
+            "raw": [
+              16.51199907064438,
+              16.256000846624374,
+              16.256000846624374,
+              16.256000846624374,
+              16.51199907064438,
+              16.383999958634377,
+              16.256000846624374,
+              16.127999871969223,
+              16.256000846624374
+            ]
+          },
+          "inductor": {
+            "median": 9.983999654650688,
+            "raw": [
+              10.111999697983265,
+              10.111999697983265,
+              9.983999654650688,
+              9.983999654650688,
+              10.111999697983265,
+              10.111999697983265,
+              9.983999654650688,
+              9.983999654650688,
+              9.983999654650688
+            ]
+          },
+          "triton": {
+            "median": 3.8399999029934406,
+            "raw": [
+              4.352000076323748,
+              3.9679999463260174,
+              3.7120000924915075,
+              3.7120000924915075,
+              3.8399999029934406,
+              3.8399999029934406,
+              3.7120000924915075,
+              3.8399999029934406,
+              3.8399999029934406
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          129,
+          31
+        ],
+        "dim": 0,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax",
+            "grid": [
+              8,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 4.736000206321478,
+            "raw": [
+              4.863999783992767,
+              4.736000206321478,
+              4.736000206321478,
+              4.863999783992767,
+              4.991999827325344,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478
+            ]
+          },
+          "openassembler_initial": {
+            "median": 4.736000206321478,
+            "raw": [
+              5.896000191569328,
+              4.863999783992767,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478,
+              4.736000206321478,
+              4.863999783992767
+            ]
+          },
+          "pytorch": {
+            "median": 24.191999807953835,
+            "raw": [
+              24.320000782608986,
+              24.064000695943832,
+              24.191999807953835,
+              24.191999807953835,
+              24.064000695943832,
+              24.191999807953835,
+              24.191999807953835,
+              24.191999807953835,
+              24.064000695943832
+            ]
+          },
+          "inductor": {
+            "median": 13.952000066637993,
+            "raw": [
+              13.952000066637993,
+              13.952000066637993,
+              14.08000010997057,
+              14.08000010997057,
+              14.08000010997057,
+              14.08000010997057,
+              13.952000066637993,
+              13.952000066637993,
+              13.952000066637993
+            ]
+          },
+          "triton": {
+            "median": 3.1999999191612005,
+            "raw": [
+              3.7120000924915075,
+              3.1999999191612005,
+              3.1999999191612005,
+              3.1999999191612005,
+              3.0720001086592674,
+              3.3279999624937773,
+              3.1999999191612005,
+              3.1999999191612005,
+              4.608000162988901
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      },
+      {
+        "op": "argmax",
+        "input_shape": [
+          3,
+          8201
+        ],
+        "dim": null,
+        "exact": {
+          "openassembler": true,
+          "openassembler_initial": true,
+          "pytorch": true,
+          "inductor": true,
+          "triton": true
+        },
+        "schedule": [
+          {
+            "op": "argmax_partials",
+            "grid": [
+              25,
+              1,
+              1
+            ],
+            "threads": 128,
+            "smem": 0
+          },
+          {
+            "op": "arg_extreme_finish",
+            "grid": [
+              1,
+              1,
+              1
+            ],
+            "threads": 64,
+            "smem": 0
+          }
+        ],
+        "gpu_us": {
+          "openassembler": {
+            "median": 7.296000141650438,
+            "raw": [
+              7.424000184983015,
+              7.296000141650438,
+              7.296000141650438,
+              7.296000141650438,
+              7.296000141650438,
+              7.296000141650438,
+              7.296000141650438,
+              7.168000098317862,
+              7.296000141650438
+            ]
+          },
+          "openassembler_initial": {
+            "median": 9.472000412642956,
+            "raw": [
+              10.479999706149101,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956,
+              9.472000412642956
+            ]
+          },
+          "pytorch": {
+            "median": 13.055999763309956,
+            "raw": [
+              13.183999806642532,
+              13.055999763309956,
+              13.183999806642532,
+              13.055999763309956,
+              13.055999763309956,
+              13.055999763309956,
+              13.055999763309956,
+              13.055999763309956,
+              12.927999719977379
+            ]
+          },
+          "inductor": {
+            "median": 12.032000347971916,
+            "raw": [
+              12.160000391304493,
+              11.90400030463934,
+              12.032000347971916,
+              11.90400030463934,
+              12.032000347971916,
+              12.032000347971916,
+              12.032000347971916,
+              12.032000347971916,
+              12.160000391304493
+            ]
+          },
+          "triton": {
+            "median": 4.991999827325344,
+            "raw": [
+              5.375999957323074,
+              5.119999870657921,
+              4.863999783992767,
+              4.991999827325344,
+              4.991999827325344,
+              4.991999827325344,
+              4.991999827325344,
+              5.119999870657921,
+              4.991999827325344
+            ]
+          }
+        },
+        "sample_orders": [
+          [
+            "openassembler_initial",
+            "triton",
+            "inductor",
+            "pytorch",
+            "openassembler"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor"
+          ],
+          [
+            "openassembler_initial",
+            "openassembler",
+            "pytorch",
+            "triton",
+            "inductor"
+          ],
+          [
+            "openassembler",
+            "openassembler_initial",
+            "pytorch",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "openassembler_initial",
+            "inductor",
+            "triton"
+          ],
+          [
+            "pytorch",
+            "openassembler_initial",
+            "inductor",
+            "triton",
+            "openassembler"
+          ],
+          [
+            "pytorch",
+            "triton",
+            "inductor",
+            "openassembler",
+            "openassembler_initial"
+          ],
+          [
+            "openassembler",
+            "triton",
+            "pytorch",
+            "inductor",
+            "openassembler_initial"
+          ],
+          [
+            "pytorch",
+            "openassembler",
+            "inductor",
+            "openassembler_initial",
+            "triton"
+          ]
+        ]
+      }
+    ]
+  },
+  "sanitizer": {
+    "memcheck": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-5qGm8U51nH8RA1oo8uQpM6",
+      "returncode": 0,
+      "verified_operator_shapes": 32,
+      "verified_workloads": 64,
+      "summary": "========= ERROR SUMMARY: 0 errors"
+    },
+    "racecheck": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-5qGm8U51nH8RA1oo8uQpM6",
+      "returncode": 0,
+      "verified_operator_shapes": 32,
+      "verified_workloads": 64,
+      "summary": "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)"
+    },
+    "synccheck": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-5qGm8U51nH8RA1oo8uQpM6",
+      "returncode": 0,
+      "verified_operator_shapes": 32,
+      "verified_workloads": 64,
+      "summary": "========= ERROR SUMMARY: 0 errors"
+    }
+  },
+  "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-4JAbvOOM3ApCB0Z5bX5mZA",
+  "zero_toml_token_router": {
+    "plan_sha256": "f18cef4971621c4f46e2bfd5d8549b398eb492057293ef3ef908488fcce3c05b",
+    "build": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-WFxLZMqIofzy8ILmoekN1m",
+      "device": {
+        "name": "NVIDIA A100-SXM4-40GB",
+        "cc": "8.0"
+      },
+      "mode": "inference",
+      "input_source": "synthetic",
+      "iterations": 3,
+      "checks": 9,
+      "launches": 24
+    },
+    "replay": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-sBOUKOxK9CEYy1liTja6Uw",
+      "device": {
+        "name": "NVIDIA A100-SXM4-80GB",
+        "cc": "8.0"
+      },
+      "mode": "inference",
+      "input_source": "synthetic",
+      "iterations": 3,
+      "checks": 9,
+      "launches": 24
+    },
+    "index_steps": [
+      {
+        "operator": "argmax_partials",
+        "phase": "forward",
+        "output_name": "_oa_arg_tile_winners_4",
+        "inputs": [
+          {
+            "shape": [
+              3,
+              8193
+            ],
+            "dtype": "f32"
+          }
+        ],
+        "output": {
+          "shape": [
+            3,
+            9
+          ],
+          "dtype": "i64"
+        },
+        "attributes": {
+          "dim": -1,
+          "keepdim": false
+        },
+        "alias": false,
+        "entries": [
+          "oa_argmax_partials_93a963106c9d99b7"
+        ],
+        "launches_by_report": {
+          "build": {
+            "oa_argmax_partials_93a963106c9d99b7": 3
+          },
+          "replay": {
+            "oa_argmax_partials_93a963106c9d99b7": 3
+          }
+        },
+        "verified_in": [
+          "build",
+          "replay"
+        ]
+      },
+      {
+        "operator": "arg_extreme_finish",
+        "phase": "forward",
+        "output_name": "argmax",
+        "inputs": [
+          {
+            "shape": [
+              3,
+              9
+            ],
+            "dtype": "i64"
+          }
+        ],
+        "output": {
+          "shape": [
+            3
+          ],
+          "dtype": "i64"
+        },
+        "attributes": {
+          "width": 8193
+        },
+        "alias": false,
+        "entries": [
+          "oa_arg_extreme_finish_b734437cdb3188e4"
+        ],
+        "launches_by_report": {
+          "build": {
+            "oa_arg_extreme_finish_b734437cdb3188e4": 3
+          },
+          "replay": {
+            "oa_arg_extreme_finish_b734437cdb3188e4": 3
+          }
+        },
+        "verified_in": [
+          "build",
+          "replay"
+        ]
+      },
+      {
+        "operator": "argmin",
+        "phase": "forward",
+        "output_name": "argmin",
+        "inputs": [
+          {
+            "shape": [
+              3,
+              8193
+            ],
+            "dtype": "f32"
+          }
+        ],
+        "output": {
+          "shape": [
+            8193
+          ],
+          "dtype": "i64"
+        },
+        "attributes": {
+          "dim": 0,
+          "keepdim": false
+        },
+        "alias": false,
+        "entries": [
+          "oa_argmin_9d9ef42a8237dbee"
+        ],
+        "launches_by_report": {
+          "build": {
+            "oa_argmin_9d9ef42a8237dbee": 3
+          },
+          "replay": {
+            "oa_argmin_9d9ef42a8237dbee": 3
+          }
+        },
+        "verified_in": [
+          "build",
+          "replay"
+        ]
+      }
+    ]
+  },
+  "repository_gate": {
+    "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-4JAbvOOM3ApCB0Z5bX5mZA",
+    "cases_passed": 22
+  }
+}

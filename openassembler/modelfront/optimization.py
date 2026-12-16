@@ -250,6 +250,9 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
     loss_output = parallel_mse_output(result, result.get("buffers", {}))
     if loss_output is not None:
         result["mse_partials_for"] = loss_output
+    shortlist_updates = _fusable_shortlist_sgd(result)
+    if shortlist_updates:
+        result["shortlist_sgd"] = sorted(shortlist_updates)
     if not storage_views:
         if reuse_storage:
             result['storage'] = storage_layout(result)
@@ -262,6 +265,34 @@ def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool
     if reuse_storage:
         result['storage'] = storage_layout(result)
     return result
+
+
+def _fusable_shortlist_sgd(plan):
+    from .optimizer import optimizer_options
+
+    backward = plan.get("backward", {})
+    gradients = backward.get("grad_parameters", {})
+    expansions = {step["output"]: step for step in backward.get("steps", [])
+                  if step["kernel"] in ("linear_dw_expand", "bias_grad_expand")}
+    if (not expansions or plan.get("clip_grad_norm") is not None
+            or optimizer_options(plan.get("optimizer")) != {"name": "sgd"}):
+        return {}
+    readers = {name for step in backward.get("steps", []) for name in step["inputs"]}
+    parameter_uses = Counter(gradients.values())
+    parameters = {spec["name"] for spec in plan.get("parameters", [])}
+    return {name: expansions[gradient] for name, gradient in gradients.items()
+            if name in parameters and gradient in expansions and gradient not in readers
+            and parameter_uses[gradient] == 1}
+
+
+def shortlist_sgd_expansions(plan):
+    """Validate the parameter gradients that the optimizer may materialize."""
+    if "shortlist_sgd" not in plan:
+        return {}
+    expected = _fusable_shortlist_sgd(plan)
+    if not expected or plan["shortlist_sgd"] != sorted(expected):
+        raise ValueError("saved shortlist SGD differs from available terminal parameter gradients")
+    return expected
 
 
 def _derive_views(plan: dict) -> dict:
@@ -356,6 +387,8 @@ def storage_layout(plan: dict) -> dict:
             touch(name, point)
     exposed = [*plan.get('outputs', []), *backward.get('grad_inputs', {}).values(),
                *backward.get('grad_parameters', {}).values(), *plan.get('state_updates', {}).values()]
+    for expansion in shortlist_sgd_expansions(plan).values():
+        exposed.extend(expansion["inputs"])
     for name in exposed:
         touch(name, end)
     for name in private:

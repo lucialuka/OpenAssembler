@@ -74,7 +74,7 @@ def completion_candidates(line: str, text: str, parser) -> list[str]:
         choices = list(PROGRESS_MODES)
         enum_value = True
     elif before[-1] == "--discovery-assistant":
-        choices = ["local", "nemotron", "hybrid"]
+        choices = ["local", "nemotron", "ollama", "hybrid"]
         enum_value = True
     else:
         if before[0] == "help":

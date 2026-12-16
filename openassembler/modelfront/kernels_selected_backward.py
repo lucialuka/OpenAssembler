@@ -9,14 +9,17 @@ from .kernels_general import GEMM_TILES, choose_tile
 from .kernels_indexing import index_select_mask_shape, wrap_negative_index
 
 NONFINITE_TILE_ELEMENTS = 4096
+SHORTLIST_SGD_OPS = frozenset(("sgd_from_shortlist_weight", "sgd_from_shortlist_bias"))
 _THREADS = 128
 
 
-def _kernel(op, shapes, output, grid, registers, body, attrs=None):
+def _kernel(op, shapes, output, grid, registers, body, attrs=None, *, rate=False):
     attrs = attrs or {}
     contract = [op, shapes, output, attrs] if attrs else [op, shapes, output]
     name = "oa_shortlist_" + hashlib.sha256(canonical(contract)).hexdigest()[:20]
     args = [f".param .u64 a{i}" for i in range(len(shapes))] + [".param .u64 output"]
+    if rate:
+        args.append(".param .f32 rate")
     ptx = [f".visible .entry {name}({','.join(args)}) {{", registers, *body, "}"]
     return KernelSpec(name, op, shapes, output, attrs, (grid, 1, 1), _THREADS, "\n".join(ptx) + "\n")
 
@@ -154,7 +157,13 @@ def _first_mask_pick(lines, picks, pitch, missing):
     lines.append(f"setp.ge.u32 %p0,%r5,{picks}; @%p0 bra {missing};")
 
 
-def _emit_expanded_gradient(op, inputs, output):
+def emit_shortlist_sgd(expansion, inputs, output, parameter):
+    if expansion not in ("linear_dw_expand", "bias_grad_expand") or shape_of(parameter) != shape_of(output):
+        raise ValueError("shortlist SGD requires a matching parameter and gradient expansion")
+    return _emit_expanded_gradient(expansion, inputs, output, sgd=True)
+
+
+def _emit_expanded_gradient(op, inputs, output, *, sgd=False):
     compact = shape_of(inputs[0])
     mask = shape_of(inputs[1], dtypes=("i64",))
     out = shape_of(output)
@@ -171,6 +180,7 @@ def _emit_expanded_gradient(op, inputs, output):
     lines = [
         "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d3,[output];",
         *(["ld.param.u64 %d2,[a2];"] if weight else []),
+        *([f"ld.param.u64 %d7,[a{len(inputs)}]; ld.param.f32 %f2,[rate];"] if sgd else []),
         "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mad.lo.u32 %r2,%r1,128,%r0;",
         f"setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;",
         f"div.u32 %r3,%r2,{depth}; rem.u32 %r4,%r2,{depth};",
@@ -187,8 +197,18 @@ def _emit_expanded_gradient(op, inputs, output):
                   "setp.ne.u32 %p0,%r6,0; selp.f32 %f0,0f7fc00000,0f00000000,%p0;"]
     else:
         lines.append("mov.f32 %f0,0f00000000;")
-    lines += ["store: mul.wide.u32 %d4,%r2,4; add.u64 %d4,%d3,%d4; st.global.f32 [%d4],%f0; done: ret;"]
     shapes = (compact, mask, flags) if weight else (compact, mask)
+    if sgd:
+        lines += [
+            "store: mul.wide.u32 %d4,%r2,4; add.u64 %d5,%d3,%d4; st.global.f32 [%d5],%f0;",
+            "add.u64 %d8,%d7,%d4; ld.global.f32 %f1,[%d8]; mov.b32 %r6,%f1;",
+            "mul.rn.f32 %f0,%f0,%f2; sub.rn.f32 %f1,%f1,%f0; mov.b32 %r7,%f1;",
+            "setp.ne.u32 %p0,%r6,%r7; @%p0 st.global.f32 [%d8],%f1; done: ret;",
+        ]
+        name = "sgd_from_shortlist_weight" if weight else "sgd_from_shortlist_bias"
+        return _kernel(name, (*shapes, out), out, (count + 127) // 128,
+                       ".reg .b32 %r<8>; .reg .b64 %d<9>; .reg .f32 %f<3>; .reg .pred %p0;", lines, rate=True)
+    lines += ["store: mul.wide.u32 %d4,%r2,4; add.u64 %d4,%d3,%d4; st.global.f32 [%d4],%f0; done: ret;"]
     return _kernel(op, shapes, out, (count + 127) // 128,
                    ".reg .b32 %r<8>; .reg .b64 %d<7>; .reg .f32 %f<1>; .reg .pred %p0;", lines)
 

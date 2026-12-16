@@ -156,9 +156,9 @@ installation and the model's packages must already be installed there.
 
 ## Supported operations
 
-Every operation has a forward kernel, a derivative for training and a CPU
-reference. Shapes are fixed per compiled plan; any positive sizes are accepted
-up to $2^{28}$ elements per tensor.
+Each admitted operation has a native forward implementation and a CPU
+reference. Training follows the differentiable paths in the graph. Shapes are
+fixed per compiled plan, with a limit of $2^{28}$ elements per tensor.
 
 | Family | Coverage |
 |---|---|
@@ -170,12 +170,18 @@ up to $2^{28}$ elements per tensor.
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
 | Comparisons, casts and masks | `<`, `<=`, `>`, `>=`, `==`, `!=` (functions and methods), `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
 | Reductions and normalization | Static-axis `sum`/`mean`, last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation. Module and functional forms are supported. |
+| Index reductions | `torch.argmax`, `torch.argmin`, and their tensor methods accept contiguous FP32 tensors. Omit `dim` to reduce the whole tensor, or specify one static axis. `keepdim` preserves reduced dimensions. They return int64 indices and select the first matching position on ties. The index can feed later native operations such as an embedding. |
 | Shape, layout and padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors and buffers), `F.pad` (constant mode, nonnegative padding, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` using stateless Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (checked on the device; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (checked on the host). |
 | Gather | `torch.gather` and `Tensor.gather` accept FP32, int64 or Boolean source tensors and int64 indices. Both tensors have the same positive rank. The index shape gives the output shape and fits the source on every axis except the selected axis. The axis is a static integer and may be negative. FP32 backward sums repeated indices in index order. |
 | Index selection | `torch.index_select`, `Tensor.index_select`, and bracket indexing such as `x[..., positions, :]` accept an int64 vector and an FP32, int64, or Boolean source. The index vector replaces the length of one input axis. Bracket indexing accepts negative indices and allows full slices and an ellipsis around the vector. The explicit `index_select` APIs require nonnegative indices. FP32 backward sums repeated indices in vector order. |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, dropout via `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean or FP32 additive broadcast mask, causal mode, `enable_gqa=True` grouped-query attention, `dropout_p` via `dropout = "rng"`). |
 | Loss | MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (labels checked on the device), with optional `ignore_index` and `label_smoothing` for both small and wide (>1024) vocabularies. |
+
+Index reductions keep the first equal value, including when `-0.0` and `0.0`
+tie. If a NaN reaches a reduction, the first NaN wins. A training graph can
+use the selected indices to update an embedding table. Gradients stop at the
+index selection. [Index reduction verification and A100 timings](../exp/triton_parity/a100_review/README.md#fp32-index-reductions)
 
 For large gather gradients with matching non-gather dimensions, the compiler
 can keep independent FP32 sums in shared memory. Last-axis gathers can use one
@@ -211,8 +217,11 @@ weight, and bias gradients. For larger shortlists, the compiler packs the
 input derivative's operands in ascending class order and uses a tiled matrix
 product. If the weights contain a nonfinite value or a result needs a signed
 zero check, the original reduction can be reconstructed directly from the
-compact gradient. The optimizer and callers receive
-the original full-sized parameter gradients. The compact path is available
+compact gradient. The optimizer and callers receive the original full-sized
+parameter gradients. On an eligible native `train_step` using plain SGD, the
+update kernel expands each terminal parameter gradient and applies SGD in one
+pass. Separate `backward` and `update` calls support editing the returned dense
+gradients before applying them. The compact path is available
 for eligible shared vectors with 4 to 512 picks, 32 to 512 activation rows,
 4,096 to 32,768 output classes and 128 to 1,024 input features.
 [A100 shared shortlist results](../exp/triton_parity/a100_review/README.md#shared-linear-shortlists)

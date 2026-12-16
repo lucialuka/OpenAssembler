@@ -400,7 +400,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.chunk: "chunk", torch.split: "split",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
-        torch.sum: "sum", torch.mean: "mean",
+        torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
         torch.gather: "gather",
         torch.index_select: "index_select",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
@@ -445,7 +445,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
-               "tril", "triu", "repeat", "repeat_interleave", "gather", "index_select"}
+               "tril", "triu", "repeat", "repeat_interleave", "gather", "index_select", "argmax", "argmin"}
     shape_ops = {operator.getitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
@@ -1524,7 +1524,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
-        if op in ("to", "float", "long", "bool", "type_as", "gather"):
+        if op in ("to", "float", "long", "bool", "type_as", "gather", "argmax", "argmin"):
             buf_dtype = out_dtype_meta
         elif op in ("reshape", "view", "flatten", "contiguous", "clone", "transpose", "t", "permute",
                     "expand", "tril", "triu", "repeat", "repeat_interleave"):
@@ -1590,7 +1590,30 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 emit("divide",expanded,name)
             values[node] = name
             continue
-        if op in ("sum", "mean"):
+        if op in ("argmax", "argmin"):
+            from .kernels_arg_extreme import arg_geometry, arg_partial_shape, split_arg_reduction
+
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            spec = plan["buffers"][x]
+            if (spec["dtype"] != "f32" or len(node.args) > 3 or node.kwargs.get("out") is not None
+                    or set(node.kwargs) - {"input", "dim", "keepdim", "out"}):
+                fail(node, f"{op} requires FP32 input without out= mutation")
+            dim = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim"))
+            keepdim = resolve(node.args[2] if len(node.args) > 2 else node.kwargs.get("keepdim", False))
+            try:
+                fibers, width, stride, expected = arg_geometry(spec["shape"], dim, keepdim)
+            except ValueError as error:
+                fail(node, str(error))
+            if tuple(dims) != expected or buf_dtype != "i64":
+                fail(node, f"{op} output disagrees with dim and keepdim")
+            attrs = {"dim": dim, "keepdim": keepdim}
+            if split_arg_reduction(fibers, width, stride):
+                winners = fresh("arg_tile_winners", arg_partial_shape(fibers, width), dtype="i64")
+                emit(op + "_partials", [x], winners, attrs)
+                emit("arg_extreme_finish", [winners], name, {"width": width})
+            else:
+                emit(op, [x], name, attrs)
+        elif op in ("sum", "mean"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             xs = plan["buffers"][x]["shape"]
             if (plan["buffers"][x]["dtype"] != "f32" or len(xs) > 4

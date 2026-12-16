@@ -426,5 +426,5 @@ def test_rich_stage_tracker_integration(tmp_path):
     assert "Ranking candidates with local ML policy" in out
     assert "Verifying model contract (Gates 1-3)" in out
     assert "▄" not in out
-    assert len(FEATURE_NAMES) == 20 and set(ASSIST_MODES) == {"local", "nemotron", "hybrid"}
+    assert len(FEATURE_NAMES) == 20 and set(ASSIST_MODES) == {"local", "nemotron", "ollama", "hybrid"}
     assert LocalDiscoveryPolicy().score({k: 0.0 for k in FEATURE_NAMES}) < 0.5

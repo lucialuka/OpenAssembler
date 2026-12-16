@@ -1049,6 +1049,7 @@ def _add_example_batch_arg(parser: argparse.ArgumentParser) -> None:
 
 def _add_compile_args(pc: argparse.ArgumentParser) -> None:
     import json
+    from openassembler.modelfront.discovery_assistant import ASSISTANTS
     from openassembler.modelfront.precision import MODEL_MATH_MODES
     def shapes_option(text):
         try:
@@ -1062,8 +1063,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
-    pc.add_argument('--discovery-assistant', choices=('local', 'nemotron', 'hybrid'), default=None,
-                    help='use assisted model discovery (local ML policy, NVIDIA Nemotron, or hybrid) when static discovery is incomplete')
+    pc.add_argument('--discovery-assistant', choices=ASSISTANTS, default=None,
+                    help='use assisted model discovery (local ML policy, NVIDIA Nemotron, local Ollama, or hybrid) when static discovery is incomplete')
     pc.add_argument('--progress', choices=('auto', 'rich', 'plain', 'quiet'), default='auto',
                     help='compilation stage progress display mode (auto, rich, plain, or quiet)')
     _add_example_batch_arg(pc)
@@ -1172,8 +1173,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi = sub.add_parser("inspect", help="show source coverage without running code or using a GPU")
     pi.add_argument("src", metavar="SRC", nargs="?", default=".")
     pi.add_argument("--preflight", action="store_true", help="run static AST (+ optional CPU FX) preflight checks")
-    pi.add_argument("--discovery-assistant", choices=("local", "nemotron", "hybrid"), default=None,
-                    help="use assisted model discovery (local, nemotron, or hybrid) when static discovery is incomplete")
+    pi.add_argument("--discovery-assistant", choices=("local", "nemotron", "ollama", "hybrid"), default=None,
+                    help="use assisted model discovery (local, nemotron, ollama, or hybrid) when static discovery is incomplete")
     pi.add_argument("--json", action="store_true", help="print the complete machine-readable inventory")
     pi.set_defaults(func=cmd_inspect)
 
@@ -1183,8 +1184,8 @@ def build_parser() -> argparse.ArgumentParser:
     pinit.add_argument("--entrypoint", metavar="FILE:FACTORY", default=None, help="override model entrypoint and factory")
     pinit.add_argument("--input-shapes", type=_parse_shapes_option, metavar="JSON", default=None,
                        help="override input shapes JSON, e.g. '[[4, 16]]'")
-    pinit.add_argument("--discovery-assistant", choices=("local", "nemotron", "hybrid"), default=None,
-                       help="use assisted model discovery (local, nemotron, or hybrid) when static discovery cannot infer a model contract")
+    pinit.add_argument("--discovery-assistant", choices=("local", "nemotron", "ollama", "hybrid"), default=None,
+                       help="use assisted model discovery (local, nemotron, ollama, or hybrid) when static discovery cannot infer a model contract")
     pinit.add_argument("--backend", default=None, metavar="auto|local|modal|user@host",
                        help="optional default build_backend to record in openassembler.toml")
     pinit.add_argument("--force", action="store_true", help="overwrite an existing openassembler.toml")

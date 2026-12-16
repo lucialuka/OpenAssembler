@@ -66,6 +66,33 @@ def test_corpus_repo_zero_toml_a100(tmp_path, repo_name):
     _assert_zero_toml_a100_roundtrip(repo_copy, out)
 
 
+def test_zero_toml_token_router_argmax_on_a100(tmp_path):
+    repo = tmp_path / "token_router"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        """import torch
+
+class TokenRouter(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embeddings = torch.nn.Embedding(8193, 16)
+
+    def forward(self, logits, forbidden):
+        ids = logits.masked_fill(forbidden, -float("inf")).argmax(-1)
+        return {"ids": ids, "embeddings": self.embeddings(ids), "min_ids": logits.argmin(dim=0)}
+
+example_inputs = (torch.randn(3, 8193), torch.zeros(3, 8193, dtype=torch.bool))
+"""
+    )
+    out = tmp_path / "output"
+    _assert_zero_toml_a100_roundtrip(repo, out)
+    plan = json.loads((out / "plan.json").read_text())
+    assert {step["kernel"] for step in plan["steps"]} >= {"argmax_partials", "arg_extreme_finish", "embedding", "argmin"}
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert len(report["checks"]) == report["iterations"] * 3
+
+
 def test_dataloader_clip_grad_norm_zero_toml_a100(tmp_path):
     repo = tmp_path / "dl_trainer"
     repo.mkdir()
@@ -489,13 +516,15 @@ def test_zero_toml_shared_shortlist_on_a100(tmp_path, packed, training):
         backward = {s["kernel"] for s in plan["backward"]["steps"]}
         assert {"linear_dw_expand", "bias_grad_expand"} <= backward
         assert "index_select_backward" not in backward
+        assert plan["shortlist_sgd"] == ["parameter:project.bias", "parameter:project.weight"]
+        ledger = json.loads((out / "native-ledger.json").read_text())
+        training_ops = {record["signature"]["op"] for record in ledger["kernels"].values()}
+        assert {"sgd_from_shortlist_weight", "sgd_from_shortlist_bias", "sgd"} <= training_ops
         if packed:
             assert {"shortlist_matrix_seeds", "shortlist_matrix_weights", "linear_dx_checked"} <= backward
             assert plan["mse_partials_for"] == plan["outputs"][0]
-            ledger = json.loads((out / "native-ledger.json").read_text())
-            loss_ops = {record["signature"]["op"] for record in ledger["kernels"].values()}
-            assert {"mse_partials", "mse_finish", "mse_grad"} <= loss_ops
-            assert "mse" not in loss_ops
+            assert {"mse_partials", "mse_finish", "mse_grad"} <= training_ops
+            assert "mse" not in training_ops
         else:
             assert "linear_dx_compact" in backward
     assert not any(plan["buffers"][step["output"]]["shape"][-1] == width for step in plan["steps"])
@@ -503,8 +532,29 @@ def test_zero_toml_shared_shortlist_on_a100(tmp_path, packed, training):
         report = json.loads((out / f"{name}.json").read_text())
         assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
         if training:
+            launched = {ledger["kernels"][item["entry"]]["signature"]["op"] for item in report["launch_ledger"]}
+            assert {"sgd_from_shortlist_weight", "sgd_from_shortlist_bias"} <= launched
+            assert launched.isdisjoint({"linear_dw_expand", "bias_grad_expand", "sgd"})
             for gradient in ("/input_gradient/features", "/gradient/parameter:project.weight", "/gradient/parameter:project.bias"):
                 assert any(gradient in check["name"] for check in report["checks"])
+    if packed and training and A100_BACKEND == "local":
+        import torch
+        from openassembler.modelfront.runtime import Runtime
+
+        # The split-step API allows editing even an unselected dense gradient
+        # before applying SGD. It must keep using the ordinary optimizer.
+        with Runtime.load(out) as runtime:
+            features = torch.zeros((4, 32, depth), device="cuda")
+            index = torch.zeros(picks, dtype=torch.int64, device="cuda")
+            name = plan["outputs"][0]
+            outputs = runtime.forward((features, index), require_tape=True)
+            gradients = runtime.backward({name: torch.ones_like(outputs[name])})
+            parameter = "parameter:project.weight"
+            row_before = runtime.weights[parameter][-1].clone()
+            gradients["parameters"][parameter][-1].fill_(1)
+            runtime.update(0.125)
+            runtime.synchronize()
+            torch.testing.assert_close(runtime.weights[parameter][-1], row_before - 0.125, atol=0, rtol=0)
 
 
 def test_zero_toml_additive_and_grouped_attention_training_on_a100(tmp_path):

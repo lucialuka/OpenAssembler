@@ -132,7 +132,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     report = None
     is_tracker = _is_stage_tracker(progress)
 
-    def discover(entry, shapes):
+    def discover(entry, shapes, *, dtypes=None, explicit_constructor=False):
         if discovered_report is not None and discovered_report.get('ready'):
             if is_tracker:
                 m = discovered_report.get('model') or {}
@@ -168,14 +168,20 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 progress.start('assist', f'Assisted model discovery ({discovery_assistant})',
                                detail=f'provider={discovery_assistant}')
             try:
-                result = assist(Path(root).resolve(), files, result, entrypoint=entry,
-                                input_shapes=shapes, progress=progress, provider=discovery_assistant,
-                                use_cache=use_cache)
+                result = assist(
+                    Path(root).resolve(), files, result, entrypoint=entry,
+                    input_shapes=shapes,
+                    input_dtypes=example_batch.dtypes if example_batch is not None else dtypes,
+                    assistant=discovery_assistant,
+                    explicit_constructor=explicit_constructor,
+                    progress=progress,
+                    use_cache=use_cache,
+                )
             except AssistError as exc:
                 if is_tracker:
                     progress.fail('assist', detail=str(exc)[:120], ms=(time.perf_counter() - t_asst) * 1000)
                 reason = result.get('error') or 'Model discovery was incomplete'
-                label = {'local': 'Local ML', 'nemotron': 'Nemotron', 'hybrid': 'Hybrid'}.get(
+                label = {'local': 'Local ML', 'nemotron': 'Nemotron', 'ollama': 'Ollama', 'hybrid': 'Hybrid'}.get(
                     discovery_assistant, discovery_assistant)
                 raise ModelError(f'{reason}. {label} discovery: {exc}') from None
             if is_tracker:
@@ -183,6 +189,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 parts = [str(asst.get('provider', discovery_assistant))]
                 if asst.get('rounds'):
                     parts.append(f"{asst['rounds']} round(s)")
+                elif asst.get('attempts'):
+                    parts.append(f"{len(asst['attempts'])} attempt(s)")
                 if asst.get('cache_hit'):
                     parts.append('cached')
                 elif asst.get('repairs'):
@@ -221,7 +229,9 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 fac_s = explicit_model.get('factory')
                 disc_ep = f'{ep_s}:{fac_s}' if (isinstance(fac_s, str) and ':' not in ep_s) else ep_s
             disc_shapes = eff_shapes if eff_shapes is not None else explicit_model.get('input_shapes')
-            report = discover(disc_ep, disc_shapes)
+            report = discover(disc_ep, disc_shapes, dtypes=explicit_model.get('input_dtypes'), explicit_constructor=any(
+                key in explicit_model for key in ('factory_args', 'factory_args_json', 'factory_kwargs',
+                                                 'factory_kwargs_json', 'factory_config')))
             if report['ready'] and isinstance(report.get('model'), dict):
                 discovered = dict(report['model'])
                 if 'optimizer' in explicit_model and explicit_model['optimizer'] != discovered.get('optimizer'):
@@ -749,8 +759,8 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
     if progress_mode not in PROGRESS_MODES:
         raise ModelError(f"progress mode must be one of {', '.join(PROGRESS_MODES)}")
     source_inside_output = root.is_relative_to(out_dir)
-    # Dry runs stay read-only and never contact remote/Nemotron APIs.
-    if source_inside_output or (dry_run and discovery_assistant == 'nemotron'):
+    # Dry runs stay read-only and never contact remote/LLM APIs.
+    if source_inside_output or (dry_run and discovery_assistant in ('nemotron', 'ollama')):
         eff_assist = None
     elif dry_run and discovery_assistant == 'hybrid':
         eff_assist = 'local'

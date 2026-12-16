@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    from .kernels_arg_extreme import ARG_EXTREME_OPS, emit_arg_extreme
+    if op in ARG_EXTREME_OPS:
+        return emit_arg_extreme(op, inputs, output, attrs)
     if op in ("mse_partials", "mse_finish"):
         from .kernels_mse import emit_mse_reduction
         return emit_mse_reduction(op, inputs, output, attrs)
@@ -479,6 +482,12 @@ def prepare(plan):
             kernels[kernel.name] = kernel
     for name in backward.get("grad_parameters", {}):
         kernel = emit_kernel("sgd", [specs[name]]*2, specs[name])
+        kernels[kernel.name] = kernel
+    from .optimization import shortlist_sgd_expansions
+    from .kernels_selected_backward import emit_shortlist_sgd
+    for name, expansion in shortlist_sgd_expansions(plan).items():
+        kernel = emit_shortlist_sgd(expansion["kernel"], [specs[x] for x in expansion["inputs"]],
+                                    specs[expansion["output"]], specs[name])
         kernels[kernel.name] = kernel
     clip_norm = plan.get("clip_grad_norm")
     if clip_norm is not None:

@@ -24,10 +24,11 @@ from .discovery import _json_value
 from .discovery_context import build_repo_context
 from .discovery_policy import LocalDiscoveryPolicy
 from .optimizer import optimizer_options
+from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
 HARNESS_VERSION = "2.0"
-ASSIST_MODES = ("local", "nemotron", "hybrid")
+ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
     # Core
@@ -163,6 +164,7 @@ def validate_gate1_static_security(
     *,
     entrypoint_hint: str | None = None,
     input_shapes_hint: list[list[int]] | None = None,
+    input_dtypes_hint: list[str] | None = None,
 ) -> tuple[bool, str | None, dict | None]:
     """Gate 1: Strict allowlist, path containment, AST symbol existence, and hint consistency."""
     if proposal is None:
@@ -205,6 +207,10 @@ def validate_gate1_static_security(
         cfg["input_shapes"] = input_shapes_hint
     if "input_shapes" not in cfg:
         return False, "the response did not identify input shapes", None
+    if input_dtypes_hint is not None:
+        if cfg.get("input_dtypes", input_dtypes_hint) != input_dtypes_hint:
+            return False, "the proposed data types conflict with the supplied example batch", None
+        cfg["input_dtypes"] = list(input_dtypes_hint)
 
     # Validate factory_config class existence inside repo
     fc = cfg.get("factory_config")
@@ -276,8 +282,8 @@ def validate_gate2_config(cfg: dict) -> tuple[bool, str | None]:
             ):
                 return False, "i64 input_ranges require integer [lower, upper) bounds within [-2^31, 2^31]"
 
-    if cfg.get("math", "fp32") not in ("fp32", "f16_rne_f32_accum"):
-        return False, "model.math must be 'fp32' or 'f16_rne_f32_accum'"
+    if cfg.get("math", "fp32") not in MODEL_MATH_MODES:
+        return False, f"model.math must be one of {', '.join(MODEL_MATH_MODES)}"
     mode = cfg.get("mode", "inference")
     if mode not in ("inference", "training"):
         return False, "model.mode must be 'inference' or 'training'"
@@ -818,6 +824,7 @@ def _verify_through_gates(
     *,
     entrypoint_hint: str | None,
     input_shapes_hint: list[list[int]] | None,
+    input_dtypes_hint: list[str] | None = None,
     use_local_preflight: bool,
 ) -> tuple[bool, dict | None, str | None, dict, list[str], dict | None]:
     gates: dict[str, str] = {"static_security": "pending", "config_schema": "pending", "fx_preflight": "skipped"}
@@ -826,6 +833,7 @@ def _verify_through_gates(
     ok1, err1, cfg = validate_gate1_static_security(
         proposal, root, inspected_py,
         entrypoint_hint=entrypoint_hint, input_shapes_hint=input_shapes_hint,
+        input_dtypes_hint=input_dtypes_hint,
     )
     if not ok1 or cfg is None:
         gates["static_security"] = "failed"
@@ -855,6 +863,7 @@ def _verify_through_gates(
         ok1r, err1r, cfg_r = validate_gate1_static_security(
             repaired_cfg, root, inspected_py,
             entrypoint_hint=entrypoint_hint, input_shapes_hint=input_shapes_hint,
+            input_dtypes_hint=input_dtypes_hint,
         )
         ok2r, err2r = validate_gate2_config(cfg_r) if (ok1r and cfg_r is not None) else (False, err1r)
         if not (ok1r and ok2r and cfg_r is not None):
@@ -933,18 +942,26 @@ def discover_with_harness(
     provider: str = "nemotron",
     entrypoint: str | None = None,
     input_shapes: list[list[int]] | None = None,
+    input_dtypes: list[str] | None = None,
+    explicit_constructor: bool = False,
     progress=None,
     max_rounds: int = 3,
     use_local_preflight: bool = True,
     use_cache: bool = True,
     call_fn=None,
 ) -> dict:
-    """Resolve an incomplete model contract using Local ML, Nemotron, or Hybrid CEGIS."""
+    """Resolve an incomplete model contract using Local ML, Nemotron, Ollama, or Hybrid CEGIS."""
     from urllib.request import urlopen as stdlib_urlopen
     from . import discovery_assistant as da
 
     if provider not in ASSIST_MODES:
         raise da.AssistError(f"unsupported discovery assistant provider {provider!r} (expected one of {', '.join(ASSIST_MODES)})")
+    if provider == "ollama":
+        return da._assist_ollama_or_baseline(
+            root, files, report, entrypoint=entrypoint, input_shapes=input_shapes,
+            input_dtypes=input_dtypes, assistant="ollama", explicit_constructor=explicit_constructor,
+            progress=progress, baseline=False,
+        )
 
     root = Path(root).resolve()
     base_report = dict(report) if isinstance(report, dict) else {}
@@ -982,7 +999,7 @@ def discover_with_harness(
             ok_c, cfg_c, _, gates_c, _, _ = _verify_through_gates(
                 cached["model"], root, inspected_py, context,
                 entrypoint_hint=entrypoint, input_shapes_hint=input_shapes,
-                use_local_preflight=False,
+                input_dtypes_hint=input_dtypes, use_local_preflight=False,
             )
             if ok_c and cfg_c is not None:
                 assist_meta = dict(cached.get("assistance", {}))
@@ -1018,7 +1035,7 @@ def discover_with_harness(
             ok, cfg, err, gates, reps, fx = _verify_through_gates(
                 cand["model"], root, inspected_py, context,
                 entrypoint_hint=entrypoint, input_shapes_hint=input_shapes,
-                use_local_preflight=use_local_preflight,
+                input_dtypes_hint=input_dtypes, use_local_preflight=use_local_preflight,
             )
             all_repairs.extend(reps)
             if ok and cfg is not None:
@@ -1058,7 +1075,9 @@ def discover_with_harness(
         if local_result is not None:
             return local_result
         if provider == "local":
-            raise da.AssistError(local_err or "local model discovery failed")
+            err_obj = da.AssistError(local_err or "local model discovery failed", code="abstained" if (local_ranked and local_ranked.get("abstained")) else "validation")
+            err_obj.metrics = {"provider": "local_ml", "mode": provider, "elapsed_ms": (time.perf_counter() - t0) * 1000}
+            raise err_obj
 
     # Nemotron CEGIS phase (provider == "nemotron" or hybrid escalation)
     key = os.environ.get("NVIDIA_API_KEY")
@@ -1112,7 +1131,7 @@ def discover_with_harness(
         ok, cfg, err, gates, reps, fx = _verify_through_gates(
             proposal, root, inspected_py, context,
             entrypoint_hint=entrypoint, input_shapes_hint=input_shapes,
-            use_local_preflight=use_local_preflight,
+            input_dtypes_hint=input_dtypes, use_local_preflight=use_local_preflight,
         )
         all_repairs.extend(reps)
         if ok and cfg is not None:

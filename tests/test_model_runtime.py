@@ -199,6 +199,21 @@ def test_backward_rejects_user_mutation_of_saved_output(monkeypatch):
     runtime.close()
 
 
+def test_shortlist_sgd_deferral_checks_overlapping_parameter_views():
+    torch = pytest.importorskip("torch")
+    backing = torch.zeros(24)
+    runtime = Runtime.__new__(Runtime)
+    runtime._last = {"compact": backing[3:7], "gradient": backing[8:12]}
+    runtime._shortlist_sgd = {"weight": {"inputs": ["compact"], "output": "gradient"}}
+    runtime.weights = {"weight": backing[12:16], "other_weight": torch.zeros(4)}
+    assert runtime._deferred_shortlist_gradients() == {"gradient": None}
+    runtime.weights["other_weight"] = backing[1:5]
+    assert runtime._deferred_shortlist_gradients() is None
+    runtime.weights["other_weight"] = torch.zeros(4)
+    runtime.weights["weight"] = backing[11:15]
+    assert runtime._deferred_shortlist_gradients() is None
+
+
 def test_runtime_uses_guarded_liveness_slots_without_reallocating(monkeypatch):
     from openassembler.modelfront.optimization import optimize_plan
     p = plan()

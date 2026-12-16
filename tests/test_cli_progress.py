@@ -647,7 +647,7 @@ def test_repl_completions_for_progress_and_discovery_assistant():
     assert repl.completion_candidates("compile --progress r", "r", parser) == ["rich "]
 
     assist_all = repl.completion_candidates("compile --discovery-assistant ", "", parser)
-    assert set(assist_all) == {"local ", "nemotron ", "hybrid "}
+    assert set(assist_all) == {"local ", "nemotron ", "ollama ", "hybrid "}
     assert repl.completion_candidates("compile --discovery-assistant ne", "ne", parser) == ["nemotron "]
     assert repl.completion_candidates("compile --discovery-assistant hy", "hy", parser) == ["hybrid "]
 

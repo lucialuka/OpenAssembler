@@ -193,7 +193,7 @@ def profile_native_operators(torch, runtime, graph):
 
 
 def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_stages=False,
-                       compare_mse=False, compare_dx=False):
+                       compare_mse=False, compare_dx=False, compare_shortlist_sgd=False, reuse_storage=False):
     class Shortlist(torch.nn.Module):
         def __init__(self, depth, width):
             super().__init__()
@@ -211,7 +211,7 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_s
 
     cases = (CASES[0], CASES[1], CASES[4], CASES[6], (128, 4096, 770, 128),
              (512, 4096, 512, 512)) if shared else CASES[:7]
-    if compare_dx:
+    if compare_dx or compare_shortlist_sgd:
         cases += ((32, 4096, 128, 512),)
     for rows, width, depth, picks in cases:
         model = Shortlist(depth, width)
@@ -220,7 +220,7 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_s
         index[..., 1] = index[..., 0]
         target = torch.randn(rows, picks, device="cuda") / 8
         captured_plan = capture_model(model, (features, index))
-        plan = optimize_plan(captured_plan)
+        plan = optimize_plan(captured_plan, reuse_storage=reuse_storage)
         weights = extract_weights(model, plan)
         destination = root / f"model-{rows}-{width}-{depth}-{picks}"
         build_bundle(plan, weights, destination, cache=False, sass_listings=False)
@@ -252,27 +252,35 @@ def benchmark_training(torch, root, compare_inductor, *, shared=False, profile_s
                 checks[label] = {"first_step": True}
 
             other_native = None
-            if compare_mse or compare_dx:
+            if compare_mse or compare_dx or compare_shortlist_sgd:
                 if compare_mse:
                     previous_plan = dict(plan)
                     previous_plan.pop("mse_partials_for", None)
                     baseline = "oa_single_block_mse"
+                elif compare_shortlist_sgd:
+                    previous_plan = dict(plan)
+                    previous_plan.pop("shortlist_sgd", None)
+                    if reuse_storage:
+                        from openassembler.modelfront.optimization import storage_layout
+
+                        previous_plan["storage"] = storage_layout(previous_plan)
+                    baseline = "oa_separate_shortlist_sgd"
                 else:
                     from unittest.mock import patch
 
                     with patch("openassembler.modelfront.kernels_selected_backward.packed_shortlist_dx_policy", return_value=False):
-                        previous_plan = optimize_plan(captured_plan)
+                        previous_plan = optimize_plan(captured_plan, reuse_storage=reuse_storage)
                     baseline = "oa_scalar_shortlist_dx"
                 previous_path = destination.with_name(destination.name + "-" + baseline)
                 build_bundle(previous_plan, weights, previous_path, cache=False, sass_listings=False)
                 other_native = stack.enter_context(Runtime.load(previous_path))
                 other_step = native(other_native)
-                first_bitwise = 0 if compare_dx else 1
+                first_bitwise = 1 if compare_mse else 0
                 if compare_mse:
                     torch.testing.assert_close(other_step[0], expected[0], atol=0, rtol=2e-6)
                 for actual, reference in zip(other_step[first_bitwise:], expected[first_bitwise:]):
                     torch.testing.assert_close(actual.view(torch.int32), reference.view(torch.int32))
-                loss_check = "first_loss_bitwise" if compare_dx else "first_loss_within_tolerance"
+                loss_check = "first_loss_within_tolerance" if compare_mse else "first_loss_bitwise"
                 checks[baseline] = {loss_check: True, "first_derivatives_bitwise": True}
 
             runtime._graph_capable = False  # The timing harness captures the same boundary for all engines.
@@ -312,23 +320,28 @@ if __name__ == "__main__":
     native_baseline = parser.add_mutually_exclusive_group()
     native_baseline.add_argument("--compare-single-block-mse", action="store_true", help="Pair native SGD runs with the original MSE kernel")
     native_baseline.add_argument("--compare-scalar-shortlist-dx", action="store_true", help="Pair native SGD runs with the scalar shortlist derivative")
+    native_baseline.add_argument("--compare-separate-shortlist-sgd", action="store_true", help="Pair fused and separate expansion and SGD runs")
     parser.add_argument("--shared-index", action="store_true", help="Use a shared index vector")
+    parser.add_argument("--reuse-storage", action="store_true", help="Reuse native training buffers according to their lifetimes")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if (args.profile_stages or args.compare_single_block_mse or args.compare_scalar_shortlist_dx) and not args.sgd:
-        parser.error("stage profiling and native training baselines require --sgd")
-    if args.compare_scalar_shortlist_dx and not args.shared_index:
-        parser.error("the scalar shortlist derivative comparison requires --shared-index")
+    shared_baseline = args.compare_scalar_shortlist_dx or args.compare_separate_shortlist_sgd
+    if (args.profile_stages or args.compare_single_block_mse or shared_baseline or args.reuse_storage) and not args.sgd:
+        parser.error("stage profiling, buffer reuse and native training baselines require --sgd")
+    if shared_baseline and not args.shared_index:
+        parser.error("shortlist baselines require --shared-index")
     torch.manual_seed(14)
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     torch.backends.cuda.matmul.allow_tf32 = False
     report = {"device": torch.cuda.get_device_name(), "torch": torch.__version__,
-              "samples": SAMPLES, "repeats": REPEATS, "includes_sgd_update": args.sgd, "results": []}
+              "samples": SAMPLES, "repeats": REPEATS, "includes_sgd_update": args.sgd,
+              "reuse_storage": args.reuse_storage, "results": []}
     suite = partial(benchmark_training if args.sgd else benchmark, shared=args.shared_index)
     if args.sgd:
         suite = partial(suite, profile_stages=args.profile_stages, compare_mse=args.compare_single_block_mse,
-                        compare_dx=args.compare_scalar_shortlist_dx)
+                        compare_dx=args.compare_scalar_shortlist_dx, compare_shortlist_sgd=args.compare_separate_shortlist_sgd,
+                        reuse_storage=args.reuse_storage)
     with tempfile.TemporaryDirectory(prefix="oa-shortlist-backward-") as directory:
         for row in suite(torch, Path(directory), args.inductor):
             report["results"].append(row)

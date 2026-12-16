@@ -77,6 +77,19 @@ def _shape(value):
             and math.prod(value) <= 2**28)
 
 
+def _apply_model_policy(model, hints):
+    model.update(math="fp32", mode=hints["mode"])
+    if hints["mode"] == "training" or hints["loss"] != "mse":
+        model["loss"] = hints["loss"]
+    for key in ("ignore_index", "label_smoothing", "output_key", "output_index", "optimizer",
+                "learning_rate", "weight_decay", "momentum", "beta1", "beta2", "epsilon",
+                "lr_schedule", "dropout", "autograd_functions", "prepare", "clip_grad_norm"):
+        if hints.get(key) is not None:
+            model[key] = hints[key]
+    if hints.get("allow_inplace"):
+        model["allow_inplace"] = True
+
+
 def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None) -> dict:
     """Return a JSON report with an optional inferred ``model`` configuration."""
     from openassembler import project
@@ -185,11 +198,19 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
             return _Tensor(tuple(dims)) if _shape(dims) else _UNKNOWN
         key = local_key(rel, node.func)
         if key in candidates:
-            args = [value(rel, arg, env) for arg in node.args]
+            args = []
+            for arg in node.args:
+                if isinstance(arg, ast.Starred):
+                    expanded = value(rel, arg.value, env)
+                    if not isinstance(expanded, list):
+                        return _UNKNOWN
+                    args.extend(expanded)
+                else:
+                    args.append(value(rel, arg, env))
             kwargs = {kw.arg: value(rel, kw.value, env) for kw in node.keywords if kw.arg}
             if (all(kw.arg for kw in node.keywords) and _json_value(args) and _json_value(kwargs)):
                 return _Instance(key, args, kwargs)
-        target = env.get(_dotted(node.func), _UNKNOWN)
+        target = value(rel, node.func, env) if isinstance(node.func, ast.Call) else env.get(_dotted(node.func), _UNKNOWN)
         if isinstance(target, _Instance):
             inputs = [value(rel, arg, env) for arg in node.args]
             if inputs and not node.keywords and all(isinstance(item, _Tensor) for item in inputs):
@@ -543,6 +564,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         "clip_grad_norm": None,
     }
     observed_tensors: dict[str, list[tuple[str, list[int], list[int]]]] = {}
+    tensor_evidence: list[dict] = []
     model_instances: list[dict] = []
     call_observations: list[dict] = []
     unusable_model_calls: set[tuple[str, str]] = set()
@@ -1088,6 +1110,57 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             cur = cur.func.value
         return cur
 
+    def _model_from_call(rel, expr, env):
+        ctor_node = _unwrap_model_call(expr)
+        mkey = local_key(rel, ctor_node.func) if isinstance(ctor_node, ast.Call) else ("", "")
+        if mkey not in candidates:
+            return False, None
+        f_args = []
+        f_kwargs = {}
+        f_config = None
+        valid_simple = True
+        for arg in ctor_node.args:
+            ev = _config_from_call(rel, arg, env) if isinstance(arg, ast.Call) else _eval_static(rel, arg, env, canonical)
+            if isinstance(ev, dict) and "__config_class__" in ev:
+                f_config = {
+                    "module": ev["__config_module__"],
+                    "class": ev["__config_class__"],
+                    "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
+                }
+            elif ev is not None and ev is not _UNKNOWN and _json_value(ev):
+                f_args.append(ev)
+            elif ev is None:
+                f_args.append(None)
+            else:
+                valid_simple = False
+        for kw in ctor_node.keywords:
+            if not kw.arg:
+                valid_simple = False
+                continue
+            ev = _config_from_call(rel, kw.value, env) if isinstance(kw.value, ast.Call) else _eval_static(rel, kw.value, env, canonical)
+            if isinstance(ev, dict) and "__config_class__" in ev:
+                f_config = {
+                    "module": ev["__config_module__"],
+                    "class": ev["__config_class__"],
+                    "as_kwarg": kw.arg,
+                    "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
+                }
+            elif ev is not _UNKNOWN and _json_value(ev):
+                f_kwargs[kw.arg] = ev
+            else:
+                valid_simple = False
+        if valid_simple or f_config is not None:
+            return True, {
+                "__model_key__": mkey,
+                "entrypoint": mkey[0],
+                "factory": mkey[1],
+                "factory_args": f_args,
+                "factory_kwargs": f_kwargs,
+                "factory_config": f_config,
+            }
+        unusable_model_calls.add(mkey)
+        return True, None
+
     # Scan module-level & function-level statements in order per file for train/eval scaffolding.
     def _scan_stmts(rel, stmts, env):
         env = dict(env)
@@ -1152,60 +1225,18 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                         if tinfo is not None:
                             env[tname] = {"__tensor__": tinfo}
                             observed_tensors.setdefault(tname, []).append(tinfo)
+                            if len(tensor_evidence) < 64:
+                                dtype, shape, bounds = tinfo
+                                tensor_evidence.append(dict(entrypoint=rel, line=node.lineno, name=tname,
+                                                            shape=shape, dtype=dtype, bounds=bounds))
                             if tname == "example_input":
                                 scaffold_examples.setdefault(rel, []).append([tinfo])
                             continue
-                        # Model instantiation `model = GPT(cfg)` or `DictModel(cfg).to("cpu")` or `Net(width=12)`
-                        ctor_node = _unwrap_model_call(val_node)
-                        mkey = local_key(rel, ctor_node.func) if isinstance(ctor_node, ast.Call) else ("", "")
-                        if mkey in candidates:
-                            f_args = []
-                            f_kwargs = {}
-                            f_config = None
-                            valid_simple = True
-                            for arg in ctor_node.args:
-                                ev = _config_from_call(rel, arg, env) if isinstance(arg, ast.Call) else _eval_static(rel, arg, env, canonical)
-                                if isinstance(ev, dict) and "__config_class__" in ev:
-                                    f_config = {
-                                        "module": ev["__config_module__"],
-                                        "class": ev["__config_class__"],
-                                        "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
-                                    }
-                                elif ev is not None and ev is not _UNKNOWN and _json_value(ev):
-                                    f_args.append(ev)
-                                elif ev is None:
-                                    f_args.append(None)
-                                else:
-                                    valid_simple = False
-                            for kw in ctor_node.keywords:
-                                if not kw.arg:
-                                    valid_simple = False
-                                    continue
-                                ev = _config_from_call(rel, kw.value, env) if isinstance(kw.value, ast.Call) else _eval_static(rel, kw.value, env, canonical)
-                                if isinstance(ev, dict) and "__config_class__" in ev:
-                                    f_config = {
-                                        "module": ev["__config_module__"],
-                                        "class": ev["__config_class__"],
-                                        "as_kwarg": kw.arg,
-                                        "kwargs": {k: v for k, v in ev.items() if not k.startswith("__config_") and v is not None},
-                                    }
-                                elif ev is not _UNKNOWN and _json_value(ev):
-                                    f_kwargs[kw.arg] = ev
-                                else:
-                                    valid_simple = False
-                            if valid_simple or f_config is not None:
-                                inst_rec = {
-                                    "__model_key__": mkey,
-                                    "entrypoint": mkey[0],
-                                    "factory": mkey[1],
-                                    "factory_args": f_args,
-                                    "factory_kwargs": f_kwargs,
-                                    "factory_config": f_config,
-                                }
-                                env[tname] = inst_rec
-                                model_instances.append(inst_rec)
-                                continue
-                            unusable_model_calls.add(mkey)
+                        is_ctor, inst = _model_from_call(rel, val_node, env)
+                        if is_ctor:
+                            if inst is not None:
+                                env[tname] = inst
+                                model_instances.append(inst)
                             continue
                         # `out = model(...)`
                         _inspect_expr(rel, val_node, env)
@@ -1389,47 +1420,50 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                         _scan_stmts(h_rel, hnode.body, h_env)
                     finally:
                         _active_helpers.discard(hkey)
-            if isinstance(fn, ast.Name) and fn.id in env:
-                inst = env[fn.id]
-                if isinstance(inst, dict) and "__model_key__" in inst:
-                    opt_targets = _forward_optional_targets(inst["__model_key__"])
-                    fwd_params = _forward_params(inst["__model_key__"])
-                    arg_tensors = []
-                    all_ok = True
-                    for idx_a, a in enumerate(sub.args):
-                        pname = fwd_params[idx_a] if idx_a < len(fwd_params) else None
-                        if pname in opt_targets:
-                            continue
-                        if isinstance(a, ast.Name) and (a.id in opt_targets or a.id in ("targets", "target", "labels", "label")):
-                            continue
-                        tinfo = _resolve_tensor_expr(rel, a, env)
-                        if tinfo is not None:
-                            arg_tensors.append(tinfo)
-                        else:
-                            all_ok = False
-                    kw_entries = []
-                    for kw in sub.keywords:
-                        if not kw.arg or kw.arg in opt_targets or kw.arg in ("targets", "target", "labels", "label"):
-                            continue
-                        tinfo = _resolve_tensor_expr(rel, kw.value, env)
-                        if tinfo is not None:
-                            pos_idx = fwd_params.index(kw.arg) if kw.arg in fwd_params else len(fwd_params) + len(kw_entries)
-                            kw_entries.append((pos_idx, tinfo))
-                        else:
-                            all_ok = False
-                    kw_entries.sort(key=lambda item: item[0])
-                    arg_tensors.extend(t for _, t in kw_entries)
-                    if arg_tensors and all_ok:
-                        call_observations.append({
-                            "entrypoint": inst["entrypoint"],
-                            "factory": inst["factory"],
-                            "factory_args": inst["factory_args"],
-                            "factory_kwargs": inst["factory_kwargs"],
-                            "factory_config": inst["factory_config"],
-                            "inputs": arg_tensors,
-                        })
-                    elif not all_ok:
-                        unusable_model_calls.add(inst["__model_key__"])
+            inst = None
+            if isinstance(fn, ast.Call):
+                _, inst = _model_from_call(rel, fn, env)
+            elif isinstance(fn, ast.Name):
+                inst = env.get(fn.id)
+            if isinstance(inst, dict) and "__model_key__" in inst:
+                opt_targets = _forward_optional_targets(inst["__model_key__"])
+                fwd_params = _forward_params(inst["__model_key__"])
+                arg_tensors = []
+                all_ok = True
+                for idx_a, a in enumerate(sub.args):
+                    pname = fwd_params[idx_a] if idx_a < len(fwd_params) else None
+                    if pname in opt_targets:
+                        continue
+                    if isinstance(a, ast.Name) and (a.id in opt_targets or a.id in ("targets", "target", "labels", "label")):
+                        continue
+                    tinfo = _resolve_tensor_expr(rel, a, env)
+                    if tinfo is not None:
+                        arg_tensors.append(tinfo)
+                    else:
+                        all_ok = False
+                kw_entries = []
+                for kw in sub.keywords:
+                    if not kw.arg or kw.arg in opt_targets or kw.arg in ("targets", "target", "labels", "label"):
+                        continue
+                    tinfo = _resolve_tensor_expr(rel, kw.value, env)
+                    if tinfo is not None:
+                        pos_idx = fwd_params.index(kw.arg) if kw.arg in fwd_params else len(fwd_params) + len(kw_entries)
+                        kw_entries.append((pos_idx, tinfo))
+                    else:
+                        all_ok = False
+                kw_entries.sort(key=lambda item: item[0])
+                arg_tensors.extend(t for _, t in kw_entries)
+                if arg_tensors and all_ok:
+                    call_observations.append({
+                        "entrypoint": inst["entrypoint"],
+                        "factory": inst["factory"],
+                        "factory_args": inst["factory_args"],
+                        "factory_kwargs": inst["factory_kwargs"],
+                        "factory_config": inst["factory_config"],
+                        "inputs": arg_tensors,
+                    })
+                elif not all_ok:
+                    unusable_model_calls.add(inst["__model_key__"])
 
     for rel, unit in units.items():
         _scan_stmts(rel, unit["tree"].body, global_cfg_env)
@@ -1672,8 +1706,6 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
             "entrypoint": chosen["entrypoint"],
             "factory": chosen["factory"],
             "input_shapes": sc_shapes,
-            "math": "fp32",
-            "mode": hints["mode"],
         }
         if chosen.get("factory_args"):
             model_config["factory_args"] = chosen["factory_args"]
@@ -1684,16 +1716,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         if any(d != "f32" for d in sc_dtypes):
             model_config["input_dtypes"] = sc_dtypes
             model_config["input_ranges"] = sc_ranges
-        if hints["mode"] == "training" or hints["loss"] != "mse":
-            model_config["loss"] = hints["loss"]
-        for opt_k in ("ignore_index", "label_smoothing", "output_key", "output_index",
-                      "optimizer", "learning_rate", "weight_decay", "momentum",
-                      "beta1", "beta2", "epsilon", "lr_schedule", "dropout",
-                      "autograd_functions", "prepare", "clip_grad_norm"):
-            if hints.get(opt_k) is not None:
-                model_config[opt_k] = hints[opt_k]
-        if hints.get("allow_inplace"):
-            model_config["allow_inplace"] = True
+        _apply_model_policy(model_config, hints)
 
     scaffolding = {
         **hints,
@@ -1706,6 +1729,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         "input_shapes": sc_shapes,
         "input_dtypes": sc_dtypes,
         "input_ranges": sc_ranges,
+        "tensor_evidence": tensor_evidence,
         "shape_hints": shape_hints,
         "adam_zero_grad_bias_warnings": adam_warnings,
         "model_config": model_config,
