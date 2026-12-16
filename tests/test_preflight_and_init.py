@@ -399,3 +399,109 @@ example_input = torch.randn(3, 3)
 """)
     assert main(["inspect", str(tmp_path), "--preflight"]) == 1
     assert "inv" in capsys.readouterr().out.split("FX error:")[-1]
+
+
+@pytest.mark.parametrize("case_name", ["02_cnn_image_classifier", "05_layers_and_masks"])
+def test_init_and_inspect_preflight_with_local_discovery_assistant_on_testcases(
+    tmp_path, monkeypatch, capsys, case_name
+):
+    from pathlib import Path
+    import shutil
+
+    pytest.importorskip("torch")
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setenv("OPENASSEMBLER_DISCOVERY_CACHE", "0")
+
+    src_case = Path(__file__).resolve().parent.parent / "testcases" / case_name
+    dst = tmp_path / case_name
+    shutil.copytree(src_case, dst)
+    (dst / "openassembler.toml").unlink()
+
+    # 1. Default static inspect stays static, reports not ready, and keeps --json stderr empty
+    assert main(["inspect", str(dst), "--json"]) == 1
+    static_cap = capsys.readouterr()
+    assert static_cap.err == ""
+    static_rep = json.loads(static_cap.out)
+    assert static_rep["ready_for_capture_or_compilation"] is False
+
+    # 2. inspect --preflight --discovery-assistant local --json resolves & passes live FX preflight with empty stderr
+    assert main(["inspect", str(dst), "--preflight", "--discovery-assistant", "local", "--json"]) == 0
+    json_cap = capsys.readouterr()
+    assert json_cap.err == ""
+    rep = json.loads(json_cap.out)
+    assert rep["frontend"] == "model"
+    assert rep["ready_for_capture_or_compilation"] is True
+    assert rep["model_discovery"]["assistance"]["provider"] == "local_ml"
+    assert rep["preflight"]["fx_preflight"]["status"] == "ok"
+    assert rep["preflight"]["fx_preflight"]["ok"] is True
+
+    # 3. Human-readable inspect --preflight --discovery-assistant local preserves tokens & shows provenance
+    assert main(["inspect", str(dst), "--preflight", "--discovery-assistant", "local"]) == 0
+    text_cap = capsys.readouterr()
+    assert "model frontend" in text_cap.out
+    assert "assisted contract:" in text_cap.out
+    assert "discovery assistance:" in text_cap.out
+    assert "preflight:" in text_cap.out
+    assert "fx_preflight: ok" in text_cap.out
+    assert "next:" in text_cap.out
+    assert "▄" not in text_cap.out + text_cap.err
+
+    # 4. init --discovery-assistant local writes an editable openassembler.toml that roundtrips via load_config
+    assert main(["init", str(dst), "--discovery-assistant", "local"]) == 0
+    init_cap = capsys.readouterr()
+    assert "wrote" in init_cap.out
+    assert "discovery assistance:" in init_cap.out
+    assert "▄" not in init_cap.out + init_cap.err
+    toml_path = dst / "openassembler.toml"
+    assert toml_path.is_file()
+    parsed = tomllib.loads(toml_path.read_text())["model"]
+    assert parsed["entrypoint"] == "model.py"
+    cfg = load_config(dst)
+    assert cfg["entrypoint"] == "model.py"
+    assert cfg["input_shapes"]
+    if case_name == "05_layers_and_masks":
+        assert cfg["input_dtypes"] == ["f32", "bool"]
+    else:
+        assert cfg["mode"] == "training"
+        assert cfg["loss"] == "cross_entropy"
+
+
+def test_inspect_preflight_and_init_custom_ops_testcase_04_without_nvcc(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    import shutil
+
+    pytest.importorskip("torch")
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setenv("OPENASSEMBLER_DISCOVERY_CACHE", "0")
+
+    src_case = Path(__file__).resolve().parent.parent / "testcases" / "04_custom_kernels_in_model"
+    dst = tmp_path / "04_custom_kernels_in_model"
+    shutil.copytree(src_case, dst)
+    (dst / "openassembler.toml").unlink()
+
+    # 1. inspect --preflight --discovery-assistant local --json exits 0 with empty stderr
+    assert main(["inspect", str(dst), "--preflight", "--discovery-assistant", "local", "--json"]) == 0
+    json_cap = capsys.readouterr()
+    assert json_cap.err == ""
+    rep = json.loads(json_cap.out)
+    assert rep["ready_for_capture_or_compilation"] is True
+    assert rep["model_discovery"]["assistance"]["provider"] == "local_ml"
+    fx = rep["preflight"]["fx_preflight"]
+    assert fx["ok"] is True
+    assert fx["status"] in ("ok", "ok_without_nvcc")
+
+    # 2. Human-readable output exits 0 and surfaces custom_ops=swiglu on assisted contract line
+    assert main(["inspect", str(dst), "--preflight", "--discovery-assistant", "local"]) == 0
+    text_cap = capsys.readouterr()
+    assert "assisted contract:" in text_cap.out
+    assert "custom_ops=swiglu" in text_cap.out
+    assert "fx_preflight: ok" in text_cap.out
+    assert "▄" not in text_cap.out + text_cap.err
+
+    # 3. init --discovery-assistant local writes openassembler.toml with [[model.custom_ops]]
+    assert main(["init", str(dst), "--discovery-assistant", "local"]) == 0
+    init_cap = capsys.readouterr()
+    assert "▄" not in init_cap.out + init_cap.err
+    parsed = tomllib.loads((dst / "openassembler.toml").read_text())["model"]
+    assert parsed["custom_ops"]
+    assert load_config(dst)["custom_ops"]

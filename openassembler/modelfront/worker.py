@@ -691,9 +691,18 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
 
 
 def process(request: dict) -> dict:
-    def stage(message):
+    active_stage: tuple[str, str, float] | None = None
+
+    def emit(stage_id: str, label: str, state: str = 'running', *,
+             detail: str | None = None, ms: float | None = None) -> None:
+        nonlocal active_stage
+        if state == 'running':
+            active_stage = (stage_id, label, time.perf_counter())
+        elif active_stage is not None and active_stage[0] == stage_id:
+            active_stage = None
         if request.get('progress'):
-            print(f'[openassembler] {message}', file=sys.stderr, flush=True)
+            from openassembler.ui.progress import emit_worker_stage
+            emit_worker_stage(stage_id, label, state, detail=detail, ms=ms)
 
     try:
         config = request['config']
@@ -705,36 +714,82 @@ def process(request: dict) -> dict:
             from .graph import preflight_model_graph
             source = Path(request['source_root'])
             with _cpu_capture():
-                return preflight_model_graph(
-                    _model(source, config), _batch_inputs(batches[0]) if batches else _examples(config),
-                    math_mode=config['math'], source_root=source, seed=config['seed'],
+                model = _model(source, config)
+                example_inputs = _batch_inputs(batches[0]) if batches else _examples(config)
+                result = preflight_model_graph(
+                    model, example_inputs,
+                    math_mode=config.get('math', 'fp32'), source_root=source, seed=config.get('seed', 7),
                     output_key=config.get('output_key'), output_index=config.get('output_index'),
-                    allow_inplace=config['allow_inplace'], dropout=config['dropout'],
+                    allow_inplace=config.get('allow_inplace', False), dropout=config.get('dropout', 'error'),
                     autograd_functions=config.get('autograd_functions', 'error'),
-                    optimizer_name=config['optimizer_policy']['name'],
+                    optimizer_name=config.get('optimizer_policy', {'name': 'sgd'})['name'],
                 )
+                if request.get('check_training') and config.get('mode') == 'training' and result.get('ok'):
+                    from .graph import ModelGraphError, capture_model
+                    try:
+                        plan = capture_model(
+                            model, example_inputs,
+                            math_mode=config.get('math', 'fp32'), source_root=source,
+                            seed=config.get('seed', 7),
+                            output_key=config.get('output_key'), output_index=config.get('output_index'),
+                            allow_inplace=config.get('allow_inplace', False),
+                            dropout=config.get('dropout', 'error'),
+                        )
+                        _check_training_contract(plan, config)
+                        if config.get('loss', 'mse') != 'mse':
+                            plan['loss'] = config['loss']
+                        if config.get('ignore_index') is not None:
+                            plan['ignore_index'] = config['ignore_index']
+                        loss_name = plan.get('loss_output') or (plan['outputs'][0] if len(plan['outputs']) == 1 else None)
+                        if loss_name is None:
+                            raise ValueError('training requires a single model output or output_key/output_index selection')
+                        out_buf = plan['buffers'][loss_name]
+                        if out_buf.get('dtype', 'f32') != 'f32':
+                            raise ValueError(f"training loss requires an FP32 output tensor, got {out_buf.get('dtype')}")
+                        if config.get('loss') == 'cross_entropy' and not out_buf.get('shape'):
+                            raise ValueError('cross-entropy training requires a model output with a class dimension')
+                        _check_example_targets(batches, plan, config)
+                    except (ValueError, ModelGraphError) as exc:
+                        result['errors'].append(str(exc))
+                        result['ok'] = False
+                return result
         with tempfile.TemporaryDirectory(prefix='oa-native-model-worker-') as d:
             root = Path(d)
             output = root / 'output'
             if request['action'] == 'compile':
-                stage('Unpacking repository sources on the build worker')
                 worker_started = time.perf_counter()
+                emit('unpack', 'Unpacking repository sources on build worker', 'running')
+                started = time.perf_counter()
                 source = root / 'source'
                 blob = base64.b64decode(request['source'], validate=True)
                 unpack(blob, source)
-                unpack_ms = (time.perf_counter()-worker_started)*1000
+                unpack_ms = (time.perf_counter()-started)*1000
+                unpacked_files = sum(1 for p in source.rglob('*') if p.is_file())
+                emit('unpack', 'Unpacking repository sources on build worker', 'done',
+                     detail=f'{unpacked_files} file(s)', ms=unpack_ms)
                 from openassembler.modelfront.graph import capture_model, extract_weights
                 from openassembler.modelfront.kernels import build_bundle
+                factory_ref = f"{config['entrypoint']}:{config['factory']}"
+                emit('factory', 'Constructing model on CPU', 'running', detail=factory_ref)
                 started = time.perf_counter()
-                stage('Constructing the model on CPU')
                 model = _model(source, config)
                 factory_ms = (time.perf_counter()-started)*1000
+                params = list(model.parameters())
+                param_elems = sum(p.numel() for p in params)
+                emit('factory', 'Constructing model on CPU', 'done',
+                     detail=f'{factory_ref} · {len(params)} params ({param_elems:,} elems)', ms=factory_ms)
+                shapes = config['input_shapes']
+                dtypes = config.get('input_dtypes', ['f32'] * len(shapes))
+                dtype_label = ', '.join(dtypes) if len(set(dtypes)) > 1 else (dtypes[0] if dtypes else 'f32')
+                input_detail = f'{shapes} {dtype_label}' + (f' ({len(batches)} batch(es))' if batches else '')
+                emit('inputs', 'Identifying & preparing typed input tensors', 'running', detail=input_detail)
                 started = time.perf_counter()
-                stage('Preparing tensors with the declared shapes and data types')
                 examples = _batch_inputs(batches[0]) if batches else _examples(config)
                 examples_ms = (time.perf_counter()-started)*1000
+                emit('inputs', 'Identifying & preparing typed input tensors', 'done',
+                     detail=input_detail, ms=examples_ms)
+                emit('capture', 'Capturing FX graph & deriving gradients', 'running', detail=config['mode'])
                 started = time.perf_counter()
-                stage('Capturing the model graph and deriving gradients')
                 with _cpu_capture():
                     plan = capture_model(
                         model,
@@ -756,21 +811,36 @@ def process(request: dict) -> dict:
                 if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
                 if config.get('clip_grad_norm') is not None:plan['clip_grad_norm']=float(config['clip_grad_norm'])
                 _check_example_targets(batches, plan, config)
+                emit('capture', 'Capturing FX graph & deriving gradients', 'done',
+                     detail=f"{len(plan.get('steps', []))} ops · {len(plan.get('parameters', []))} params · {config['mode']}",
+                     ms=capture_ms)
                 from .optimization import optimize_plan
+                emit('plan', 'Planning graph storage & kernel schedule', 'running')
                 started = time.perf_counter()
-                stage('Planning graph storage and kernel execution')
                 plan = optimize_plan(plan, storage_views=config.get('storage_views', True),
                                      reuse_storage=config.get('reuse_storage', False))
                 if config.get('tensor_packing','separate') != 'separate':
                     plan['tensor_packing'] = config['tensor_packing']
                 planning_ms = (time.perf_counter()-started)*1000
+                emit('plan', 'Planning graph storage & kernel schedule', 'done',
+                     detail=f"{len(plan.get('steps', []))} steps · {len(plan.get('buffers', {}))} buffers",
+                     ms=planning_ms)
+                emit('codegen', 'Assembling native SM80 A100 kernels', 'running')
                 started = time.perf_counter()
-                stage('Building or reusing native A100 kernels')
                 cache_dir=__import__('os').environ.get('OPENASSEMBLER_MODEL_CACHE')
-                build_bundle(plan,extract_weights(model, plan),output,
-                             sass_listings=config.get('sass_listings', True),cache_dir=cache_dir)
+                ledger = build_bundle(plan,extract_weights(model, plan),output,
+                                      sass_listings=config.get('sass_listings', True),cache_dir=cache_dir)
                 cache_result=json.loads((output/'model-cache-result.json').read_text()) if (output/'model-cache-result.json').is_file() else {'hit':False}
                 bundle_ms = (time.perf_counter()-started)*1000
+                cache_label = 'cache hit' if cache_result.get('hit') else 'cache miss'
+                if isinstance(ledger, dict):
+                    kernel_count = (len(ledger.get('kernels', {}))
+                                    + len(ledger.get('tensor_kernels', {}))
+                                    + len(ledger.get('custom_kernels', {})))
+                else:
+                    kernel_count = len(plan.get('steps', []))
+                emit('codegen', 'Assembling native SM80 A100 kernels', 'done',
+                     detail=f'{cache_label} · {kernel_count} kernel(s)', ms=bundle_ms)
                 started = time.perf_counter()
                 (output / 'model-source.zip').write_bytes(blob)
                 (output / 'model.json').write_text(json.dumps({'schema': 1, 'backend': 'openassembler',
@@ -784,9 +854,10 @@ def process(request: dict) -> dict:
                 started = time.perf_counter()
                 native = native_candidates(source, output)
                 discovery_ms = (time.perf_counter()-started)*1000
-                started = time.perf_counter()
                 if native:
-                    stage('Compiling repository CUDA, PTX and Python kernels')
+                    emit('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels', 'running',
+                         detail=f'{len(native)} source file(s)')
+                    started = time.perf_counter()
                     from openassembler.build import Options, compile_paths
                     compiled = compile_paths(source, output / 'repository-native',
                                              Options(fallback=None, verify=bool(request.get('verify'))))
@@ -798,16 +869,34 @@ def process(request: dict) -> dict:
                         manifest = json.loads(manifest_path.read_text())
                         manifest['root'] = request['source_root']
                         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-                repository_build_ms = (time.perf_counter()-started)*1000
-                started = time.perf_counter()
+                    repository_build_ms = (time.perf_counter()-started)*1000
+                    emit('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels', 'done',
+                         detail=f'{len(native)} source file(s)', ms=repository_build_ms)
+                else:
+                    repository_build_ms = 0.0
+                    emit('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels', 'skipped',
+                         detail='no standalone repository kernels')
                 if request.get('verify'):
-                    stage('Verifying A100 execution against the CPU reference')
-                report = _run(output, config, True, source, batches=batches) if request.get('verify') else {
-                    'passed': True, 'verified': False, 'backend': 'openassembler',
-                    'native_kernels': len(plan['steps']), 'source_native_files': len(native),
-                    'input_source': 'example_batches' if batches else 'synthetic',
-                    'example_batch_count': len(batches)}
-                validation_ms = (time.perf_counter()-started)*1000
+                    emit('verify', 'Verifying A100 execution vs CPU reference', 'running',
+                         detail=f"{config['steps']} step(s)")
+                    started = time.perf_counter()
+                    report = _run(output, config, True, source, batches=batches)
+                    validation_ms = (time.perf_counter()-started)*1000
+                    checks = report.get('checks', [])
+                    passed_checks = sum(1 for c in checks if c.get('passed', True))
+                    emit('verify', 'Verifying A100 execution vs CPU reference',
+                         'done' if report.get('passed', True) else 'failed',
+                         detail=f'{passed_checks}/{len(checks)} check(s) passed', ms=validation_ms)
+                else:
+                    started = time.perf_counter()
+                    report = {
+                        'passed': True, 'verified': False, 'backend': 'openassembler',
+                        'native_kernels': len(plan['steps']), 'source_native_files': len(native),
+                        'input_source': 'example_batches' if batches else 'synthetic',
+                        'example_batch_count': len(batches)}
+                    validation_ms = (time.perf_counter()-started)*1000
+                    emit('verify', 'Verifying A100 execution vs CPU reference', 'skipped',
+                         detail='--verify not requested')
                 report['compile_stage_ms'] = {'source_unpack': unpack_ms, 'cpu_factory': factory_ms,
                     'cpu_examples': examples_ms, 'cpu_capture_autodiff': capture_ms,
                     'storage_planning': planning_ms, 'native_bundle_and_weights': bundle_ms,
@@ -818,16 +907,26 @@ def process(request: dict) -> dict:
                     report['notes'] = [*list(plan['notes']), *list(report.get('notes', []))]
                 report['compile_stage_scope'] = 'non-overlapping worker-local phases; validation includes GPU work only when requested; excludes request transport, remote startup/wait, final report/archive publication; cache and source timings are nested inside native_bundle_and_weights'
                 report['model_bundle_cache']={key:value for key,value in cache_result.items() if key!='native_ledger'}
-                stage('Packaging the model and build report')
+                emit('package', 'Packaging model bundle & build report', 'running')
+                pkg_started = time.perf_counter()
                 (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))
                 files = {p.relative_to(output).as_posix(): p.read_bytes() for p in output.rglob('*')
                          if p.is_file() and p.name != 'writer.lock'}
-                return {'artifacts': base64.b64encode(pack(files)).decode(), 'report': report}
+                packed = base64.b64encode(pack(files)).decode()
+                emit('package', 'Packaging model bundle & build report', 'done',
+                     detail=f'{len(files)} artifact(s)', ms=(time.perf_counter()-pkg_started)*1000)
+                return {'artifacts': packed, 'report': report}
             if request['action'] == 'run':
                 unpack(base64.b64decode(request['artifacts'], validate=True), output)
                 return {'report': _run(output, config, bool(request.get('verify')), batches=batches)}
             raise ValueError('unknown native model request')
     except Exception as exc:
+        if active_stage is not None and request.get('progress'):
+            sid, slabel, sstart = active_stage
+            from openassembler.ui.progress import emit_worker_stage
+            brief = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+            emit_worker_stage(sid, slabel, 'failed', detail=brief,
+                              ms=(time.perf_counter() - sstart) * 1000)
         traceback.print_exc()
         return {'error': f'native model {request.get("action", "request")} failed: {type(exc).__name__}: {exc}'}
 

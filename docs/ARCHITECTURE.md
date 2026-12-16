@@ -45,6 +45,60 @@ plan. Operators and Python constructs that need further compiler support should
 keep source diagnostics that point back to the user's model.
 [Coverage gates](STATUS.md#what-needs-to-close-for-sm80-repository-use)
 
+### Assisted discovery harness & live stage pipeline
+
+When zero-TOML static discovery (`modelfront/discovery.py`) cannot uniquely establish a `[model]` contract, opt-in `--discovery-assistant {local,nemotron,hybrid}` invokes a pure-stdlib compiler-grounded CEGIS pipeline strictly at the frontend contract boundary—with **zero impact on SM80 code generation, ELF cubins, or CUDA runtime hot paths**:
+
+```text
+  Repository source tree
+          │
+          ▼
+  [1] Deterministic Discovery (modelfront/discovery.py)
+          │  ready ──────────────────────────────────────────────────────┐
+          │  incomplete + --discovery-assistant {local,nemotron,hybrid}  │
+          ▼                                                              │
+  [2] AST Context Compiler (modelfront/discovery_context.py)             │
+      • Pure stdlib static AST (zero user code execution)                │
+      • Secret/binary/symlink filter; repo map + symbol/config/op index  │
+      • Head + Tail + Symbol-Span excerpts (up to 12 .py files × 10 KB)  │
+          │                                                              │
+          ├──────────────────────────┐                                   │
+          ▼ (local / hybrid first)   ▼ (nemotron / hybrid escalation)    │
+  [3a] Method 1: Local ML/RL     [3b] Method 2: NVIDIA Nemotron          │
+       Policy (discovery_policy)      (33-field allowlist, <think>/fence │
+       • 20 AST/config features        parser, client-only API key)      │
+       • Calibrated sigmoid +             ▲                              │
+         abstention (0.62 / 0.12)         │ counterexample (≤3 rounds)   │
+          │                               │                              │
+          └──────────────┬────────────────┘                              │
+                         ▼                                               │
+  [4] 3-Gate CEGIS Verification (modelfront/discovery_harness.py)        │
+      • Gate 1 — Static & Security: 33-field allowlist (blocks host /    │
+                 build_backend / .. / symlinks), AST & kernel symbols    │
+      • Gate 2 — Config Schema: shapes ≤ 2^28, f32/i64/bool, ranges,     │
+                 optimizer/schedule & custom_ops validation              │
+      • Gate 3 — Isolated CPU FX Preflight: fresh worker subprocess      │
+                 (check_training=True; CPU eager + .cu check if no nvcc) │
+          │                                                              │
+          ├──► fail → Deterministic Micro-Repair (≤4 fixes/round:        │
+          │           allow_inplace, dropout, autograd_functions,        │
+          │           prepare, output_key/index, i64/bool dtypes)        │
+          │           └─► still failing → Nemotron counterexample round  │
+          │                               or fail-closed abstention      │
+          │  verified (cached in ~/.cache/openassembler/discovery)       │
+          ▼                                                              ▼
+  [5] Native SM80 Model Compilation (modelfront/graph.py → backend/ → runtime.py)
+      (Identical plan.json, cubins, native-ledger.json & A100 runtime hot path)
+```
+
+- **Module boundaries**:
+  - `openassembler/modelfront/discovery_context.py`: pure-stdlib repository mapper, constant/tuple/dataclass/YAML/JSON/custom-op extractor, and symbol-preserving excerpt slicer.
+  - `openassembler/modelfront/discovery_policy.py` & `discovery_policy.json`: Method 1 offline candidate synthesizer and calibrated linear/sigmoid policy trained on a strictly disjoint synthetic corpus (`compiler_exp/discovery_harness/train_policy.py`; production never imports `compiler_exp/`).
+  - `openassembler/modelfront/discovery_harness.py` (with `discovery_assistant.py` compatibility facade): enforces Gates 1–3, deterministic `micro_repair`, bounded multi-round CEGIS, and content-addressed caching (`OPENASSEMBLER_DISCOVERY_CACHE`).
+- **Live stage progress & worker streaming (`openassembler/ui/progress.py`)**:
+  - `StageTracker` renders compilation stages strictly to `sys.stderr` (keeping `stdout` clean for `--json` and scripts) across `auto`/`rich` (animated Braille spinner, elapsed times, `└─` sub-details, progress bar, `atexit`-protected cursor restore), `plain` (zero-ANSI/CR lines for pipes, CI, `NO_COLOR`, `TERM=dumb`), and `quiet`.
+  - Local, SSH (`transport.py:ssh_request(..., live=True, on_line=...)`), and Modal (`frontend.py:_stream_subprocess`) build workers emit compact `@@OA_STAGE@@ {"id":...,"label":...,"state":...,"detail":...,"ms":...}` JSON lines via `emit_worker_stage()` in `modelfront/worker.py`, parsed incrementally by `StageTracker.handle_worker_line()` (preserving legacy `[openassembler] ...` fallback).
+
 ### Kernel frontends (`pyfront/`, `cppfront.py`, `ptx/`)
 - **`openassembler/pyfront/`** (`compile.py`, `modules.py`, `buffers.py`, `intrinsics.py`, `primitives.py`, `extras.py`, `helpers.py`, `return_flow.py`, `static_values.py`, `types.py`): Statically compiles top-level `@kernel` and pure `@device` functions from Python ASTs without importing or executing user modules. `SourceGraph` resolves cross-file local helpers (capped at `64` files/modules, `8 MiB`, import depth `32`). Enforces typed scalars (`i32`, `u32`, `i64`, `u64`, `f32`, `bool`), checked multi-D `Buffer` views, `Array(...)` storage (`f16`, `bf16`, `i8`, `u8`, `i16`, `u16`, `bool`, `f32`, etc.), static `syncthreads()` divergence checks (`_BarrierCheck`), Python floor `//`/`%`, and lowers directly to PTX.
 - **`openassembler/cppfront.py`**: Invokes `nvcc --ptx -x cu -arch=sm_80 -DOPENASSEMBLER=1`. When a `.cu` file uses PyTorch C++ extensions (`torch/extension.h`, `ATen/`, `c10/`, `pybind11/`, `AT_DISPATCH_*`, `TORCH_CHECK`, `<<<...>>>`, `PYBIND11_MODULE`), `cppfront` injects `14` `PYTORCH_STUB_HEADERS` and wraps host-only blocks in `#if 0 ... #endif` with `#line` directives preserved so device diagnostics stay on exact user lines. Refuses `vprintf` in emitted PTX.
@@ -96,7 +150,7 @@ Triggered for PTX containing `mma.sync`, `ldmatrix`, or `cp.async`:
 
 | Module(s) | Responsibility |
 |---|---|
-| `discovery.py`, `frontend.py`, `example_batches.py` | Static AST discovery of models and training contracts, partial TOML completion, worker package scanning, and optional NumPy batches that supply model input shapes and dtypes. The same positional input values reach capture and verification. |
+| `discovery.py`, `discovery_context.py`, `discovery_policy.py`, `discovery_harness.py`, `frontend.py`, `example_batches.py` | Static AST discovery, compiler-grounded assisted discovery harness (`local` ML/RL policy, `nemotron` CEGIS, `hybrid`), 3-gate isolated CPU FX verification, partial TOML completion, worker package scanning, live `@@OA_STAGE@@` progress streaming, and optional NumPy example batches. |
 | `graph.py` | Meta-backed `OAFxTracer` (resolves `x.size()`, optional kwargs via `concrete_args`, rank 2–5 `permute`/`matmul`, constants up to $2^{20}$ elements), symbolic reverse-mode `_differentiate`, `allow_inplace` SSA lowering, loss/training graph assembly |
 | `custom.py`, `custom_runtime.py`, `registry.py`, `ops.py` | `@custom_op` and `[[model.custom_ops]]` dispatch (functions, `Class.method`, `autograd.Function`), automatic shape/size arg binding, single/multi-output `derive` or custom backward kernels, per-op A100 reference checks |
 | `kernels.py`, `kernels_general.py`, `kernels_nn.py`, `kernels_semantics.py`, `kernels_coverage.py`, `kernels_pointwise.py`, `kernels_pool.py`, `kernels_conv.py`, `kernels_concat.py`, `kernels_batched.py`, `kernels_padding.py`, `kernels_ragged.py`, `kernels_optimizer.py` | Shape-general FP32 register-tiled GEMM, grouped implicit GEMM, direct depthwise forward, split-K convolution gradients, deterministic block/column/warp/ragged reductions, wide-row softmax/LayerNorm/CE (`>1024` vocab), `nn.MultiheadAttention`, SDPA with `enable_gqa`, Philox-4x32-10 dropout RNG, pure-OA `clip_grad_norm` (`grad_norm_sq` → `clip_grad_coef` → `clip_grad_scale`), SGD/Adam/AdamW/AMSGrad |

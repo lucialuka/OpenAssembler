@@ -6,6 +6,8 @@ only by the cubins admitted by modelfront.runtime, on every transport.
 from __future__ import annotations
 
 import base64
+from contextlib import ExitStack, contextmanager
+import contextvars
 import hashlib
 import json
 import math
@@ -14,11 +16,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 
 from openassembler import project
 from openassembler.transport import backend as resolve_backend, runtime_files, ssh_request
 from openassembler.torchfront.archive import pack, unpack
+from openassembler.ui.progress import PROGRESS_MODES, StageTracker
+from .discovery_harness import ASSIST_MODES
 from .example_batches import ExampleBatch, load_batches, read_archives
 from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
 
@@ -27,7 +33,72 @@ class ModelError(ValueError):
     pass
 
 
+_ACTIVE_TRACKER: contextvars.ContextVar = contextvars.ContextVar('_oa_active_stage_tracker', default=None)
+
+
+def _get_active_tracker():
+    return _ACTIVE_TRACKER.get()
+
+
+@contextmanager
+def _use_tracker(tracker):
+    token = _ACTIVE_TRACKER.set(tracker)
+    try:
+        yield tracker
+    finally:
+        _ACTIVE_TRACKER.reset(token)
+
+
+def _is_stage_tracker(progress) -> bool:
+    return (progress is not None and hasattr(progress, 'start')
+            and hasattr(progress, 'done') and hasattr(progress, 'detail'))
+
+
+def _running_stage_id(tracker) -> str | None:
+    lock = getattr(tracker, '_lock', None)
+    stages = getattr(tracker, '_stages', ())
+    if lock is not None:
+        with lock:
+            for st in reversed(stages):
+                if st.state == 'running':
+                    return st.id
+    else:
+        for st in reversed(stages):
+            if st.state == 'running':
+                return st.id
+    return None
+
+
+def _format_contract_detail(values: dict) -> str:
+    dtypes = values.get('input_dtypes') or []
+    dtype_label = ', '.join(dtypes) if len(set(dtypes)) > 1 else (dtypes[0] if dtypes else 'f32')
+    parts = [
+        f"{values['entrypoint']}:{values['factory']}",
+        f"{values['input_shapes']} {dtype_label}",
+        values['mode'],
+    ]
+    if values['mode'] == 'training':
+        parts.append(values.get('loss', 'mse'))
+        opt = values.get('optimizer_policy') or {}
+        if isinstance(opt, dict) and opt.get('name'):
+            parts.append(opt['name'])
+    cops = values.get('custom_ops') or []
+    if cops:
+        names = [
+            str(op.get('name') or str(op.get('replace', '')).rsplit(':', 1)[-1])
+            for op in cops if isinstance(op, dict)
+        ]
+        names = [n for n in names if n]
+        if names:
+            parts.append(f"custom_ops={','.join(names)}")
+    return ' · '.join(parts)
+
+
 def compile_stage(message):
+    tracker = _ACTIVE_TRACKER.get()
+    if tracker is not None:
+        tracker(message)
+        return
     print(f'[openassembler] {message}', file=sys.stderr, flush=True)
 
 
@@ -53,27 +124,74 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
 
 
 def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, overrides=None,
-                 example_batch=None, progress=None, discovery_assistant=None):
+                 example_batch=None, progress=None, discovery_assistant=None,
+                 use_cache: bool = True, discovered_report: dict | None = None):
+    if discovery_assistant is not None and discovery_assistant not in ASSIST_MODES:
+        raise ModelError(f"discovery assistant must be one of {', '.join(ASSIST_MODES)}")
     path = Path(root) / 'openassembler.toml'
     report = None
+    is_tracker = _is_stage_tracker(progress)
 
     def discover(entry, shapes):
+        if discovered_report is not None and discovered_report.get('ready'):
+            if is_tracker:
+                m = discovered_report.get('model') or {}
+                det = f"{m.get('entrypoint')}:{m.get('factory')}" if m.get('entrypoint') else 'ready'
+                progress.done('discover', detail=det)
+            return discovered_report
         from .discovery import discover_model
-        if progress:
+        t_disc = time.perf_counter()
+        if is_tracker:
+            progress.start('discover', 'Discovering model contract')
+        elif progress:
             progress('Discovering the model entrypoint, input shapes and data types')
         files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
         try:
             result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
         except ValueError as exc:
+            if is_tracker:
+                progress.fail('discover', detail=str(exc)[:120], ms=(time.perf_counter() - t_disc) * 1000)
             raise ModelError(str(exc)) from None
-        if discovery_assistant == 'nemotron' and not result['ready']:
+        if result['ready']:
+            if is_tracker:
+                m = result.get('model') or {}
+                det = f"{m.get('entrypoint')}:{m.get('factory')}" if m.get('entrypoint') else 'ready'
+                progress.done('discover', detail=det, ms=(time.perf_counter() - t_disc) * 1000)
+                if 'assist' in getattr(progress, '_by_id', {}):
+                    progress.skip('assist', detail='deterministic discovery succeeded')
+            return result
+        if discovery_assistant in ASSIST_MODES:
             from .discovery_assistant import AssistError, assist
+            if is_tracker:
+                progress.done('discover', detail='needs assisted discovery', ms=(time.perf_counter() - t_disc) * 1000)
+                t_asst = time.perf_counter()
+                progress.start('assist', f'Assisted model discovery ({discovery_assistant})',
+                               detail=f'provider={discovery_assistant}')
             try:
                 result = assist(Path(root).resolve(), files, result, entrypoint=entry,
-                                input_shapes=shapes, progress=progress)
+                                input_shapes=shapes, progress=progress, provider=discovery_assistant,
+                                use_cache=use_cache)
             except AssistError as exc:
+                if is_tracker:
+                    progress.fail('assist', detail=str(exc)[:120], ms=(time.perf_counter() - t_asst) * 1000)
                 reason = result.get('error') or 'Model discovery was incomplete'
-                raise ModelError(f'{reason}. Nemotron discovery: {exc}') from None
+                label = {'local': 'Local ML', 'nemotron': 'Nemotron', 'hybrid': 'Hybrid'}.get(
+                    discovery_assistant, discovery_assistant)
+                raise ModelError(f'{reason}. {label} discovery: {exc}') from None
+            if is_tracker:
+                asst = result.get('assistance') or {}
+                parts = [str(asst.get('provider', discovery_assistant))]
+                if asst.get('rounds'):
+                    parts.append(f"{asst['rounds']} round(s)")
+                if asst.get('cache_hit'):
+                    parts.append('cached')
+                elif asst.get('repairs'):
+                    parts.append(f"{len(asst['repairs'])} repair(s)")
+                progress.done('assist', detail=' · '.join(parts), ms=(time.perf_counter() - t_asst) * 1000)
+            return result
+        if is_tracker:
+            progress.fail('discover', detail=(result.get('error') or 'incomplete')[:120],
+                          ms=(time.perf_counter() - t_disc) * 1000)
         return result
 
     ov = {k: v for k, v in (overrides or {}).items() if v is not None}
@@ -115,6 +233,10 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 model = explicit_model
         else:
             model = explicit_model
+            if is_tracker:
+                progress.skip('discover', detail='openassembler.toml')
+                if 'assist' in getattr(progress, '_by_id', {}):
+                    progress.skip('assist', detail='openassembler.toml')
     else:
         report = discover(eff_ep, eff_shapes)
         if not report['ready']:
@@ -148,6 +270,22 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
         if model.get('input_dtypes') != example_batch.dtypes:
             model.pop('input_ranges', None)
         model['input_dtypes'] = example_batch.dtypes
+    t_val = time.perf_counter()
+    if is_tracker:
+        progress.start('validate', 'Validating shapes & numerical policy')
+    try:
+        values = _validate_model_contract(root, model, example_batch=example_batch,
+                                          progress=None if is_tracker else progress)
+    except ModelError as exc:
+        if is_tracker:
+            progress.fail('validate', detail=str(exc)[:120], ms=(time.perf_counter() - t_val) * 1000)
+        raise
+    if is_tracker:
+        progress.done('validate', detail=_format_contract_detail(values), ms=(time.perf_counter() - t_val) * 1000)
+    return values, report
+
+
+def _validate_model_contract(root, model: dict, *, example_batch=None, progress=None) -> dict:
     entry = model.get('entrypoint')
     if (not isinstance(entry, str) or not entry.endswith('.py') or Path(entry).is_absolute()
             or '..' in Path(entry).parts or not (Path(root) / entry).is_file()
@@ -325,7 +463,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
         raise ModelError('model.gpu must be a nonempty string')
     if type(values['budget']) not in (int, float) or not 30 <= values['budget'] <= 1800:
         raise ModelError('model.budget must be in [30, 1800] seconds')
-    return values, report
+    return values
 
 
 def verification_failure(report: dict, config: dict, out_dir: Path | None = None) -> ModelError:
@@ -382,14 +520,100 @@ def verification_failure(report: dict, config: dict, out_dir: Path | None = None
     return error
 
 
-def _request(request: dict, config: dict) -> dict:
+def _stream_subprocess(command: list[str], *, env: dict[str, str], timeout: float,
+                       tracker, action: str, budget: float) -> tuple[int, str]:
+    """Run a local or Modal worker via Popen, streaming stage lines into tracker."""
+    proc = subprocess.Popen(
+        command,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    deadline = time.monotonic() + timeout
+    timed_out = threading.Event()
+
+    def _expire() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout, _expire)
+    timer.daemon = True
+    timer.start()
+    diag_chunks: list[str] = []
+    diag_len = 0
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if timed_out.is_set() or time.monotonic() > deadline:
+                _expire()
+                break
+            consumed = tracker.handle_worker_line(line)
+            if not consumed:
+                stripped = line.strip()
+                if stripped:
+                    diag_chunks.append(line)
+                    diag_len += len(line)
+                    while diag_len > 16384 and len(diag_chunks) > 1:
+                        diag_len -= len(diag_chunks.pop(0))
+                    if getattr(tracker, 'mode', None) == 'rich':
+                        sid = _running_stage_id(tracker)
+                        if sid is not None:
+                            tracker.detail(sid, stripped)
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=remaining if not timed_out.is_set() else 1.0)
+        except subprocess.TimeoutExpired:
+            _expire()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            sid = _running_stage_id(tracker)
+            if sid is not None:
+                tracker.fail(sid, detail=f'timed out after {budget:g}s budget')
+            raise ModelError(f'native model {action} exceeded its {budget:g}s budget') from None
+    except BaseException:
+        timer.cancel()
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+    finally:
+        timer.cancel()
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    if timed_out.is_set():
+        sid = _running_stage_id(tracker)
+        if sid is not None:
+            tracker.fail(sid, detail=f'timed out after {budget:g}s budget')
+        raise ModelError(f'native model {action} exceeded its {budget:g}s budget')
+    return rc, ''.join(diag_chunks)
+
+
+def _request(request: dict, config: dict, *, tracker=None) -> dict:
     kind, host = resolve_backend(config['build_backend'], config.get('build_host'))
     if kind == 'auto':
         import platform
         kind = 'local' if platform.system() == 'Linux' else 'modal'
-    live = request.get('progress', False)
+    live = bool(request.get('progress', False))
+    active_tracker = tracker if tracker is not None else _get_active_tracker()
     if live:
-        compile_stage(f'Starting the {kind} model build worker')
+        if active_tracker is not None:
+            w_detail = host if kind == 'ssh' else (config.get('gpu') if kind == 'modal' else 'local')
+            active_tracker.start('worker', f'Starting {kind} model build worker', detail=w_detail)
+        else:
+            compile_stage(f'Starting the {kind} model build worker')
     with tempfile.TemporaryDirectory(prefix='oa-model-request-') as d:
         req, res = Path(d) / 'request.json', Path(d) / 'result.json'
         req.write_text(json.dumps(request, allow_nan=False))
@@ -397,8 +621,21 @@ def _request(request: dict, config: dict) -> dict:
         if kind == 'ssh':
             # Replay re-derives frozen tensor recipe/source contracts. Ship the
             # same checked compiler data on both actions, without running codegen.
-            ssh_request(host, req, res, pack(runtime_files(native=True)),
-                        'openassembler.modelfront.worker', budget, **({'live': True} if live else {}))
+            if live and active_tracker is not None:
+                def _on_ssh_line(line: str) -> None:
+                    if not active_tracker.handle_worker_line(line):
+                        stripped = line.strip()
+                        if stripped and getattr(active_tracker, 'mode', None) == 'rich':
+                            sid = _running_stage_id(active_tracker)
+                            if sid is not None:
+                                active_tracker.detail(sid, stripped)
+                ssh_request(host, req, res, pack(runtime_files(native=True)),
+                            'openassembler.modelfront.worker', budget, live=True, on_line=_on_ssh_line)
+                if _running_stage_id(active_tracker) == 'worker':
+                    active_tracker.done('worker')
+            else:
+                ssh_request(host, req, res, pack(runtime_files(native=True)),
+                            'openassembler.modelfront.worker', budget, **({'live': True} if live else {}))
         else:
             if kind == 'modal':
                 from openassembler.runner import modal_ready
@@ -422,17 +659,37 @@ def _request(request: dict, config: dict) -> dict:
                 extra = model_requirements(Path(request['source_root']), config['entrypoint'],
                                            config.get('requirements', []))
                 if extra:
-                    print(f"model worker packages: {', '.join(extra)}")
+                    if active_tracker is not None and getattr(active_tracker, 'mode', None) == 'rich':
+                        active_tracker.detail('worker', f"pip: {', '.join(extra)}")
+                    else:
+                        print(f"model worker packages: {', '.join(extra)}")
                     env['OA_MODEL_PIP'] = '\n'.join(extra)
-            try:
-                done = subprocess.run(command, env=env, text=True, stdout=None if live else subprocess.PIPE,
-                                      stderr=None if live else subprocess.STDOUT, timeout=budget + 300)
-            except subprocess.TimeoutExpired:
-                raise ModelError(f'native model {request["action"]} exceeded its {budget:g}s budget') from None
-            if not live and request['action'] != 'preflight':
-                print(done.stdout, end='')
-            if done.returncode and not res.is_file():
-                raise ModelError(f'native model worker failed (exit {done.returncode})')
+            if live and active_tracker is not None:
+                rc, diag_text = _stream_subprocess(
+                    command, env=env, timeout=budget + 300,
+                    tracker=active_tracker, action=request['action'], budget=budget,
+                )
+                if rc == 0 and _running_stage_id(active_tracker) == 'worker':
+                    active_tracker.done('worker')
+                if rc and not res.is_file():
+                    tail = diag_text.strip()[-2000:]
+                    sid = _running_stage_id(active_tracker)
+                    if sid is not None:
+                        brief = tail.splitlines()[-1] if tail else f'exit {rc}'
+                        active_tracker.fail(sid, detail=brief[:120])
+                    if tail:
+                        raise ModelError(f'native model worker failed (exit {rc}):\n{tail}')
+                    raise ModelError(f'native model worker failed (exit {rc})')
+            else:
+                try:
+                    done = subprocess.run(command, env=env, text=True, stdout=None if live else subprocess.PIPE,
+                                          stderr=None if live else subprocess.STDOUT, timeout=budget + 300)
+                except subprocess.TimeoutExpired:
+                    raise ModelError(f'native model {request["action"]} exceeded its {budget:g}s budget') from None
+                if not live and request['action'] != 'preflight':
+                    print(done.stdout, end='')
+                if done.returncode and not res.is_file():
+                    raise ModelError(f'native model worker failed (exit {done.returncode})')
         if not res.is_file():
             raise ModelError('native model worker returned no result')
         result = json.loads(res.read_text())
@@ -449,96 +706,228 @@ def _example_request(paths):
     return first, {'example_batches': [base64.b64encode(blob).decode() for blob in archives]}
 
 
+def _planned_model_stages(*, assist_mode: str | None, dry_run: bool) -> list[tuple[str, str]]:
+    stages: list[tuple[str, str]] = [
+        ('scan', 'Scanning repository'),
+        ('config', 'Reading model configuration & batches'),
+        ('discover', 'Discovering model contract'),
+    ]
+    if assist_mode:
+        stages.append(('assist', f'Assisted model discovery ({assist_mode})'))
+    stages.append(('validate', 'Validating shapes & numerical policy'))
+    if not dry_run:
+        stages.extend([
+            ('bundle_src', 'Collecting & packing repository sources'),
+            ('worker', 'Starting model build worker'),
+            ('unpack', 'Unpacking repository sources on build worker'),
+            ('factory', 'Constructing model on CPU'),
+            ('inputs', 'Identifying & preparing typed input tensors'),
+            ('capture', 'Capturing FX graph & deriving gradients'),
+            ('plan', 'Planning graph storage & kernel schedule'),
+            ('codegen', 'Assembling native SM80 A100 kernels'),
+            ('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels'),
+            ('verify', 'Verifying A100 execution vs CPU reference'),
+            ('package', 'Packaging model bundle & build report'),
+            ('publish', 'Validating & publishing compiled bundle'),
+        ])
+    return stages
+
+
 def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None = None,
                              host: str | None = None, gpu: str | None = None,
                              budget: float | None = None, verify: bool = False,
                              dry_run: bool = False, no_sass: bool = False,
                              entrypoint: str | None = None, input_shapes: list | None = None,
                              overrides: dict | None = None, example_batches=None,
-                             discovery_assistant=None, **unused) -> int:
+                             discovery_assistant=None, progress_mode: str = 'auto',
+                             tracker=None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
-    if discovery_assistant not in (None, 'nemotron'):
-        raise ModelError('discovery assistant must be nemotron')
+    if discovery_assistant is not None and discovery_assistant not in ASSIST_MODES:
+        raise ModelError(f"discovery assistant must be one of {', '.join(ASSIST_MODES)}")
+    if progress_mode not in PROGRESS_MODES:
+        raise ModelError(f"progress mode must be one of {', '.join(PROGRESS_MODES)}")
     source_inside_output = root.is_relative_to(out_dir)
-    compile_stage('Reading the model configuration and example batches')
-    if dry_run and discovery_assistant:
-        compile_stage('Using local discovery for the dry run')
-    paths = tuple(Path(path) for path in (example_batches or ()))
-    example, example_request = _example_request(paths)
-    config, inferred_report = _load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
-                                           overrides=overrides, example_batch=example, progress=compile_stage,
-                                           discovery_assistant=None if dry_run or source_inside_output else discovery_assistant)
-    if source_inside_output:
-        raise ModelError('model source must be outside the output directory')
-    inferred = not (root / 'openassembler.toml').is_file()
-    if no_sass:
-        config['sass_listings'] = False
-    if backend and backend != 'auto':
-        config['build_backend'], config['build_host'] = resolve_backend(backend, host)
-    elif host:
-        config['build_backend'], config['build_host'] = resolve_backend('ssh', host)
-    if gpu is not None:
-        config['gpu'] = gpu
-    if budget is not None:
-        if type(budget) not in (int, float) or not math.isfinite(budget) or not 30 <= budget <= 1800:
-            raise ModelError('native model budget must be in [30,1800] seconds')
-        config['budget'] = budget
-    print(f'native model: {root / config["entrypoint"]}:{config["factory"]}, '
-          f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only',
-          flush=True)
-    if inferred:
-        kind_label = 'training model' if config['mode'] == 'training' else 'forward model'
-        print(f'auto-discovered {kind_label} with input shapes={config["input_shapes"]} '
-              f'and data types={config["input_dtypes"]}', flush=True)
-    if dry_run:
-        print(f'dry run: would capture on CPU, emit OA cubins and publish {out_dir}; nothing was run')
-        return 0
-    from openassembler.torchfront.frontend import project_files, source_digest
-    compile_stage('Collecting repository sources for compilation')
-    files = project_files(root, out_dir, exclude=paths)
-    digest = source_digest(files)
-    result = _request({'action': 'compile', 'config': config, 'verify': verify, 'progress': True,
-                       'source_root': str(root),
-                       'source_digest': digest,
-                       'source': base64.b64encode(pack(files)).decode(), **example_request}, config)
-    if result.get('report', {}).get('passed') is False:
-        raise verification_failure(result['report'], config, out_dir)
-    compile_stage('Validating and publishing the compiled model bundle')
-    artifacts = base64.b64decode(result['artifacts'], validate=True)
-    # Validate in isolation before publishing. The model artifact tree owns its
-    # output directory; unrelated native builds and user files are never retired.
-    with tempfile.TemporaryDirectory(prefix='oa-model-publish-') as d:
-        staging = Path(d)
-        unpack(artifacts, staging)
-        if not (staging / 'plan.json').is_file() or not (staging / 'native-ledger.json').is_file():
-            raise ModelError('worker did not produce a complete native model bundle')
-        from .runtime import validate_bundle
-        validate_bundle(staging)
-        metadata_path = staging / 'model.json'
-        if not metadata_path.is_file():
-            raise ModelError('worker model metadata is missing')
-        metadata = json.loads(metadata_path.read_text())
-        if (metadata.get('schema') != 1 or metadata.get('backend') != 'openassembler'
-                or metadata.get('source_root') != str(root) or metadata.get('config') != config
-                or metadata.get('source_digest') != digest):
-            raise ModelError('worker model metadata differs from its source/configuration request')
-        if inferred or (inferred_report or {}).get('assistance'):
-            from .discovery import config_text
-            (staging / 'inferred-openassembler.toml').write_text(config_text(config))
-            (staging / 'model-discovery.json').write_text(json.dumps(inferred_report, indent=2) + '\n')
-        # Bind storage bytes and configuration in addition to executable text.
-        manifest = {p.relative_to(staging).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                    for p in staging.rglob('*') if p.is_file() and not p.is_symlink()}
-        (staging / 'model-artifacts.json').write_text(json.dumps({'schema': 1, 'files': manifest}, indent=2) + '\n')
-        with project.output_lock(out_dir):
-            for path in staging.rglob('*'):
-                if path.is_file():
-                    project.write_atomic(project.artifact_path(out_dir, path.relative_to(staging).as_posix()),
-                                         path.read_bytes())
-    _print_report(result.get('report', {}), out_dir / 'model-build-report.json')
-    return 0 if result.get('report', {}).get('passed', True) else 1
+    # Dry runs stay read-only and never contact remote/Nemotron APIs.
+    if source_inside_output or (dry_run and discovery_assistant == 'nemotron'):
+        eff_assist = None
+    elif dry_run and discovery_assistant == 'hybrid':
+        eff_assist = 'local'
+    else:
+        eff_assist = discovery_assistant
+
+    planned = _planned_model_stages(assist_mode=eff_assist, dry_run=dry_run)
+    owns_tracker = tracker is None
+    if owns_tracker:
+        backend_tag = host or (backend if backend and backend != 'auto' else None)
+        if gpu:
+            backend_tag = f'{backend_tag} · {gpu}' if backend_tag else gpu
+        active_tracker = StageTracker(
+            title='Model Compile (dry-run)' if dry_run else 'Model Compile',
+            target=root.name or str(root),
+            backend=backend_tag,
+            mode=progress_mode,
+            planned_stages=planned,
+        )
+    else:
+        active_tracker = tracker
+        active_tracker.title = 'Model Compile (dry-run)' if dry_run else 'Model Compile'
+        for sid, label in planned:
+            active_tracker.register(sid, label)
+
+    succeeded = False
+    finish_summary: str | None = None
+    with ExitStack() as stack:
+        if owns_tracker:
+            stack.enter_context(active_tracker)
+        stack.enter_context(_use_tracker(active_tracker))
+        try:
+            if owns_tracker:
+                active_tracker.start('scan', 'Scanning repository')
+                active_tracker.done('scan', detail=root.name or str(root))
+
+            t_cfg = time.perf_counter()
+            active_tracker.start('config', 'Reading model configuration & batches')
+            paths = tuple(Path(path) for path in (example_batches or ()))
+            try:
+                example, example_request = _example_request(paths)
+            except (ValueError, OSError) as exc:
+                active_tracker.fail('config', detail=str(exc)[:120], ms=(time.perf_counter() - t_cfg) * 1000)
+                raise
+            cfg_detail = 'openassembler.toml' if (root / 'openassembler.toml').is_file() else 'auto-discovery'
+            if paths:
+                cfg_detail += f' · {len(paths)} batch(es)'
+            if dry_run and discovery_assistant == 'nemotron':
+                cfg_detail += ' · local dry-run'
+            elif dry_run and discovery_assistant == 'hybrid':
+                cfg_detail += ' · offline dry-run'
+            active_tracker.done('config', detail=cfg_detail, ms=(time.perf_counter() - t_cfg) * 1000)
+
+            config, inferred_report = _load_config(
+                root,
+                entrypoint=entrypoint,
+                input_shapes=input_shapes,
+                out_dir=out_dir,
+                overrides=overrides,
+                example_batch=example,
+                progress=active_tracker,
+                discovery_assistant=eff_assist,
+                use_cache=not dry_run,
+            )
+            if source_inside_output:
+                active_tracker.fail('validate', detail='source inside output directory')
+                raise ModelError('model source must be outside the output directory')
+            inferred = not (root / 'openassembler.toml').is_file()
+            if no_sass:
+                config['sass_listings'] = False
+            if backend and backend != 'auto':
+                config['build_backend'], config['build_host'] = resolve_backend(backend, host)
+            elif host:
+                config['build_backend'], config['build_host'] = resolve_backend('ssh', host)
+            if gpu is not None:
+                config['gpu'] = gpu
+            if budget is not None:
+                if type(budget) not in (int, float) or not math.isfinite(budget) or not 30 <= budget <= 1800:
+                    raise ModelError('native model budget must be in [30,1800] seconds')
+                config['budget'] = budget
+
+            transport_label = (f"ssh:{config['build_host']}" if config['build_backend'] == 'ssh'
+                               else config['build_backend'])
+            active_tracker.backend = (f"{transport_label} · {config['gpu']}"
+                                      if config['build_backend'] == 'modal' else transport_label)
+
+            if dry_run:
+                succeeded = True
+                finish_summary = 'Dry-run plan ready'
+                active_tracker.finish(success=True, summary=finish_summary)
+                print(f'native model: {root / config["entrypoint"]}:{config["factory"]}, '
+                      f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only',
+                      flush=True)
+                if inferred:
+                    kind_label = 'training model' if config['mode'] == 'training' else 'forward model'
+                    print(f'auto-discovered {kind_label} with input shapes={config["input_shapes"]} '
+                          f'and data types={config["input_dtypes"]}', flush=True)
+                print(f'dry run: would capture on CPU, emit OA cubins and publish {out_dir}; nothing was run')
+                return 0
+
+            from openassembler.torchfront.frontend import project_files, source_digest
+            t_src = time.perf_counter()
+            active_tracker.start('bundle_src', 'Collecting & packing repository sources')
+            files = project_files(root, out_dir, exclude=paths)
+            digest = source_digest(files)
+            packed_source = base64.b64encode(pack(files)).decode()
+            active_tracker.done('bundle_src', detail=f'{len(files)} file(s)',
+                                ms=(time.perf_counter() - t_src) * 1000)
+
+            result = _request({'action': 'compile', 'config': config, 'verify': verify, 'progress': True,
+                               'source_root': str(root),
+                               'source_digest': digest,
+                               'source': packed_source, **example_request}, config)
+            if result.get('report', {}).get('passed') is False:
+                if getattr(active_tracker, '_by_id', {}).get('verify') and active_tracker._by_id['verify'].state != 'failed':
+                    active_tracker.fail('verify', detail='CPU reference mismatch')
+                raise verification_failure(result['report'], config, out_dir)
+
+            t_pub = time.perf_counter()
+            active_tracker.start('publish', 'Validating & publishing compiled bundle')
+            artifacts = base64.b64decode(result['artifacts'], validate=True)
+            # Validate in isolation before publishing. The model artifact tree owns its
+            # output directory; unrelated native builds and user files are never retired.
+            with tempfile.TemporaryDirectory(prefix='oa-model-publish-') as d:
+                staging = Path(d)
+                unpack(artifacts, staging)
+                if not (staging / 'plan.json').is_file() or not (staging / 'native-ledger.json').is_file():
+                    active_tracker.fail('publish', detail='incomplete bundle')
+                    raise ModelError('worker did not produce a complete native model bundle')
+                from .runtime import validate_bundle
+                validate_bundle(staging)
+                metadata_path = staging / 'model.json'
+                if not metadata_path.is_file():
+                    active_tracker.fail('publish', detail='missing model.json')
+                    raise ModelError('worker model metadata is missing')
+                metadata = json.loads(metadata_path.read_text())
+                if (metadata.get('schema') != 1 or metadata.get('backend') != 'openassembler'
+                        or metadata.get('source_root') != str(root) or metadata.get('config') != config
+                        or metadata.get('source_digest') != digest):
+                    active_tracker.fail('publish', detail='metadata mismatch')
+                    raise ModelError('worker model metadata differs from its source/configuration request')
+                if inferred or (inferred_report or {}).get('assistance'):
+                    from .discovery import config_text
+                    (staging / 'inferred-openassembler.toml').write_text(config_text(config))
+                    (staging / 'model-discovery.json').write_text(json.dumps(inferred_report, indent=2) + '\n')
+                # Bind storage bytes and configuration in addition to executable text.
+                manifest = {p.relative_to(staging).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                            for p in staging.rglob('*') if p.is_file() and not p.is_symlink()}
+                (staging / 'model-artifacts.json').write_text(json.dumps({'schema': 1, 'files': manifest}, indent=2) + '\n')
+                with project.output_lock(out_dir):
+                    for path in staging.rglob('*'):
+                        if path.is_file():
+                            project.write_atomic(project.artifact_path(out_dir, path.relative_to(staging).as_posix()),
+                                                 path.read_bytes())
+            active_tracker.done('publish', detail=f'{len(manifest)} artifact(s)',
+                                ms=(time.perf_counter() - t_pub) * 1000)
+
+            passed = bool(result.get('report', {}).get('passed', True))
+            succeeded = passed
+            finish_summary = 'Model compiled' if passed else 'Model compilation failed'
+            active_tracker.finish(success=passed, summary=finish_summary)
+
+            print(f'native model: {root / config["entrypoint"]}:{config["factory"]}, '
+                  f'{config["mode"]}, {config["math"]}, transport={config["build_backend"]}; OA GPU code only',
+                  flush=True)
+            if inferred:
+                kind_label = 'training model' if config['mode'] == 'training' else 'forward model'
+                print(f'auto-discovered {kind_label} with input shapes={config["input_shapes"]} '
+                      f'and data types={config["input_dtypes"]}', flush=True)
+            _print_report(result.get('report', {}), out_dir / 'model-build-report.json')
+            return 0 if passed else 1
+        except KeyboardInterrupt:
+            finish_summary = 'Interrupted'
+            raise
+        finally:
+            if not getattr(active_tracker, '_finished', False):
+                active_tracker.finish(success=succeeded, summary=finish_summary or ('Complete' if succeeded else 'Failed'))
 
 
 def resolve_model_output(source: Path, explicit: str | Path | None = None) -> Path | None:

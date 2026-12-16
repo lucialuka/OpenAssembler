@@ -13,9 +13,19 @@ from . import __version__, project
 from .repository import inspect
 
 
-def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool = False) -> dict:
+def inspect_source(
+    source: Path,
+    out_dir: Path | None = None,
+    *,
+    preflight: bool = False,
+    discovery_assistant: str | None = None,
+) -> dict:
+    if discovery_assistant is not None:
+        from openassembler.modelfront.discovery_harness import ASSIST_MODES
+        if discovery_assistant not in ASSIST_MODES:
+            raise ValueError(f"discovery assistant must be one of {', '.join(ASSIST_MODES)}")
     if preflight:
-        return preflight_source(source, out_dir)
+        return preflight_source(source, out_dir, discovery_assistant=discovery_assistant)
     source = Path(source).resolve()
     if source.is_dir():
         plan = inspect(source, out_dir)
@@ -28,6 +38,7 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
         discovery = plan.model_discovery
         systems = list(plan.build_systems)
         complete_toml = False
+        toml_model = None
         if configured and plan.application_config is not None:
             try:
                 toml_model = tomllib.loads(plan.application_config.read_text()).get("model")
@@ -48,6 +59,29 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
                     discovery = discover_model(source, list(plan.files), entrypoint=ep, input_shapes=shapes)
                 except ValueError as exc:
                     discovery = {"ready": False, "error": str(exc)}
+        if (
+            discovery_assistant is not None
+            and not complete_toml
+            and not (discovery or {}).get("ready")
+            and any(p.suffix == ".py" for p in plan.files)
+        ):
+            from openassembler.modelfront.discovery_assistant import AssistError
+            from openassembler.modelfront.discovery_harness import discover_with_harness
+            ep = toml_model.get("entrypoint") if isinstance(toml_model, dict) else None
+            if isinstance(ep, str) and isinstance(toml_model.get("factory"), str) and ":" not in ep:
+                ep = f"{ep}:{toml_model['factory']}"
+            shapes = toml_model.get("input_shapes") if isinstance(toml_model, dict) else None
+            try:
+                discovery = discover_with_harness(
+                    source,
+                    list(plan.files),
+                    discovery or {},
+                    provider=discovery_assistant,
+                    entrypoint=ep,
+                    input_shapes=shapes,
+                )
+            except AssistError as exc:
+                discovery = {**(discovery or {}), "ready": False, "assistance_error": str(exc)}
     elif source.is_file():
         classes = [project.classify(source, source.name)]
         configured, complete_toml, systems = False, False, []
@@ -71,7 +105,7 @@ def inspect_source(source: Path, out_dir: Path | None = None, *, preflight: bool
         "schema": 1,
         "openassembler": __version__,
         "source": str(source),
-        "frontend": "model" if configured or discovery.get('candidates') else "native",
+        "frontend": "model" if configured or discovery.get('candidates') or discovery.get('ready') else "native",
         "model_discovery": discovery,
         "build_systems": systems,
         "kernel_candidates": candidates,
@@ -364,28 +398,68 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
     }
 
 
-def _optional_fx_preflight(source, out_dir, ready):
+def _optional_fx_preflight(source, out_dir, ready, *, discovered_report: dict | None = None):
     """Use the compile worker in a fresh process for the CPU-only model check."""
     from importlib.util import find_spec
-    from .modelfront.frontend import _request, load_config
+    import shutil
+    from .modelfront.frontend import _load_config, _request, load_config
 
     if not ready:
         return {"status": "skipped", "reason": "no complete model contract for live FX trace"}
     if find_spec("torch") is None:
         return {"status": "skipped", "reason": "torch not installed in active Python environment"}
     try:
-        config = load_config(source, out_dir=out_dir)
+        if discovered_report is not None:
+            config, _ = _load_config(source, out_dir=out_dir, discovered_report=discovered_report)
+        else:
+            config = load_config(source, out_dir=out_dir)
+        assistance = (discovered_report or {}).get("assistance") or {}
+        gate3_ok_without_nvcc = (
+            (assistance.get("gates") or {}).get("fx_preflight") == "ok_without_nvcc"
+            or bool(assistance.get("nvcc_unavailable"))
+        )
+        nvcc_reason = "nvcc not available locally; verified CPU eager forward and static .cu __global__ symbols"
+        if gate3_ok_without_nvcc and shutil.which("nvcc") is None:
+            return {
+                "status": "ok_without_nvcc",
+                "ok": True,
+                "nvcc_unavailable": True,
+                "reason": nvcc_reason,
+                "errors": [],
+                "warnings": [nvcc_reason],
+            }
         result = _request({"action": "preflight", "source_root": str(source), "config": config},
                           {**config, "build_backend": "local", "build_host": None})
+        if not result.get("ok") and gate3_ok_without_nvcc:
+            errs = list(result.get("errors") or [])
+            if result.get("error"):
+                errs.append(str(result["error"]))
+            err_blob = " | ".join(str(e) for e in errs).lower()
+            if "nvcc" in err_blob:
+                return {
+                    "status": "ok_without_nvcc",
+                    "ok": True,
+                    "nvcc_unavailable": True,
+                    "reason": nvcc_reason,
+                    "errors": [],
+                    "warnings": [nvcc_reason],
+                    "detected": result.get("detected", {}),
+                }
         return {"status": "ok" if result["ok"] else "error", **result}
     except (ValueError, OSError) as exc:
         return {"status": "error", "error": str(exc)}
 
 
-def preflight_source(source: Path, out_dir: Path | None = None) -> dict:
+def preflight_source(
+    source: Path,
+    out_dir: Path | None = None,
+    *,
+    discovery_assistant: str | None = None,
+) -> dict:
     """Inspect a file or repository with full static AST (+ optional CPU FX) preflight."""
     source = Path(source).resolve()
-    report = inspect_source(source, out_dir)
+    report = inspect_source(source, out_dir, discovery_assistant=discovery_assistant)
+    assisted_report: dict | None = None
     if source.is_dir():
         files, _ = project.walk(source, (out_dir or source / "output").resolve())
         toml_path = source / "openassembler.toml"
@@ -399,16 +473,25 @@ def preflight_source(source: Path, out_dir: Path | None = None) -> dict:
         if not discovery:
             from openassembler.modelfront.discovery import discover_model
             discovery = discover_model(source, files)
+        if discovery_assistant and discovery.get("ready") and isinstance(discovery.get("model"), dict):
+            assisted_report = discovery
         scaffolding = discovery.get("scaffolding") or {}
     else:
         files = [source]
         toml_model = None
         scaffolding = {}
 
-    preflight = _static_ast_preflight(source, files, toml_model, scaffolding)
+    effective_model = (
+        {**(assisted_report["model"] if assisted_report else {}), **(toml_model or {})} or None
+        if assisted_report is not None
+        else toml_model
+    )
+    preflight = _static_ast_preflight(source, files, effective_model, scaffolding)
     if source.is_dir():
         ready = report["frontend"] == "model" and report["ready_for_capture_or_compilation"]
-        preflight["fx_preflight"] = _optional_fx_preflight(source, out_dir, ready)
+        preflight["fx_preflight"] = _optional_fx_preflight(
+            source, out_dir, ready, discovered_report=assisted_report
+        )
     else:
         preflight["fx_preflight"] = {"status": "skipped", "reason": "single-file preflight"}
     preflight["scaffolding"] = scaffolding

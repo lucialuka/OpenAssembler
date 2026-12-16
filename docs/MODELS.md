@@ -51,6 +51,24 @@ recipes, and troubleshooting), see [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md).
   or executed; OpenAssembler builds its own native GPU step from the inferred contract and saves
   `output/inferred-openassembler.toml` and `output/model-discovery.json` without editing the
   source repository.
+- **Assisted discovery (`--discovery-assistant local|nemotron|hybrid`):** opt-in fallback on
+  `compile`, `compiler`, `cnr`, `inspect`, and `init` when deterministic AST discovery cannot
+  uniquely infer a contract. `local` runs a pure-stdlib offline ML/RL policy (`discovery_policy.json`)
+  with zero network calls; `nemotron` runs a bounded 3-round NVIDIA Nemotron CEGIS loop (client-only
+  `NVIDIA_API_KEY`, skipped on `--dry-run`); `hybrid` runs `local` first and escalates to Nemotron
+  only on abstention or verification failure (`--dry-run` stays offline). Every candidate is
+  restricted to 33 allowlisted `[model]`/`custom_ops` fields—strictly blocking `build_backend`,
+  `host`, `gpu`, `budget`, `rtol`, `atol`, path traversal (`..`), symlinks, and missing AST/kernel
+  symbols—and must pass Gate 1 (static/security), Gate 2 (config schema), and Gate 3 (isolated CPU
+  FX preflight subprocess, with deterministic micro-repair) or **fail closed** by abstaining.
+  Explicit CLI overrides, `openassembler.toml` keys, and `--example-batch` inputs always take
+  precedence. Successful assisted builds save the exact verified contract to
+  `output/inferred-openassembler.toml` and record full provenance (`provider`, `mode`, `model`,
+  `harness_version`, `rounds`, `repairs`, `gates`, `confidence`, `elapsed_ms`, `stage_ms`,
+  `cache_hit`, `source_files`, `custom_ops_matched`) in `output/model-discovery.json` without
+  modifying the repository. Discovery finishes before CPU FX capture and has **zero effect on
+  compiled SM80 binaries, `plan.json`, or runtime performance**. See
+  [assisted model discovery](ML_REPO_GUIDE.md#assisted-model-discovery).
 - **Preflight and scaffolding:** `inspect REPO --preflight` checks discovered contracts, traps
   (`ADAM_ZERO_GRAD_BIAS_TRAP`), unregistered `autograd.Function`s, `Dropout(p>0)`, `inplace=True`,
   PyTorch C++ extension `.cu` files, foreign Triton/Numba kernels and hard blockers. When
@@ -503,8 +521,8 @@ repo/output/
   model-build-report.json      verification & build summary
   model-cache-result.json      bundle cache status
   model-run.json               replay metrics (written by `run` / `cnr`)
-  inferred-openassembler.toml  auto-discovered contract (on zero-TOML builds)
-  model-discovery.json         full static discovery output
+  inferred-openassembler.toml  auto-discovered or assisted contract (zero-TOML / assisted builds)
+  model-discovery.json         static discovery output and assisted-discovery provenance
 ```
 
 Keep the whole output directory for `run`; a cubin alone is not enough. Use

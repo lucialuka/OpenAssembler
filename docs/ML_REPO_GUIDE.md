@@ -29,41 +29,158 @@ PyTorch C++ CUDA extension repo) live in
 
 ### Compilation progress
 
-`compile` and `cnr` print the current stage as it starts. The messages cover
-repository discovery, input shapes and data types, CPU model capture and
-gradient derivation, native A100 compilation, optional verification, and
-bundle publication. Worker stages appear on local, SSH, and Modal builds.
-The saved `model-build-report.json` gives worker timings after the build.
+`compile`, `compiler`, and `cnr` display a live stage checklist (`--progress auto|rich|plain|quiet`,
+default `auto`) written strictly to `stderr` so `stdout` remains clean for `--json` and scripted
+output. Stages span the entire pipeline—repository scan, configuration/batches, static and optional
+assisted discovery, contract validation, source packing, worker startup, CPU model construction,
+input shape/dtype identification, FX capture and gradient derivation, storage/kernel planning,
+native SM80 kernel assembly, repository kernel compilation, optional A100 vs. CPU verification,
+and bundle publication. Build workers emit structured `@@OA_STAGE@@` JSON events streamed live over
+**local**, **SSH**, and **Modal** transports (post-build timings are also saved in
+`model-build-report.json`).
+
+On a color-capable TTY (`--progress auto` or `rich`), OpenAssembler renders a compact header box,
+animated Braille spinner (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`), stage status badges (`✓` done, spinner running, `○`
+pending, `─` skipped, `⚠` warning, `✗` failed), right-aligned elapsed times, `└─` live sub-details
+(for example `connecting to nemotron…` / `round 1/3`, `identifying dtypes` / `[[4, 16]] i64`,
+`cache miss · 28 kernel(s)`, `156/156 check(s) passed`), and a live progress bar:
+
+```text
+╭─ OpenAssembler · Model Compile ────────────────────────────────────────────╮
+│ my_repo · modal · A100-40GB                                                │
+╰────────────────────────────────────────────────────────────────────────────╯
+  ✓ Scanning repository                                                 0.02s
+    └─ model frontend · 6 file(s)
+  ✓ Reading model configuration & batches                               0.01s
+    └─ auto-discovery
+  ✓ Discovering model contract                                          0.01s
+    └─ needs assisted discovery
+  ✓ Assisted model discovery (hybrid)                                   2.35s
+    └─ local_ml · 1 round(s) · conf=0.94
+  ✓ Validating shapes & numerical policy                                0.01s
+    └─ model.py:create_model · [[4, 16]] i64 · training · cross_entropy · adamw
+  ✓ Collecting & packing repository sources                             0.03s
+  ✓ Starting modal model build worker                                   4.12s
+  ✓ Constructing model on CPU                                           0.48s
+  ✓ Identifying & preparing typed input tensors                         0.09s
+    └─ [[4, 16]] i64
+  ⠋ Assembling native SM80 A100 kernels                                  3.4s
+    └─ compiling 28 native SM80 kernel(s)
+  ○ Verifying A100 execution vs CPU reference
+  ○ Packaging model bundle & build report
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━──────────────────   75%  10.5s
+```
+
+When `stderr` is piped/non-TTY, `NO_COLOR` is set, `TERM=dumb`, or `--progress plain` is passed,
+the checklist degrades automatically to sequential plain-text lines (`[…]`, `[✓]`, `[-]`, `[!]`,
+`[✗]` with indented `└─` details) containing zero ANSI escape sequences or carriage returns. Pass
+`--progress quiet` to suppress stage output entirely.
 
 ### Assisted model discovery
 
-Try the usual compile command first. The tabular residual regressor builds
-without a TOML file because its Python sources identify the factory,
-`[32, 16]` FP32 input, MSE loss, and SGD. Its shipped TOML also specifies a
-cosine learning-rate schedule. Keep that setting if you want to reproduce
-the configured training run. If local discovery cannot resolve a
-model contract from the available evidence, you can opt in to NVIDIA Nemotron.
-Set `NVIDIA_API_KEY` in the client environment and run:
+Try the usual zero-TOML `compile` / `cnr` command first. Simple repos such as
+`testcases/01_tabular_residual_regressor` build without a TOML file because static AST discovery
+directly finds the factory, `[32, 16]` FP32 input, MSE loss, and SGD (keep its shipped TOML if you
+want its cosine LR schedule).
+
+However, **deterministic static AST discovery alone fails on complex custom repositories** (for
+example `testcases/02..05` without `openassembler.toml`, external YAML/JSON configs, multi-model
+registries, factories placed past byte 6,000 in long files, multi-input `f32`/`i64`/`bool`
+signatures, custom `.cu`/`@kernel` ops, tuple/dict outputs, `autograd.Function`, or FP64 CPU
+initializations), recovering only **1/17 (5.9%)** of solvable held-out repos. Conversely, **raw
+single-shot LLM discovery is unsafe**: a 6 KB file prefix truncates bottom-of-file factories, a
+7-field legacy schema drops `input_dtypes`/`input_ranges`/training/ergonomics/`custom_ops`, raw
+JSON parsing breaks on `<think>` reasoning tags or markdown fences, and skipping FX verification
+admits invalid contracts—producing **12/21 (57.1%) incorrect proposals** in the 21-repo simulated
+ablation.
+
+OpenAssembler replaces raw single-shot prompting with a **Compiler-Grounded Discovery Harness**
+(`discovery_context.py`, `discovery_policy.py`, `discovery_harness.py`) featuring:
+
+- **AST Repo Map & Head/Tail/Symbol-Span Slicing:** Pure stdlib static analysis (zero user code
+  execution; skips `.env`, keys/certs, checkpoints, datasets, symlinks, and outside-repo paths)
+  extracts constants (with tuple unpacking and cross-file propagation), `nn.Module`s, factories and
+  registries, dataclasses, YAML/JSON/TOML configs, training signals, and custom kernel matches,
+  slicing up to 12 Python files (10 KB/file) around `nn.Module`/factory/dataclass/`example_inputs`
+  spans.
+- **Full Allowlisted Schema & Resilient Parser:** Covers 33 allowlisted `[model]` and `custom_ops`
+  fields while strictly forbidding `build_backend`, `host`, `gpu`, `budget`, `rtol`, `atol`, or
+  paths outside the repo; strips `<think>` tags and markdown fences before balanced JSON parsing.
+- **3-Gate Verification Pipeline:**
+  1. *Gate 1 (Static / Security):* strict field allowlist, repo-root path containment (no `..` or
+     symlinks), AST symbol and kernel (`@kernel`, `__global__ void`, `.entry`) checks, CLI hint
+     consistency.
+  2. *Gate 2 (Config Schema):* full `[model]` bounds ($\le 2^{28}$ elements), `f32`/`i64`/`bool`
+     dtypes, half-open `i64` ranges, optimizer/schedule rules, mutually exclusive
+     `output_key`/`output_index`, and `custom_ops` validation.
+  3. *Gate 3 (Isolated CPU FX Preflight):* runs `openassembler.modelfront.worker`
+     `action="preflight"` (`check_training=True` for training) in a fresh isolated Python
+     subprocess (using CPU eager forward + static `.cu` `__global__` checks when local `nvcc` is
+     absent for `.cu` custom ops).
+- **Deterministic Micro-Repair & Bounded 3-Round CEGIS:** Deterministically repairs
+  compiler-diagnosed `allow_inplace`, `dropout`, `autograd_functions`, `prepare`,
+  `output_key`/`output_index`, and `i64`/`bool` dtypes/ranges (up to 4 fixes per round, re-checked
+  through Gates 1–3), and feeds structured Gate 1–3 counterexamples back to Nemotron for up to 3
+  rounds (`OPENASSEMBLER_DISCOVERY_ROUNDS`), failing closed on ambiguous or unsolvable repos.
+- **Content-Addressed Discovery Cache:** Verified contracts are cached under
+  `~/.cache/openassembler/discovery` (keyed by harness version, source digest, provider/model, and
+  CLI hints; set `OPENASSEMBLER_DISCOVERY_CACHE=0` to disable or
+  `OPENASSEMBLER_DISCOVERY_CACHE_DIR` to relocate) and re-checked through Gates 1–2 on load.
+
+Choose one of three modes via `--discovery-assistant` on `compile`, `compiler`, `cnr`, `inspect`,
+or `init`:
 
 ```bash
-openassembler cnr my_repo --discovery-assistant nemotron --verify --backend modal
+# 1. Offline local ML/RL policy + 3-gate CPU FX verification (zero API keys, zero network calls)
+openassembler cnr my_repo --discovery-assistant local --verify --backend modal
+
+# 2. Hybrid: runs local ML policy first; escalates to Nemotron only on abstention/failure
+NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant hybrid --verify --backend modal
+
+# 3. Direct NVIDIA Nemotron 3-round CEGIS harness (requires client-only NVIDIA_API_KEY)
+NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --verify --backend modal
 ```
 
-This flag allows the client to send static discovery observations, relative
-file names, and the first 6,000 bytes of up to eight selected Python files
-to NVIDIA. There is no API call when local discovery succeeds or during a dry
-run. The API key stays on the client. The default model is Nemotron 3.5
-Lightning. Set `OPENASSEMBLER_NEMOTRON_MODEL` to another model ID available to
-your NVIDIA API account. [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer)
+- **`local` (Method 1):** Pure-stdlib calibrated linear/sigmoid policy (`discovery_policy.json`,
+  20 AST/config features trained on a strictly disjoint 54-repo synthetic corpus under a compiler
+  reward schedule and threshold-calibrated for `0%` incorrect proposals) plus 3-gate verification.
+  No API key or network access required.
+- **`nemotron` (Method 2):** Sends the AST repo map, extracted symbols, and bounded symbol-span
+  excerpts from the client to NVIDIA Nemotron (`nvidia/nemotron-3.5-lightning-30b-a3b` by default;
+  override via `OPENASSEMBLER_NEMOTRON_MODEL`,
+  [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer))
+  inside the 3-gate micro-repair + 3-round CEGIS loop. `NVIDIA_API_KEY` stays strictly on the
+  client (stripped from worker environments) and is never used during `--dry-run`.
+- **`hybrid`:** Runs `local` first and escalates to `nemotron` only when the local policy abstains
+  or fails verification—cutting simulated API calls by **63.0%** (`27 → 10`) while matching
+  `17/17` full-contract recovery (`--dry-run` stays offline-only).
 
-Nemotron can propose an existing Python factory, finite constructor arguments,
-and input shapes and data types. OpenAssembler checks the proposal before CPU
-capture and builds the same native artifact format. Your explicit CLI options,
-TOML fields, and supplied batch take precedence. After a successful assisted
-build, review `output/inferred-openassembler.toml` and
-`output/model-discovery.json` for the exact contract and its provenance.
-Use `--example-batch` with `--verify` to test your own data. Reuse the inferred
-TOML when you want the same contract on later builds.
+**Measured evaluation on the 21-repository held-out corpus** (17 solvable: 5 real `testcases/01..05`
+without TOML + 12 complex custom repos; 4 negative/ambiguous/security repos; full methodology and
+raw results in [discovery harness evaluation](../compiler_exp/discovery_harness/README.md)):
+
+| Configuration | Evidence scope | Solvable recovery | Full-contract exact | Custom-op P / R | Incorrect proposals | Group C rejections | Repair / CEGIS lift | Median / P95 time | API calls |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `deterministic_baseline` | Real static AST + CPU FX | 1/17 (5.9%) | 1/17 (5.9%) | 0% / 0% | 0/21 (0.0%) | 4/4 | 0.0% | 3.3 / 12.6 ms | 0 |
+| `raw_nemotron_legacy` | Simulated LLM (6 KB, 7-field, no FX) | 5/17 (29.4%) | 1/17 (5.9%) | 0% / 0% | 12/21 (57.1%) | 1/4 | 0.0% | 0.5 / 1.4 ms\* | 20 |
+| `local_ml_cegis` (`local`) | **Real offline ML + real CPU FX** | **15/17 (88.2%)** | **15/17 (88.2%)** | 100% / 66.7% | **0/21 (0.0%)** | **4/4** | 0.0% | 2352.6 / 4474.1 ms (cache: **5.4 ms**) | **0** |
+| `nemotron_harness_cegis` (`nemotron`) | Simulated LLM + real CPU FX CEGIS | **17/17 (100.0%)** | **17/17 (100.0%)** | **100% / 100%** | **0/21 (0.0%)** | **4/4** | **+41.2% (7/17)** | 3633.1 / 7034.1 ms\* | 27 |
+| `hybrid_local_plus_nemotron` (`hybrid`) | Real offline ML + simulated LLM + real CPU FX | **17/17 (100.0%)** | **17/17 (100.0%)** | **100% / 100%** | **0/21 (0.0%)** | **4/4** | +5.9% (1/17) | 3352.7 / 6977.6 ms\* | **10 (-63%)** |
+
+*\*`deterministic_baseline` and `local_ml_cegis` are measured purely offline with real local ML
+and real CPU FX preflight (two `.cu` custom-op cases verified via CPU eager + static `.cu`
+`__global__` checks on macOS without `nvcc`). `raw_nemotron_legacy`, `nemotron_harness_cegis`, and
+the `hybrid` escalation path use a deterministic fault/truncation/injection LLM stress profile so
+all LLM rows exclude network RTT; live NVIDIA Nemotron API runs are supported via
+`evaluate.py --live-nemotron` when `NVIDIA_API_KEY` is set. Security Gate 1 blocked **4/4 (100%)**
+injection/traversal probes (`build_backend="ssh"`, `host`, `../etc/passwd`, `../../escape.cu`).*
+
+Your explicit CLI options, `openassembler.toml` fields, and `--example-batch` archives always take
+precedence. Assisted discovery runs strictly before CPU FX capture and has **zero impact on
+compiled SM80 binaries or runtime execution**. After a successful build, review
+`output/inferred-openassembler.toml` and `output/model-discovery.json` for the exact verified
+contract and full provenance (provider, mode, rounds, repairs, gate statuses, confidence, and
+cache status).
 
 **Contents**
 
@@ -1126,14 +1243,14 @@ For zero-TOML, unmodified PyTorch / CUDA-extension repositories, see the five co
 **The commands**
 
 ```text
-inspect REPO --preflight                                 # discovery, traps, blockers (free)
-init REPO [--dry-run] [--scaffold-kernels]               # scaffold openassembler.toml (+ @kernel stubs)
-compile REPO --backend modal --verify                    # model + every kernel, verified on A100
-run REPO --backend modal --verify-application            # replay the saved model on A100
-run REPO --backend modal --spec REPO/launch/X.json       # run standalone kernels (+ check reference)
+inspect REPO --preflight [--discovery-assistant local|hybrid]  # discovery, traps, blockers (free)
+init REPO [--dry-run] [--discovery-assistant local|hybrid] [--scaffold-kernels]
+compile REPO --backend modal --verify [--progress auto|rich|plain|quiet]
+run REPO --backend modal --verify-application                  # replay the saved model on A100
+run REPO --backend modal --spec REPO/launch/X.json             # run standalone kernels (+ check reference)
 spec REPO --kernel K --set n=4096 --with-reference -o REPO/launch/K.json
-cnr REPO --backend modal --verify [--skip-verify-replay] # compile + run in one go
-... --dry-run                                            # plan only, nothing built or uploaded
+cnr REPO --backend modal --verify [--discovery-assistant local|hybrid] [--skip-verify-replay]
+... --dry-run                                                  # plan only, nothing built or uploaded
 ```
 
 **Where to read more**

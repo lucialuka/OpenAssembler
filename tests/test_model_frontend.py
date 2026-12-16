@@ -294,3 +294,207 @@ def test_example_batch_rejects_malformed_or_inconsistent_arrays(invalid):
     }
     with pytest.raises(ValueError, match='example batch 2'):
         load_batches([valid, bad[invalid]])
+
+
+@pytest.mark.parametrize('mode', ['rich', 'plain', 'quiet'])
+def test_compile_dry_run_progress_modes(tmp_path, monkeypatch, capsys, mode):
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    root = repository(tmp_path)
+    assert main(['compile', str(root), '--dry-run', '--progress', mode]) == 0
+    captured = capsys.readouterr()
+    assert 'OA GPU code only' in captured.out
+    assert 'nothing was run' in captured.out
+    assert '▄' not in captured.out + captured.err
+    assert not (root / 'output').exists()
+    if mode == 'quiet':
+        assert captured.err == ''
+    elif mode == 'plain':
+        assert '\033' not in captured.err
+        assert '\r' not in captured.err
+        assert '[✓]' in captured.err
+        assert 'Validating shapes' in captured.err
+    else:
+        assert '╭─' in captured.err and '╰' in captured.err
+        assert '✓' in captured.err
+        assert '\033[?25h' in captured.err
+
+
+@pytest.mark.parametrize('case_name', ['02_cnn_image_classifier', '05_layers_and_masks'])
+@pytest.mark.parametrize('assist_mode', ['local', 'hybrid'])
+def test_compile_discovery_assistant_local_and_hybrid_on_testcases(
+    tmp_path, monkeypatch, capsys, case_name, assist_mode
+):
+    import base64
+    import shutil
+    from openassembler.modelfront import frontend, runtime
+    from openassembler.torchfront.archive import pack
+
+    pytest.importorskip('torch')
+    monkeypatch.delenv('NVIDIA_API_KEY', raising=False)
+    monkeypatch.setenv('OPENASSEMBLER_DISCOVERY_CACHE', '0')
+
+    src_case = Path(__file__).resolve().parent.parent / 'testcases' / case_name
+    dst = tmp_path / case_name
+    shutil.copytree(src_case, dst)
+    (dst / 'openassembler.toml').unlink()
+
+    # 1. Dry run stays read-only and resolves offline without NVIDIA_API_KEY
+    assert main([
+        'compile', str(dst), '--discovery-assistant', assist_mode, '--dry-run', '--progress', 'plain'
+    ]) == 0
+    captured = capsys.readouterr()
+    assert 'native model:' in captured.out
+    assert 'auto-discovered' in captured.out
+    assert 'nothing was run' in captured.out
+    assert '▄' not in captured.out + captured.err
+    assert '\033' not in captured.err
+    assert not (dst / 'output').exists()
+
+    # 2. Full compile path with stubbed worker publishes inferred contract & provenance
+    seen = []
+
+    def fake_request(body, config):
+        seen.append((body, config))
+        metadata = {k: body[k] for k in ('source_root', 'source_digest', 'config')}
+        metadata.update(schema=1, backend='openassembler')
+        files = {
+            'plan.json': b'{}',
+            'native-ledger.json': b'{}',
+            'model.json': json.dumps(metadata).encode(),
+        }
+        return {'report': {'passed': True}, 'artifacts': base64.b64encode(pack(files)).decode()}
+
+    monkeypatch.setattr(frontend, '_request', fake_request)
+    monkeypatch.setattr(runtime, 'validate_bundle', lambda p: None)
+    assert main([
+        'compile', str(dst), '--discovery-assistant', assist_mode, '--backend', 'local', '--progress', 'quiet'
+    ]) == 0
+    captured_full = capsys.readouterr()
+    assert captured_full.err == ''
+    assert len(seen) == 1
+    cfg = seen[0][1]
+    if case_name == '05_layers_and_masks':
+        assert cfg['input_dtypes'] == ['f32', 'bool']
+    assert (dst / 'output' / 'inferred-openassembler.toml').is_file()
+    disc_json = json.loads((dst / 'output' / 'model-discovery.json').read_text())
+    assert disc_json['ready'] is True
+    assert disc_json['assistance']['provider'] == 'local_ml'
+
+
+def test_compile_custom_ops_detail_shown_in_validate_stage(tmp_path, monkeypatch, capsys):
+    import shutil
+
+    pytest.importorskip('torch')
+    monkeypatch.delenv('NVIDIA_API_KEY', raising=False)
+    monkeypatch.delenv('NO_COLOR', raising=False)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.setenv('OPENASSEMBLER_DISCOVERY_CACHE', '0')
+
+    src_case = Path(__file__).resolve().parent.parent / 'testcases' / '04_custom_kernels_in_model'
+    dst = tmp_path / '04_custom_kernels_in_model'
+    shutil.copytree(src_case, dst)
+    (dst / 'openassembler.toml').unlink()
+
+    assert main([
+        'compile', str(dst), '--discovery-assistant', 'local',
+        '--backend', 'modal', '--dry-run', '--progress', 'plain',
+    ]) == 0
+    plain_cap = capsys.readouterr()
+    assert 'custom_ops=swiglu' in plain_cap.err
+    assert '▄' not in plain_cap.out + plain_cap.err
+    assert '\033' not in plain_cap.err
+
+    assert main([
+        'compile', str(dst), '--discovery-assistant', 'local',
+        '--backend', 'modal', '--dry-run', '--progress', 'rich',
+    ]) == 0
+    rich_cap = capsys.readouterr()
+    assert 'custom_ops=swiglu' in rich_cap.err
+    assert '▄' not in rich_cap.out + rich_cap.err
+    assert '\033[?25h' in rich_cap.err
+
+
+def test_request_live_streams_worker_stages_and_preserves_failure_diagnostics(tmp_path, monkeypatch, capsys):
+    import io
+    import subprocess
+    from openassembler.modelfront import frontend
+    from openassembler.ui.progress import StageTracker
+
+    # Unknown discovery assistant is rejected clearly
+    with pytest.raises(ModelError, match='discovery assistant must be one of'):
+        frontend._load_config(tmp_path, discovery_assistant='unknown_provider')
+
+    # compile_stage delegates to active tracker and falls back to stderr when inactive
+    buf = io.StringIO()
+    with StageTracker(mode='plain', stream=buf) as tr:
+        with frontend._use_tracker(tr):
+            frontend.compile_stage('Scanning the repository to select a compiler frontend')
+    assert '[✓] Scanning repository' in buf.getvalue()
+    frontend.compile_stage('fallback stage message')
+    assert '[openassembler] fallback stage message' in capsys.readouterr().err
+
+    # Live Popen streaming of @@OA_STAGE@@ lines into StageTracker
+    stage_lines = [
+        '@@OA_STAGE@@ {"id":"unpack","label":"Unpacking sources","state":"running"}\n',
+        '@@OA_STAGE@@ {"id":"unpack","label":"Unpacking sources","state":"done","detail":"2 file(s)","ms":12.0}\n',
+        'worker info log line\n',
+        '@@OA_STAGE@@ {"id":"codegen","label":"Assembling SM80 kernels","state":"running"}\n',
+        '@@OA_STAGE@@ {"id":"codegen","label":"Assembling SM80 kernels","state":"done","detail":"4 kernel(s)","ms":45.0}\n',
+    ]
+
+    class FakePopen:
+        def __init__(self, cmd, *, returncode=0, lines=(), write_result=True):
+            self.stdout = io.StringIO(''.join(lines))
+            self._rc = returncode
+            res_idx = cmd.index('--result') + 1
+            if write_result:
+                Path(cmd[res_idx]).write_text(json.dumps({'passed': True, 'ok': True}))
+
+        def wait(self, timeout=None):
+            return self._rc
+
+        def poll(self):
+            return self._rc
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(
+        subprocess,
+        'Popen',
+        lambda cmd, **kw: FakePopen(cmd, returncode=0, lines=stage_lines, write_result=True),
+    )
+    stream_buf = io.StringIO()
+    with StageTracker(mode='plain', stream=stream_buf) as tracker:
+        res = frontend._request(
+            {'action': 'compile', 'progress': True},
+            {'build_backend': 'local', 'budget': 60},
+            tracker=tracker,
+        )
+    assert res == {'passed': True, 'ok': True}
+    rendered = stream_buf.getvalue()
+    assert '[✓] Unpacking sources' in rendered
+    assert '[✓] Assembling SM80 kernels' in rendered
+    assert '▄' not in rendered
+    assert tracker._by_id['worker'].state == 'done'
+    assert tracker._by_id['codegen'].state == 'done'
+
+    # Nonzero exit without result.json retains non-stage diagnostic output
+    fail_lines = [
+        '@@OA_STAGE@@ {"id":"capture","label":"Capturing FX graph","state":"running"}\n',
+        'RuntimeError: worker crash diagnostic detail\n',
+    ]
+    monkeypatch.setattr(
+        subprocess,
+        'Popen',
+        lambda cmd, **kw: FakePopen(cmd, returncode=1, lines=fail_lines, write_result=False),
+    )
+    fail_buf = io.StringIO()
+    with pytest.raises(ModelError, match='worker crash diagnostic detail'):
+        with StageTracker(mode='plain', stream=fail_buf) as tracker:
+            frontend._request(
+                {'action': 'compile', 'progress': True},
+                {'build_backend': 'local', 'budget': 60},
+                tracker=tracker,
+            )

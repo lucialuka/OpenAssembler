@@ -20,10 +20,12 @@ our backend generates the SASS and splices it into a ptxas-built ELF container (
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from openassembler import __version__
@@ -81,9 +83,10 @@ def _model_overrides(a: argparse.Namespace) -> dict:
 
 
 def _frontend_choice(src: Path, out_dir: Path | None, requested: str, *,
-                     entrypoint=None, input_shapes=None, model_overrides: bool = False):
+                     entrypoint=None, input_shapes=None, model_overrides: bool = False,
+                     tracker=None):
     from openassembler.repository import select_frontend
-    if requested != 'native' and src.is_dir():
+    if requested != 'native' and src.is_dir() and tracker is None:
         from openassembler.modelfront.frontend import compile_stage
         compile_stage('Scanning the repository to select a compiler frontend')
     return select_frontend(src, out_dir or (Path(src).resolve() / "output"), requested,
@@ -91,7 +94,55 @@ def _frontend_choice(src: Path, out_dir: Path | None, requested: str, *,
                            model_overrides=model_overrides)
 
 
-def _model_compile_opts(a: argparse.Namespace) -> dict:
+@contextmanager
+def _select_frontend_session(a: argparse.Namespace, overrides: dict):
+    """Run repository frontend selection under a unified StageTracker when appropriate."""
+    from openassembler.ui.progress import StageTracker
+
+    src_path = Path(a.src)
+    out_override = Path(a.out_dir).resolve() if a.out_dir else None
+    has_model_overrides = bool(
+        overrides or getattr(a, 'example_batch', ()) or getattr(a, 'discovery_assistant', None)
+    )
+    use_tracker = src_path.is_dir() and a.frontend not in ('native', 'triton', 'inductor')
+    if not use_tracker:
+        frontend, root, plan = _frontend_choice(
+            src_path, out_override, a.frontend,
+            entrypoint=a.entrypoint, input_shapes=a.input_shapes,
+            model_overrides=has_model_overrides,
+        )
+        yield frontend, root, plan, None
+        return
+
+    progress_mode = getattr(a, 'progress', 'auto')
+    backend_tag = (a.build_host or a.host) or (a.build_backend or a.backend)
+    if backend_tag == 'auto':
+        backend_tag = None
+    with StageTracker(
+        title='Compile (dry-run)' if a.dry_run else 'Compile',
+        target=src_path.name or str(src_path),
+        backend=backend_tag,
+        mode=progress_mode,
+        planned_stages=[('scan', 'Scanning repository')],
+    ) as tracker:
+        t_scan = time.perf_counter()
+        tracker.start('scan', 'Scanning repository')
+        try:
+            frontend, root, plan = _frontend_choice(
+                src_path, out_override, a.frontend,
+                entrypoint=a.entrypoint, input_shapes=a.input_shapes,
+                model_overrides=has_model_overrides,
+                tracker=tracker,
+            )
+        except BaseException as exc:
+            tracker.fail('scan', detail=str(exc)[:120], ms=(time.perf_counter() - t_scan) * 1000)
+            raise
+        scan_detail = f'{frontend} frontend · {len(plan.files)} file(s)' if plan is not None else f'{frontend} frontend'
+        tracker.done('scan', detail=scan_detail, ms=(time.perf_counter() - t_scan) * 1000)
+        yield frontend, root, plan, tracker
+
+
+def _model_compile_opts(a: argparse.Namespace, *, tracker=None) -> dict:
     from openassembler.modelfront.frontend import ModelError
     if a.arch != 'sm_80' or a.fallback:
         raise ModelError('native models require sm_80 and OA code generation without vendor fallback')
@@ -100,17 +151,45 @@ def _model_compile_opts(a: argparse.Namespace) -> dict:
                          '--opt-level/--trials apply to standalone native kernels')
     if a.job_timeout is not None:
         raise ModelError('native model workers use --budget as their hard stage watchdog; omit --job-timeout')
-    return {'verify': a.verify, 'dry_run': a.dry_run, 'no_sass': a.no_sass,
+    opts = {'verify': a.verify, 'dry_run': a.dry_run, 'no_sass': a.no_sass,
             'entrypoint': a.entrypoint, 'input_shapes': a.input_shapes,
             'example_batches': getattr(a, 'example_batch', ()),
             'discovery_assistant': getattr(a, 'discovery_assistant', None),
+            'progress_mode': getattr(a, 'progress', 'auto'),
             'overrides': _model_overrides(a),
             'backend': a.build_backend or a.backend, 'host': a.build_host or a.host,
             'gpu': a.build_gpu or a.gpu,
             'budget': a.build_budget if a.build_budget is not None else a.budget}
+    if tracker is not None:
+        opts['tracker'] = tracker
+    return opts
+
+
+def _make_native_stage_cb(progress_mode: str):
+    if progress_mode == 'quiet':
+        return None
+
+    def _cb(stage_id: str, label: str, state: str = 'running', *, detail: str | None = None, ms: float | None = None) -> None:
+        if state == 'running':
+            line = f'[…] {label}'
+        elif state == 'done':
+            dur = f' ({ms / 1000.0:.2f}s)' if ms is not None else ''
+            line = f'[✓] {label}{dur}'
+        elif state == 'skipped':
+            line = f'[-] {label} (skipped)'
+        elif state == 'warn':
+            line = f'[!] {label}'
+        else:
+            line = f'[✗] {label}'
+        print(line, file=sys.stderr, flush=True)
+        if detail:
+            print(f'    └─ {detail}', file=sys.stderr, flush=True)
+
+    return _cb
 
 
 def _native_build(a: argparse.Namespace):
+    import inspect as _inspect
     from openassembler.build import compile_paths
     from openassembler.remote_build import compile_native
     from openassembler.transport import backend
@@ -134,7 +213,18 @@ def _native_build(a: argparse.Namespace):
             import json
             a._build_errors = json.loads((out / 'build-errors.json').read_text())
         return rc, out, only
-    result = compile_paths(Path(a.src), out, options, a.out)
+    stage_cb = _make_native_stage_cb(getattr(a, 'progress', 'auto'))
+    call_kwargs = {}
+    if stage_cb is not None:
+        try:
+            sig = _inspect.signature(compile_paths)
+            if 'stage_cb' in sig.parameters or any(
+                p.kind == _inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                call_kwargs['stage_cb'] = stage_cb
+        except (TypeError, ValueError):
+            pass
+    result = compile_paths(Path(a.src), out, options, a.out, **call_kwargs)
     a._failed_sources = [str(p) for p in result.failed_sources]
     a._build_errors = result.errors
     return result.rc, result.out_dir, {(str(so.src.resolve()), k.name) for so in result.built for k in so.kept}
@@ -156,7 +246,12 @@ def cmd_inspect(a: argparse.Namespace) -> int:
     import json
     from openassembler.diagnostics import inspect_source, preflight_source
     use_preflight = bool(getattr(a, "preflight", False))
-    report = preflight_source(Path(a.src)) if use_preflight else inspect_source(Path(a.src))
+    assist_mode = getattr(a, "discovery_assistant", None)
+    report = (
+        preflight_source(Path(a.src), discovery_assistant=assist_mode)
+        if use_preflight
+        else inspect_source(Path(a.src), discovery_assistant=assist_mode)
+    )
     if a.json:
         print(json.dumps(report, indent=2))
     else:
@@ -172,7 +267,41 @@ def cmd_inspect(a: argparse.Namespace) -> int:
                 print(f"  model: {candidate['entrypoint']}:{candidate['factory']}")
             if discovery.get('model'):
                 print(f"  inferred input shapes: {discovery['model']['input_shapes']}")
-            print(discovery['scope'])
+            if assistance := discovery.get('assistance'):
+                m = discovery.get('model') or {}
+                if m.get('entrypoint') and m.get('factory'):
+                    dtypes = m.get('input_dtypes') or ['f32'] * len(m.get('input_shapes') or [])
+                    contract_line = (f"  assisted contract: {m['entrypoint']}:{m['factory']} "
+                                     f"mode={m.get('mode', 'inference')} dtypes={dtypes}")
+                    cops = m.get('custom_ops') or []
+                    if cops:
+                        cop_names = [
+                            str(op.get('name') or str(op.get('replace', '')).rsplit(':', 1)[-1])
+                            for op in cops if isinstance(op, dict)
+                        ]
+                        cop_names = [n for n in cop_names if n]
+                        if cop_names:
+                            contract_line += f" custom_ops={','.join(cop_names)}"
+                    print(contract_line)
+                prov_parts = [
+                    f"provider={assistance.get('provider')}",
+                    f"mode={assistance.get('mode')}",
+                    f"rounds={assistance.get('rounds', 1)}",
+                ]
+                if assistance.get('confidence') is not None:
+                    prov_parts.append(f"confidence={assistance['confidence']:.2f}")
+                fx_gate = (assistance.get('gates') or {}).get('fx_preflight')
+                if fx_gate:
+                    prov_parts.append(f"fx_gate={fx_gate}")
+                if assistance.get('repairs'):
+                    prov_parts.append(f"repairs={','.join(assistance['repairs'])}")
+                if assistance.get('cache_hit'):
+                    prov_parts.append("(cached)")
+                print(f"  discovery assistance: {' '.join(prov_parts)}")
+            elif discovery.get('assistance_error'):
+                print(f"  discovery assistance failed: {discovery['assistance_error']}")
+            if discovery.get('scope'):
+                print(discovery['scope'])
         if preflight := report.get('preflight'):
             print("preflight:")
             scaf = preflight.get('scaffolding') or {}
@@ -222,10 +351,33 @@ def cmd_init(a: argparse.Namespace) -> int:
         return 1
 
     files, _ = project.walk(src, src / "output")
-    pf_report = preflight_source(src)
+    assist_mode = getattr(a, "discovery_assistant", None)
+    has_cli_hints = bool(a.entrypoint or a.input_shapes is not None)
+    pf_report = preflight_source(src, discovery_assistant=None if has_cli_hints else assist_mode)
     preflight = pf_report.get("preflight", {})
     disc = pf_report.get("model_discovery") or discover_model(src, files, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
+    if has_cli_hints and not disc.get("ready"):
+        disc = discover_model(src, files, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
     scaf = dict(preflight.get("scaffolding") or disc.get("scaffolding") or {})
+
+    # When --discovery-assistant is requested and static discovery could not infer
+    # a complete contract, run the verified discovery harness.
+    static_has_contract = (
+        bool((disc.get("model") or {}).get("entrypoint") or scaf.get("entrypoint") or a.entrypoint)
+        and bool((disc.get("model") or {}).get("factory") or scaf.get("factory") or a.entrypoint)
+        and bool((disc.get("model") or {}).get("input_shapes") or scaf.get("input_shapes") or a.input_shapes is not None)
+    )
+    if assist_mode and not disc.get("ready") and not static_has_contract and not disc.get("assistance_error"):
+        from openassembler.modelfront.discovery_assistant import AssistError
+        from openassembler.modelfront.discovery_harness import discover_with_harness
+        try:
+            disc = discover_with_harness(
+                src, files, disc, provider=assist_mode,
+                entrypoint=a.entrypoint, input_shapes=a.input_shapes,
+            )
+        except AssistError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
     base = dict(disc.get("model") or {})
     if a.entrypoint:
@@ -254,17 +406,30 @@ def cmd_init(a: argparse.Namespace) -> int:
             base["input_ranges"] = scaf["input_ranges"]
 
     if not base.get("entrypoint") or not base.get("factory") or not base.get("input_shapes"):
-        msg = disc.get("error") or "could not infer entrypoint, factory, and input_shapes; pass --entrypoint FILE:FACTORY and --input-shapes '[[...]]'"
+        msg = (
+            disc.get("assistance_error")
+            or disc.get("error")
+            or "could not infer entrypoint, factory, and input_shapes; pass --entrypoint FILE:FACTORY and --input-shapes '[[...]]'"
+        )
         print(f"error: {msg}", file=sys.stderr)
         return 1
+
+    assisted = bool(disc.get("assistance"))
+
+    def _pick(key: str, default=None):
+        if assisted:
+            val = base.get(key)
+            return val if val is not None else scaf.get(key, default)
+        val = scaf.get(key)
+        return val if val is not None else base.get(key, default)
 
     cfg: dict = {
         "entrypoint": base["entrypoint"],
         "factory": base["factory"],
         "input_shapes": base["input_shapes"],
         "math": base.get("math", "fp32"),
-        "mode": scaf.get("mode", base.get("mode", "inference")),
-        "loss": scaf.get("loss", "mse"),
+        "mode": _pick("mode", "inference"),
+        "loss": _pick("loss", "mse"),
     }
     if getattr(a, "backend", None):
         cfg["build_backend"] = a.backend
@@ -274,10 +439,12 @@ def cmd_init(a: argparse.Namespace) -> int:
         cfg["input_ranges"] = base["input_ranges"]
     for key in ("ignore_index", "label_smoothing", "output_key", "output_index",
                 "dropout", "prepare", "autograd_functions", "clip_grad_norm", "optimizer",
-                "learning_rate", "momentum", "weight_decay", "beta1", "beta2", "epsilon", "lr_schedule"):
-        if scaf.get(key) is not None:
-            cfg[key] = scaf[key]
-    if scaf.get("allow_inplace"):
+                "learning_rate", "momentum", "weight_decay", "beta1", "beta2", "epsilon",
+                "dampening", "nesterov", "maximize", "amsgrad", "lr_schedule", "custom_ops"):
+        val = _pick(key)
+        if val is not None:
+            cfg[key] = val
+    if _pick("allow_inplace"):
         cfg["allow_inplace"] = True
     if base.get("factory_config") or scaf.get("factory_config"):
         cfg["factory_config"] = base.get("factory_config") or scaf.get("factory_config")
@@ -305,7 +472,7 @@ def cmd_init(a: argparse.Namespace) -> int:
         project.write_atomic(dest, toml_text)
 
     if a.json:
-        print(json.dumps({
+        payload = {
             "config_path": str(dest),
             "written": not a.dry_run,
             "config": cfg,
@@ -314,10 +481,16 @@ def cmd_init(a: argparse.Namespace) -> int:
             "info": preflight.get("info", []),
             "scaffolded_kernels": scaffolded_kernels,
             "skipped_kernels": skipped_kernels,
-        }, indent=2))
+        }
+        if disc.get("assistance"):
+            payload["assistance"] = disc["assistance"]
+        print(json.dumps(payload, indent=2))
     else:
         action = "dry run: would write" if a.dry_run else "wrote"
         print(f"{action} {dest} ({cfg['entrypoint']}:{cfg['factory']}, mode={cfg['mode']}, shapes={cfg['input_shapes']})")
+        if assistance := disc.get("assistance"):
+            print(f"discovery assistance: provider={assistance.get('provider')} "
+                  f"mode={assistance.get('mode')} rounds={assistance.get('rounds', 1)}")
         print("note: openassembler.toml is optional when auto-discovery succeeds; edit only keys you want to override.")
         if a.dry_run:
             print(toml_text, end="")
@@ -343,18 +516,19 @@ def cmd_compile(a: argparse.Namespace) -> int:
     from openassembler.transport import TransportError
     from openassembler.workflow import output_dir
     overrides = _model_overrides(a)
-    frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
-                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())
-                                                                  or getattr(a, 'discovery_assistant', None)))
-    if frontend == "model":
-        from openassembler.modelfront.frontend import compile_model_repository
-        return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a))
-    if plan is not None and not plan.has_native and not a.compile_commands:
-        from openassembler.repository import native_error
-        a._failure = str(native_error(plan))
-        print(f"error: {a._failure}", file=sys.stderr)
-        return 1
+    with _select_frontend_session(a, overrides) as (frontend, root, plan, tracker):
+        if frontend == "model":
+            from openassembler.modelfront.frontend import compile_model_repository
+            return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a, tracker=tracker))
+        if plan is not None and not plan.has_native and not a.compile_commands:
+            from openassembler.repository import native_error
+            if tracker is not None:
+                tracker.finish(success=False, summary='Nothing to compile')
+            a._failure = str(native_error(plan))
+            print(f"error: {a._failure}", file=sys.stderr)
+            return 1
+        if tracker is not None:
+            tracker.finish(success=True, summary='Native kernel repository')
     try:
         return _native_build(a)[0]
     except (project.ProjectError, TransportError, OSError, ValueError) as exc:
@@ -565,18 +739,27 @@ def cmd_cnr(a: argparse.Namespace) -> int:
     if getattr(a, "skip_verify_replay", False) and not a.verify:
         raise ValueError("--skip-verify-replay requires --verify")
     overrides = _model_overrides(a)
-    frontend, root, plan = _frontend_choice(Path(a.src), Path(a.out_dir).resolve() if a.out_dir else None,
-                                             a.frontend, entrypoint=a.entrypoint, input_shapes=a.input_shapes,
-                                             model_overrides=bool(overrides or getattr(a, 'example_batch', ())
-                                                                  or getattr(a, 'discovery_assistant', None)))
+    with _select_frontend_session(a, overrides) as (frontend, root, plan, tracker):
+        if frontend == "model":
+            from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
+            if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
+                if tracker is not None:
+                    tracker.finish(success=False, summary='Invalid options')
+                raise ValueError('--save-jobs, -n and --reps apply to standalone kernels, not native models')
+            out = output_dir(root, a.out_dir)
+            rc = compile_model_repository(root, out, **_model_compile_opts(a, tracker=tracker))
+            if rc:
+                return rc
+        elif plan is not None and not plan.has_native and not a.compile_commands:
+            from openassembler.repository import native_error
+            if tracker is not None:
+                tracker.finish(success=False, summary='Nothing to compile')
+            a._failure = str(native_error(plan))
+            print(f"error: {a._failure}", file=sys.stderr)
+            return 1
+        elif tracker is not None:
+            tracker.finish(success=True, summary='Native kernel repository')
     if frontend == "model":
-        from openassembler.modelfront.frontend import compile_model_repository, run_model_repository
-        if a.save_jobs or (not a.spec and (a.n != 1 << 20 or a.reps != 20)):
-            raise ValueError('--save-jobs, -n and --reps apply to standalone kernels, not native models')
-        out = output_dir(root, a.out_dir)
-        rc = compile_model_repository(root, out, **_model_compile_opts(a))
-        if rc:
-            return rc
         if a.dry_run:
             print(f'run: would execute the saved OA native model on {a.backend}'
                   + (f' and then the kernels in {a.spec}' if a.spec else '') + '; nothing was run')
@@ -605,11 +788,6 @@ def cmd_cnr(a: argparse.Namespace) -> int:
             else:
                 a.backend = 'local' if _platform.system() == 'Linux' else 'modal'
         return run_command(_run_opts(a, str(out / 'repository-native')))
-    if plan is not None and not plan.has_native and not a.compile_commands:
-        from openassembler.repository import native_error
-        a._failure = str(native_error(plan))
-        print(f"error: {a._failure}", file=sys.stderr)
-        return 1
     try:
         # Validate execution flags before incurring remote build work.
         validate_options(_run_opts(a, str(output_dir(Path(a.src), a.out_dir))), check_spec=True)
@@ -884,8 +1062,10 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
-    pc.add_argument('--discovery-assistant', choices=('nemotron',),
-                    help='allow selected Python excerpts to be sent to NVIDIA when local model discovery is incomplete')
+    pc.add_argument('--discovery-assistant', choices=('local', 'nemotron', 'hybrid'), default=None,
+                    help='use assisted model discovery (local ML policy, NVIDIA Nemotron, or hybrid) when static discovery is incomplete')
+    pc.add_argument('--progress', choices=('auto', 'rich', 'plain', 'quiet'), default='auto',
+                    help='compilation stage progress display mode (auto, rich, plain, or quiet)')
     _add_example_batch_arg(pc)
     pc.add_argument('--train', action='store_true',
                     help='override model mode to training without editing openassembler.toml')
@@ -992,6 +1172,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi = sub.add_parser("inspect", help="show source coverage without running code or using a GPU")
     pi.add_argument("src", metavar="SRC", nargs="?", default=".")
     pi.add_argument("--preflight", action="store_true", help="run static AST (+ optional CPU FX) preflight checks")
+    pi.add_argument("--discovery-assistant", choices=("local", "nemotron", "hybrid"), default=None,
+                    help="use assisted model discovery (local, nemotron, or hybrid) when static discovery is incomplete")
     pi.add_argument("--json", action="store_true", help="print the complete machine-readable inventory")
     pi.set_defaults(func=cmd_inspect)
 
@@ -1001,6 +1183,8 @@ def build_parser() -> argparse.ArgumentParser:
     pinit.add_argument("--entrypoint", metavar="FILE:FACTORY", default=None, help="override model entrypoint and factory")
     pinit.add_argument("--input-shapes", type=_parse_shapes_option, metavar="JSON", default=None,
                        help="override input shapes JSON, e.g. '[[4, 16]]'")
+    pinit.add_argument("--discovery-assistant", choices=("local", "nemotron", "hybrid"), default=None,
+                       help="use assisted model discovery (local, nemotron, or hybrid) when static discovery cannot infer a model contract")
     pinit.add_argument("--backend", default=None, metavar="auto|local|modal|user@host",
                        help="optional default build_backend to record in openassembler.toml")
     pinit.add_argument("--force", action="store_true", help="overwrite an existing openassembler.toml")

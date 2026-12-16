@@ -1003,22 +1003,41 @@ def _print_source(so: SourceOut, out_dir: Path, opt: Options, single: bool) -> N
             print(f"(not written: {k.name} did not pass --verify)", file=sys.stderr)
 
 
-def compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = None) -> CompileResult:
+def _emit_stage(stage_cb, stage_id: str, label: str, state: str = "running", *,
+                detail: str | None = None, ms: float | None = None) -> None:
+    if stage_cb is None:
+        return
+    if hasattr(stage_cb, "start") and hasattr(stage_cb, "done"):
+        if state == "running":
+            stage_cb.start(stage_id, label, detail=detail)
+        elif state == "done":
+            stage_cb.done(stage_id, detail=detail, ms=ms)
+        elif state == "failed":
+            stage_cb.fail(stage_id, detail=detail, ms=ms)
+        elif state == "skipped":
+            stage_cb.skip(stage_id, detail=detail)
+        elif state == "warn":
+            stage_cb.warn(stage_id, detail=detail, ms=ms)
+    else:
+        stage_cb(stage_id, label, state, detail=detail, ms=ms)
+
+
+def compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = None, *, stage_cb=None) -> CompileResult:
     """Compile into a tree held exclusively by this writer."""
     if not Path(src).exists() or opt.arch != 'sm_80':
-        return _compile_paths(src, out_dir, opt, o_name)
+        return _compile_paths(src, out_dir, opt, o_name, stage_cb=stage_cb)
     if type(opt.trials) is not int or opt.trials < 1:
         _err('--trials must be a positive integer')
         return CompileResult(1)
     try:
         with P.output_lock(out_dir):
-            return _compile_paths(src, out_dir, opt, o_name)
+            return _compile_paths(src, out_dir, opt, o_name, stage_cb=stage_cb)
     except (P.ProjectError, OSError) as exc:
         _err(str(exc))
         return CompileResult(1)
 
 
-def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = None) -> CompileResult:
+def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = None, *, stage_cb=None) -> CompileResult:
     """`openassembler compile SRC`: a file or a directory. Returns the exit code and what
     was written (cnr runs exactly those kernels)."""
     from openassembler.isa.encode import EncodeError
@@ -1039,6 +1058,8 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
         _err(f"{src} is inside the output folder {out_dir}; pass a different --out-dir")
         return CompileResult(1)
 
+    _disc_started = time.perf_counter() if stage_cb is not None else 0.0
+    _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "running")
     try:
         from openassembler.compilation_database import discover as discover_commands
         _database, commands = discover_commands(src_abs, opt.compile_commands)
@@ -1047,6 +1068,7 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
             if lang is None:
                 _err(f"don't know how to compile {src.suffix or 'extension-less'!r} files "
                      f"(supported: {' '.join(P.SOURCE_EXTS)}); a directory compiles every kernel in it")
+                _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "failed")
                 return CompileResult(1)
             name, note = P.single_output_name(src, o_name)
             if note:
@@ -1058,6 +1080,7 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
             if o_name is not None:
                 _err("-o names the output of a single file; for a directory the outputs mirror the tree "
                      "(use --out-dir to choose where)")
+                _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "failed")
                 return CompileResult(1)
             root = src_abs
             files, _used_git = P.walk(root, out_dir_abs)
@@ -1083,11 +1106,16 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
                 _err(f"nothing to compile in {src}: no .ptx with .entry, .cu/.cpp with __global__, "
                      f"or .py with @kernel (found: {what}). For a PyTorch model, add a [model] table "
                      "with entrypoint and input_shapes to openassembler.toml; see docs/MODELS.md")
+                _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "failed")
                 return CompileResult(1)
         out_dir_abs = P.prepare_out_dir(out_dir)
     except P.ProjectError as e:
         _err(str(e))
+        _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "failed", detail=str(e))
         return CompileResult(1)
+    _emit_stage(stage_cb, "discover", "Discovering native kernel sources", "done",
+                detail=f"{len(candidates)} source file(s)",
+                ms=(time.perf_counter() - _disc_started) * 1000 if stage_cb is not None else None)
 
     if not single:
         need = ["ptxas"] + (["nvdisasm"] if not opt.no_sass else []) + \
@@ -1161,6 +1189,9 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
                        'compile_commands':_database if opt.device_libraries and _database else opt.compile_commands})
         return build_source(s, lang, name, o, single=single)
 
+    _build_started = time.perf_counter() if stage_cb is not None else 0.0
+    _emit_stage(stage_cb, "compile", "Compiling native kernels to SM80 SASS", "running",
+                detail=f"{len(candidates)} source file(s)")
     if build_jobs == 1:
         results = [build_one(item) for item in candidates]
     else:
@@ -1168,7 +1199,16 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
         with concurrent.futures.ThreadPoolExecutor(max_workers=build_jobs,
                                                     thread_name_prefix="openassembler-build") as pool:
             results = list(pool.map(build_one, candidates))
+    if stage_cb is not None:
+        _ok_kernels = sum(len(so.kept) for so in results if so.files)
+        _bad_sources = sum(1 for so in results if so.error or so.failed)
+        _state = "failed" if (_bad_sources and not _ok_kernels) else ("warn" if _bad_sources else "done")
+        _emit_stage(stage_cb, "compile", "Compiling native kernels to SM80 SASS", _state,
+                    detail=f"{_ok_kernels} kernel(s) assembled",
+                    ms=(time.perf_counter() - _build_started) * 1000)
 
+    _pub_started = time.perf_counter() if stage_cb is not None else 0.0
+    _emit_stage(stage_cb, "publish", "Writing cubin, SASS & manifest", "running")
     for so in results:
         s, name = so.src, so.name
         if so.files:
@@ -1188,6 +1228,9 @@ def _compile_paths(src: Path, out_dir: Path, opt: Options, o_name: str | None = 
             so.warnings.append(f"kept the previous build of {_show(s)} in {prev['cubin']}; it is out of date")
         _print_source(so, out_dir_abs, opt, single)
         rc = 1 if 1 in (rc, so.rc) else max(rc, so.rc)
+    _emit_stage(stage_cb, "publish", "Writing cubin, SASS & manifest", "done" if built else "skipped",
+                detail=f"{len(built)} source output(s)",
+                ms=(time.perf_counter() - _pub_started) * 1000 if stage_cb is not None else None)
 
     if not single:
         if opt.kernel and not any(k.name == opt.kernel for so in results for k in so.kernels):

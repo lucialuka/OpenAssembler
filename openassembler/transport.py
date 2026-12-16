@@ -9,6 +9,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 
@@ -65,8 +67,79 @@ def runtime_files(*, native: bool = False) -> dict[str, bytes]:
             if p.is_file() and not p.is_symlink() and '__pycache__' not in p.parts}
 
 
+def _run_streaming(cmd: list[str], *, timeout: float, host: str, on_line) -> None:
+    """Run an SSH command streaming merged stdout/stderr line by line with timeout enforcement."""
+    from openassembler.ui.progress import parse_stage_line
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    deadline = time.monotonic() + timeout
+    timed_out = threading.Event()
+
+    def _expire() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout, _expire)
+    timer.daemon = True
+    timer.start()
+    diag_chunks: list[str] = []
+    diag_len = 0
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if timed_out.is_set() or time.monotonic() > deadline:
+                _expire()
+                break
+            on_line(line)
+            if parse_stage_line(line) is None:
+                diag_chunks.append(line)
+                diag_len += len(line)
+                while diag_len > 16384 and len(diag_chunks) > 1:
+                    diag_len -= len(diag_chunks.pop(0))
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            rc = proc.wait(timeout=remaining if not timed_out.is_set() else 1.0)
+        except subprocess.TimeoutExpired:
+            _expire()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+            raise TransportError(f'SSH transport to {host} timed out after {timeout:g}s') from None
+    except BaseException:
+        timer.cancel()
+        try:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+    finally:
+        timer.cancel()
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+    if timed_out.is_set():
+        raise TransportError(f'SSH transport to {host} timed out after {timeout:g}s')
+    if rc != 0:
+        tail = ''.join(diag_chunks)[-4000:]
+        raise TransportError(f'SSH transport to {host} failed (exit {rc}): {tail}')
+
+
 def ssh_request(host: str, request: Path, result: Path, runtime: bytes,
-                module: str, budget: float, *, live: bool = False) -> None:
+                module: str, budget: float, *, live: bool = False, on_line=None) -> None:
     """Run one JSON worker on an existing Linux host, returning its result file.
 
     Remote directories are unique per invocation. Failed cleanup must not hide
@@ -102,9 +175,13 @@ def ssh_request(host: str, request: Path, result: Path, runtime: bytes,
         command = (f'cd {q(rdir)} && python3 -c {q(setup)} && '
                    f'timeout {budget + 60:g}s python3 -m {q(module)} '
                    f'--request {q(request.name)} --result {q(result.name)}')
-        completed = call(['ssh', *opts, destination, command], timeout=budget + 120, stream=live)
-        if not live:
-            print(completed.stdout, end='')
+        if live and on_line is not None:
+            _run_streaming(['ssh', *opts, destination, command], timeout=budget + 120,
+                           host=host, on_line=on_line)
+        else:
+            completed = call(['ssh', *opts, destination, command], timeout=budget + 120, stream=live)
+            if not live:
+                print(completed.stdout, end='')
         call(['scp', '-q', *opts, f'{host}:{rdir}/{result.name}', str(result)])
     finally:
         try:

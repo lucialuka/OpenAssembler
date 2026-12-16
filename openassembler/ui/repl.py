@@ -12,6 +12,7 @@ import time
 from openassembler.cli import build_parser, dispatch, source_arguments
 from openassembler.ui.banner import render
 from openassembler.ui.colors import supports_color
+from openassembler.ui.progress import PROGRESS_MODES
 
 BUILTINS = ("help", "?", "cd", "pwd", "clear", "exit", "quit", "q")
 BUILTIN_HELP = """
@@ -63,10 +64,18 @@ def completion_candidates(line: str, text: str, parser) -> list[str]:
     except ValueError:
         return []
     current = parser
+    enum_value = False
     if not before:
         choices = [*BUILTINS, *_commands(parser)]
     elif before[-1] in ("--backend", "--build-backend"):
         choices = ["modal", "local", "auto", "user@host"]
+        enum_value = True
+    elif before[-1] == "--progress":
+        choices = list(PROGRESS_MODES)
+        enum_value = True
+    elif before[-1] == "--discovery-assistant":
+        choices = ["local", "nemotron", "hybrid"]
+        enum_value = True
     else:
         if before[0] == "help":
             before = before[1:]
@@ -77,7 +86,7 @@ def completion_candidates(line: str, text: str, parser) -> list[str]:
         choices = list(_commands(current))
         choices += [flag for a in current._actions for flag in a.option_strings]
     matches = [choice + " " for choice in choices if choice.startswith(text)]
-    if not text.startswith("-"):
+    if not enum_value and not text.startswith("-"):
         partial = Path(text).expanduser()
         parent = partial.parent if text and not text.endswith("/") else partial
         prefix = text.rsplit("/", 1)[-1] if not text.endswith("/") else ""

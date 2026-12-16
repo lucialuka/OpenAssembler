@@ -19,8 +19,19 @@ passed `cnr --verify` on A100 after omitting the TOML from a temporary copy.
 Discovery found `model.py:create_model`, `[32, 16]` FP32 inputs, MSE, and SGD
 with momentum `0.9`, weight decay `1e-4`, and learning rate `0.01`. The build
 and replay each passed 156 checks over three training iterations and recorded
-zero vendor compute launches. The CLI displayed discovery, capture, assembly,
-verification and packaging stages. [Tabular regression repository](../testcases/01_tabular_residual_regressor) · [Repository workflow](ML_REPO_GUIDE.md#compilation-progress)
+zero vendor compute launches. `compile`, `compiler`, and `cnr` now render live
+stage checklists (`--progress auto|rich|plain|quiet`, streaming `@@OA_STAGE@@`
+events across local, SSH, and Modal builds on `stderr`). On the held-out 21-repo
+discovery corpus (`17` solvable, `4` negative/security), offline Method 1
+(`--discovery-assistant local`, real local ML/RL policy + real CPU FX preflight)
+recovered **15/17 (88.2%)** full contracts with **0/21 (0.0%)** incorrect
+proposals, **4/4** Group C rejections, and `5.38 ms` warm cache-hit median
+latency (`2,352.6 ms` cold subprocess preflight), while Method 2 (`nemotron`)
+and `hybrid` reached **17/17 (100.0%)** full-contract accuracy with **0/21**
+incorrect proposals under the deterministic simulated LLM fault-injection profile
+(`hybrid` cutting API calls **63.0%**, `27 → 10`; live NVIDIA API runs supported
+via `--live-nemotron` when `NVIDIA_API_KEY` is set).
+[Tabular regression repository](../testcases/01_tabular_residual_regressor) · [Compilation progress](ML_REPO_GUIDE.md#compilation-progress) · [Discovery evaluation](../compiler_exp/discovery_harness/README.md)
 
 ## Whole-model results
 
@@ -392,10 +403,14 @@ was unsupported then) and has now been verified across variable-length batches.
   without PyTorch/CUDA tools).
 
 ### Tooling and workflow
-- CLI and interactive shell with completion: `inspect` (incl. `--preflight`),
-  `init` (incl. `--scaffold-kernels`), `compile`, `run`, `cnr` (incl.
+- CLI and interactive shell with completion: `inspect` (incl. `--preflight` and
+  `--discovery-assistant local|nemotron|hybrid`), `init` (incl.
+  `--discovery-assistant` and `--scaffold-kernels`), `compile`, `run`, `cnr`
+  (incl. `--progress auto|rich|plain|quiet`, `--discovery-assistant`, and
   `--skip-verify-replay`), `spec` (incl. `--with-reference`), `gemm`, `rowwise`,
-  `verify`, `status`, `update` and research commands.
+  `verify`, `status`, `update` and research commands. Live `@@OA_STAGE@@` stage
+  checklists stream to `stderr` across local, SSH, and Modal builds without
+  polluting `--json` `stdout`.
 - Local, SSH and Modal execution with per-job watchdogs and fault isolation;
   remote builds that ship the installed compiler; per-stage budgets.
 - One `compile REPO` builds and verifies a model (zero-TOML or configured) and
@@ -550,7 +565,7 @@ The original 51-item review is tracked in
 | G52 | Memory safety for generated operators | Partial. A100 memory checks cover FP32 GEMM final tiles and shifted operand pointers, BF16 batched transposes and the tuned long-K GEMM, grouped, depthwise and split-K convolution, wide reductions, ragged gradients, and gather and index selection with invalid int64 indices. The selected input and weight gradients also have hardware checks for partial tiles and dense fallback with nonfinite values. Extend hardware checks to additional layout tails and larger shape grids. This covers graph-generated code alongside the source-language checks in G09. |
 | G53 | Representative input batches for repository compilation | The CLI accepts matching `--example-batch` archives for compilation and replay, including correlated inputs and training targets. An unchanged repository passed inference and labeled training on A100. Each compiled plan uses fixed shapes. See the [repository guide](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
 | G54 | Reproducible performance acceptance | Partial. The [ten-repository runner](../exp/full_ml_benchmark/README.md) runs from `main` and records failed cases, cold compile times and warm timings. The [BF16 comparison](../exp/triton_parity/a100_review/README.md#bf16-packing-and-matrix-tiling) includes conversion, padding and cropping in the linear timing. The shortlist comparison covers a full SGD step with matching updates. The [attention comparison](../exp/triton_parity/a100_review/README.md#compact-fp32-attention) includes direct Triton, Inductor and full models. Extend paired tests to automated acceptance, transfers and serving workloads. |
-| G55 | Assisted discovery for complex repositories | Partial. Compilation reports live stages. Optional Nemotron discovery proposes model metadata for an incomplete local contract and records its provenance. Measure recovered repositories, incorrect proposals, abstentions, and added compile time on a held-out corpus with known contracts. [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |
+| G55 | Assisted discovery for complex repositories | Partial. Live `@@OA_STAGE@@` stage checklists (`--progress auto\|rich\|plain\|quiet`) stream across local, SSH, and Modal builds, and the 3-gate compiler-grounded discovery harness (`--discovery-assistant local\|nemotron\|hybrid`, full 33-field allowlist, deterministic micro-repair, 3-round CEGIS, content-addressed cache) is evaluated on a held-out 21-repo corpus (`17` solvable, `4` negative/security). Real offline execution (`deterministic_baseline`: `1/17` / `5.9%`, `0/21` incorrect; Method 1 `local_ml_cegis`, real offline ML/RL policy trained on a disjoint 54-repo synthetic set + real CPU FX preflight: **`15/17` (`88.2%`)** full-contract recovery, `100%`/`66.7%` custom-op P/R, **`0/21` (`0.0%`)** incorrect, `4/4` Group C rejections, `0` API calls, `2,352.6 ms` cold / `5.38 ms` warm-cache median). Under the deterministic simulated LLM fault/truncation/injection profile + real CPU FX preflight: legacy single-shot `raw_nemotron_legacy` admitted `12/21` (`57.1%`) incorrect proposals (`5/17` recovery, `1/17` full contract), whereas Method 2 `nemotron_harness_cegis` reached **`17/17` (`100.0%`)** full-contract accuracy (`+41.2%` / `7/17` repair lift, `0/21` incorrect, `27` API calls) and `hybrid_local_plus_nemotron` reached **`17/17` (`100.0%`)** with `0/21` incorrect and `10` API calls (`-63.0%`). Security Gate 1 blocked `4/4` (`100%`) injection/traversal probes. Live NVIDIA Nemotron API runs (`--live-nemotron` with `NVIDIA_API_KEY`) and full A100 compile/replay across all 17 held-out repos remain open. [Evaluation](../compiler_exp/discovery_harness/README.md) · [Workflow](ML_REPO_GUIDE.md#assisted-model-discovery) |
 | G56 | Compensated TF32 projection performance and accuracy | Partial. A100 supports dense TF32 MMA and opt-in forward selections. Extend numerical checks to wider value ranges and reductions beyond 1,536. Reduce packing and output conversion costs, measure fused bias on expanding projections, and compare each proposed selection with FP32, direct Triton and Inductor. [Projection measurements](../exp/triton_parity/a100_review/README.md#compensated-tf32-projections) |
 | G57 | Shared shortlist derivatives and updates | Partial. Eligible A100 plans compute derivatives for up to 512 picks without allocating the full upstream gradient. Large input derivatives reuse sorted compact operands in a tiled FP32 matrix product. Returned weight and bias gradients stay dense. Reduce the cost of expanding and applying parameter gradients and check optimizer state, reused gradients and duplicate updates against packed Inductor. [Shared shortlist measurements](../exp/triton_parity/a100_review/README.md#packed-fp32-matrix-schedules-for-inference-and-training) |
 | G58 | Evidence for each supported operator | Open. Generate an inventory that links each public operator to its capture, forward, backward and native A100 tests. Record which advertised dtypes, layouts and shape tails each test runs. Prioritize missing tests for operators reached by unchanged repositories and record which operators block each unsuccessful compile. |

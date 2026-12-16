@@ -54,8 +54,8 @@ run examples/native_model --backend user@a100 --verify-application
 | `openassembler --help` | List the top-level commands. |
 | `openassembler --version` | Print the installed OpenAssembler version. |
 | `[SRC]` / `compile [SRC]` / `compiler [SRC]` | Compile discovered OA kernels or a configured/inferred native Python model graph. |
-| `inspect [SRC] [--preflight] [--json]` | Inspect repository coverage, traps, blockers, and optional CPU FX preflight without using a GPU. |
-| `init [SRC] [options]` | Scaffold an editable `openassembler.toml` (and optional `@kernel` stubs for Triton/Numba) from static discovery. |
+| `inspect [SRC] [--preflight] [--discovery-assistant MODE] [--json]` | Inspect repository coverage, traps, blockers, optional assisted discovery, and CPU FX preflight without using a GPU. |
+| `init [SRC] [options]` | Scaffold an editable `openassembler.toml` (and optional `@kernel` stubs for Triton/Numba) from static or assisted discovery. |
 | `gemm ...` | Generate and compile a checked native A100 FP16/BF16 GEMM. |
 | `rowwise ...` | Generate and compile cooperative native FP32 softmax or LayerNorm. |
 | `run [PATH]` | Execute existing kernel cubins or replay a bundled OA-native model. |
@@ -80,15 +80,16 @@ requires `run`. Flags belong after their command, for example
 
 ## `inspect`: static repository coverage and preflight
 
-`inspect [SRC] [--preflight] [--json]` defaults to the current directory and
-never compiles or contacts a GPU. Without `--preflight`, it never imports user
+`inspect [SRC] [--preflight] [--discovery-assistant local|nemotron|hybrid] [--json]` defaults to the current directory and
+never compiles or contacts a GPU. Without `--preflight` or `--discovery-assistant`, it never imports user
 code; it reports the selected frontend, native kernel candidates, other files
 with skip reasons, warnings, and build system hints.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--preflight` | Off | Run static AST preflight (scaffolding contract, `ADAM_ZERO_GRAD_BIAS_TRAP`, unregistered `autograd.Function`, `Dropout(p>0)`, `inplace=True`, PyTorch extension `.cu` auto-isolation info, foreign Triton/Numba kernels, hard blockers such as `while` loops or unsupported ops) plus live CPU FX preflight (`fx_preflight`) when `torch` is installed in the active environment. |
-| `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set). |
+| `--discovery-assistant local\|nemotron\|hybrid` | Off | When static discovery is incomplete, run the 3-gate compiler-grounded discovery harness (`local` offline ML/RL policy, `nemotron` API CEGIS requiring `NVIDIA_API_KEY`, or `hybrid` local-first escalation) and verify the contract via isolated CPU FX preflight. Provenance appears in `model_discovery.assistance`. [Assisted discovery](ML_REPO_GUIDE.md#assisted-model-discovery) |
+| `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set and `model_discovery.assistance` when assisted discovery runs) on `stdout` without decorative progress output. |
 
 Exit 0 means a configured model, an inferred/scaffolded model contract, or a
 native kernel candidate was found and the preflight checks that ran passed.
@@ -121,6 +122,7 @@ want to pin, inspect, or edit settings, add `[[model.custom_ops]]`, or scaffold
 | `-o FILE`, `--out FILE`, `--output FILE` | `SRC/openassembler.toml` | Destination TOML path. |
 | `--entrypoint FILE:FACTORY` | Discovered | Override model entrypoint and factory. |
 | `--input-shapes JSON` | Discovered | Override exact input shapes, e.g. `'[[4, 16]]'`. |
+| `--discovery-assistant local\|nemotron\|hybrid` | Off | Run the verified 3-gate discovery harness (`local`, `nemotron`, or `hybrid`) when static discovery cannot infer a complete model contract; records provenance in `--json` output under `assistance`. |
 | `--backend MODE` | `modal` (or discovered) | Set `build_backend` in the scaffolded TOML (`auto`, `local`, `modal`, or `user@host`). |
 | `--force` | Off | Overwrite an existing `openassembler.toml`. |
 | `--scaffold-kernels` | Off | Emit editable `openassembler.pyfront` `@kernel` starter stubs under `oa_kernels/` for detected `@triton.jit` / `@cuda.jit` files (existing stub files are never overwritten). |
@@ -296,7 +298,8 @@ These options are also accepted by `cnr`.
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
-| `--discovery-assistant nemotron` | Off | Ask NVIDIA for a model contract when local discovery is incomplete. Requires `NVIDIA_API_KEY` and sends selected Python excerpts from the client. Available on `compile`, `compiler`, and `cnr`. [Model discovery](ML_REPO_GUIDE.md#assisted-model-discovery) |
+| `--discovery-assistant local\|nemotron\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (3-round NVIDIA Nemotron CEGIS harness; requires client-only `NVIDIA_API_KEY`), or `hybrid` (runs `local` first and escalates to Nemotron only on abstention/failure). `--dry-run` never contacts remote APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Model discovery](ML_REPO_GUIDE.md#assisted-model-discovery) |
+| `--progress auto\|rich\|plain\|quiet` | `auto` | Live compilation stage checklist UI on `compile`, `compiler`, and `cnr`: `auto` renders an animated TTY checklist (spinner, elapsed timings, `└─` sub-details, progress bar) and falls back to static plain-text lines on non-TTY pipes, CI, `NO_COLOR`, or `TERM=dumb`; `rich` requests animated redraws (still degrades to `plain` under `NO_COLOR` / `TERM=dumb`); `plain` emits sequential `[…]`/`[✓]`/`[-]`/`[!]`/`[✗]` lines with zero ANSI escapes or carriage returns; `quiet` suppresses progress output. Writes strictly to `stderr` so `stdout` stays clean for `--json` and pipelines. [Compilation progress](ML_REPO_GUIDE.md#compilation-progress) |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
 | `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, `bf16_rne_f32_accum`, or `tf32x3_f32_accum`. All modes keep FP32 accumulation and model storage. The [TF32 mode](MODELS.md#compensated-tf32-projections) applies to eligible forward linear projections. |
