@@ -501,8 +501,100 @@ print(json.dumps({
 """
 
 
+DEFAULT_PREFLIGHT_MAX_PARAMS = 150_000_000
+
+
+def _collect_cfg_dicts(obj, out: list[dict]) -> None:
+    if isinstance(obj, dict):
+        out.append(obj)
+        if isinstance(obj.get("model"), dict):
+            out.append(obj["model"])
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_cfg_dicts(item, out)
+
+
+def estimate_model_params(cfg: dict) -> tuple[int, str | None]:
+    """Conservatively estimate parameter count from YAML/dict constructor arguments."""
+    dicts: list[dict] = []
+    _collect_cfg_dicts(cfg.get("factory_args"), dicts)
+    _collect_cfg_dicts(cfg.get("factory_kwargs"), dicts)
+    if isinstance(cfg.get("factory_config"), dict):
+        _collect_cfg_dicts(cfg["factory_config"].get("kwargs"), dicts)
+    if not dicts:
+        return 0, None
+
+    def _int_val(*keys: str) -> int:
+        for d in dicts:
+            for k in keys:
+                v = d.get(k)
+                if type(v) is int and v > 0:
+                    return v
+        return 0
+
+    def _float_val(*keys: str) -> float:
+        for d in dicts:
+            for k in keys:
+                v = d.get(k)
+                if type(v) in (int, float) and math.isfinite(float(v)) and float(v) > 0:
+                    return float(v)
+        return 0.0
+
+    vocab = _int_val("vocab_size", "vocab", "n_vocab")
+    d_model = _int_val("d_model", "hidden_dim", "hidden_size", "embed_dim", "n_embd", "node_dim")
+    n_layers = _int_val("n_layers", "num_layers", "num_hidden_layers", "n_blocks")
+    if d_model and not n_layers:
+        n_layers = 1
+    num_experts = _int_val("num_experts") or 1
+    moe_every = _int_val("moe_every_n_layers") or 1
+    ffn_dim = _int_val("expert_hidden_dim", "ffn_dim", "intermediate_size")
+    if not ffn_dim and d_model:
+        mlp_ratio = _float_val("mlp_ratio")
+        ffn_dim = int(d_model * (mlp_ratio or 4.0))
+
+    embed_params = vocab * d_model if (vocab and d_model) else 0
+    attn_params = n_layers * 4 * d_model * d_model if (d_model and n_layers) else 0
+    if num_experts > 1 and d_model and n_layers:
+        moe_layers = max(1, n_layers // moe_every) if n_layers >= moe_every else 1
+        dense_layers = max(0, n_layers - moe_layers)
+        ffn_params = (moe_layers * num_experts + dense_layers) * 3 * d_model * ffn_dim
+    elif d_model and n_layers:
+        ffn_params = n_layers * 2 * d_model * ffn_dim
+    else:
+        ffn_params = 0
+
+    total = embed_params + attn_params + ffn_params
+    if total <= 0:
+        return 0, None
+    label = f"~{total / 1e9:.2f}B params" if total >= 1_000_000_000 else f"~{total / 1e6:.1f}M params"
+    return total, label
+
+
 def run_local_fx_preflight(root: Path, cfg: dict, *, timeout: float = 30.0) -> dict:
     """Gate 3: Run CPU FX preflight inside a fresh isolated Python subprocess."""
+    est_params, param_label = estimate_model_params(cfg)
+    raw_limit = os.environ.get("OPENASSEMBLER_PREFLIGHT_MAX_PARAMS")
+    try:
+        max_params = int(raw_limit) if raw_limit is not None else DEFAULT_PREFLIGHT_MAX_PARAMS
+    except ValueError:
+        max_params = DEFAULT_PREFLIGHT_MAX_PARAMS
+    if max_params > 0 and est_params > max_params:
+        fp32_mb = round(est_params * 4 / (1024 * 1024), 1)
+        fp32_gb = est_params * 4 / (1024**3)
+        return {
+            "status": "memory_budget_exceeded",
+            "ok": False,
+            "estimated_params": est_params,
+            "estimated_fp32_mb": fp32_mb,
+            "errors": [
+                f"local CPU preflight skipped: estimated model size ({param_label}, ~{fp32_gb:.2f} GB FP32) "
+                f"exceeds OPENASSEMBLER_PREFLIGHT_MAX_PARAMS={max_params}; use a scaled config or set "
+                "OPENASSEMBLER_PREFLIGHT_MAX_PARAMS=0 on a high-RAM host"
+            ],
+            "warnings": [],
+            "detected": {},
+        }
+
     worker_cfg = _build_worker_config(cfg)
     payload = json.dumps({"source_root": str(Path(root).resolve()), "config": worker_cfg})
     env = dict(os.environ)
@@ -853,6 +945,10 @@ def _verify_through_gates(
     if fx.get("ok"):
         gates["fx_preflight"] = str(fx.get("status", "ok"))
         return True, cfg, None, gates, repairs, fx
+    if fx.get("status") == "memory_budget_exceeded":
+        gates["fx_preflight"] = "memory_budget_exceeded"
+        err_msg = "; ".join(str(e) for e in (fx.get("errors") or ["local CPU preflight memory budget exceeded"]))
+        return False, cfg, err_msg, gates, repairs, fx
 
     # Attempt deterministic micro-repair (up to 4 sequential compiler-guided fixes)
     for _ in range(4):
@@ -1023,6 +1119,8 @@ def discover_with_harness(
         _stage_done(progress, "discover_local", detail=f"conf={ranked['top_confidence']:.2f}", ms=stage_ms["local_policy_ms"])
         all_repairs: list[str] = []
         last_err = "local candidate failed verification"
+        last_gates: dict[str, str] = {}
+        last_fx: dict | None = None
         tried = 0
         t_ver = time.perf_counter()
         _stage_start(progress, "discover_verify", "Verifying model contract (Gates 1-3)",
@@ -1038,6 +1136,8 @@ def discover_with_harness(
                 input_dtypes_hint=input_dtypes, use_local_preflight=use_local_preflight,
             )
             all_repairs.extend(reps)
+            last_gates = gates
+            last_fx = fx
             if ok and cfg is not None:
                 stage_ms["verify_ms"] = round((time.perf_counter() - t_ver) * 1000, 2)
                 _stage_done(progress, "discover_verify", detail=gates.get("fx_preflight", "ok"), ms=stage_ms["verify_ms"])
@@ -1066,7 +1166,7 @@ def discover_with_harness(
 
         stage_ms["verify_ms"] = round((time.perf_counter() - t_ver) * 1000, 2)
         _stage_fail(progress, "discover_verify", detail=last_err[:80], ms=stage_ms["verify_ms"])
-        return None, last_err, ranked
+        return None, last_err, {**ranked, "last_gates": last_gates, "last_fx": last_fx}
 
     local_err: str | None = None
     local_ranked: dict | None = None
@@ -1075,8 +1175,20 @@ def discover_with_harness(
         if local_result is not None:
             return local_result
         if provider == "local":
-            err_obj = da.AssistError(local_err or "local model discovery failed", code="abstained" if (local_ranked and local_ranked.get("abstained")) else "validation")
-            err_obj.metrics = {"provider": "local_ml", "mode": provider, "elapsed_ms": (time.perf_counter() - t0) * 1000}
+            last_fx = (local_ranked or {}).get("last_fx") or {}
+            last_gates = (local_ranked or {}).get("last_gates") or {}
+            err_code = (
+                "memory_budget_exceeded"
+                if last_gates.get("fx_preflight") == "memory_budget_exceeded"
+                else ("abstained" if (local_ranked and local_ranked.get("abstained")) else "validation")
+            )
+            err_obj = da.AssistError(local_err or "local model discovery failed", code=err_code)
+            err_obj.metrics = {
+                "provider": "local_ml",
+                "mode": provider,
+                "elapsed_ms": (time.perf_counter() - t0) * 1000,
+                **({"estimated_params": last_fx["estimated_params"], "estimated_fp32_mb": last_fx["estimated_fp32_mb"]} if "estimated_params" in last_fx else {}),
+            }
             raise err_obj
 
     # Nemotron CEGIS phase (provider == "nemotron" or hybrid escalation)

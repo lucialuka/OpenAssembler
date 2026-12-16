@@ -47,7 +47,7 @@ keep source diagnostics that point back to the user's model.
 
 ### Assisted discovery harness & live stage pipeline
 
-When zero-TOML static discovery (`modelfront/discovery.py`) cannot uniquely establish a `[model]` contract, opt-in `--discovery-assistant {local,nemotron,hybrid}` invokes a pure-stdlib compiler-grounded CEGIS pipeline strictly at the frontend contract boundary—with **zero impact on SM80 code generation, ELF cubins, or CUDA runtime hot paths**:
+When zero-TOML static discovery (`modelfront/discovery.py`) cannot uniquely establish a `[model]` contract, opt-in `--discovery-assistant {local,nemotron,ollama,hybrid}` invokes a pure-stdlib compiler-grounded CEGIS pipeline strictly at the frontend contract boundary—with **zero impact on SM80 code generation, ELF cubins, or CUDA runtime hot paths** (see [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md)):
 
 ```text
   Repository source tree
@@ -55,7 +55,7 @@ When zero-TOML static discovery (`modelfront/discovery.py`) cannot uniquely esta
           ▼
   [1] Deterministic Discovery (modelfront/discovery.py)
           │  ready ──────────────────────────────────────────────────────┐
-          │  incomplete + --discovery-assistant {local,nemotron,hybrid}  │
+          │  incomplete + --discovery-assistant {local,nemotron,ollama,hybrid}  │
           ▼                                                              │
   [2] AST Context Compiler (modelfront/discovery_context.py)             │
       • Pure stdlib static AST (zero user code execution)                │
@@ -150,7 +150,7 @@ Triggered for PTX containing `mma.sync`, `ldmatrix`, or `cp.async`:
 
 | Module(s) | Responsibility |
 |---|---|
-| `discovery.py`, `discovery_context.py`, `discovery_policy.py`, `discovery_harness.py`, `frontend.py`, `example_batches.py` | Static AST discovery, compiler-grounded assisted discovery harness (`local` ML/RL policy, `nemotron` CEGIS, `hybrid`), 3-gate isolated CPU FX verification, partial TOML completion, worker package scanning, live `@@OA_STAGE@@` progress streaming, and optional NumPy example batches. |
+| `discovery.py`, `discovery_context.py`, `discovery_policy.py`, `discovery_harness.py`, `frontend.py`, `example_batches.py` | Static AST discovery, compiler-grounded assisted discovery harness (`local` ML/RL policy, `nemotron` CEGIS, `ollama`, `hybrid`), 3-gate isolated CPU FX verification + memory guard, partial TOML completion, worker package scanning, live `@@OA_STAGE@@` progress streaming, and optional NumPy example batches. |
 | `graph.py` | Meta-backed `OAFxTracer` (resolves `x.size()`, optional kwargs via `concrete_args`, rank 2–5 `permute`/`matmul`, constants up to $2^{20}$ elements), symbolic reverse-mode `_differentiate`, `allow_inplace` SSA lowering, loss/training graph assembly |
 | `custom.py`, `custom_runtime.py`, `registry.py`, `ops.py` | `@custom_op` and `[[model.custom_ops]]` dispatch (functions, `Class.method`, `autograd.Function`), automatic shape/size arg binding, single/multi-output `derive` or custom backward kernels, per-op A100 reference checks |
 | `kernels.py`, `kernels_general.py`, `kernels_nn.py`, `kernels_semantics.py`, `kernels_coverage.py`, `kernels_pointwise.py`, `kernels_pool.py`, `kernels_conv.py`, `kernels_concat.py`, `kernels_batched.py`, `kernels_padding.py`, `kernels_ragged.py`, `kernels_optimizer.py` | Shape-general FP32 register-tiled GEMM, grouped implicit GEMM, direct depthwise forward, split-K convolution gradients, deterministic block/column/warp/ragged reductions, wide-row softmax/LayerNorm/CE (`>1024` vocab), `nn.MultiheadAttention`, SDPA with `enable_gqa`, Philox-4x32-10 dropout RNG, pure-OA `clip_grad_norm` (`grad_norm_sq` → `clip_grad_coef` → `clip_grad_scale`), SGD/Adam/AdamW/AMSGrad |

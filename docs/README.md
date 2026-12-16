@@ -12,6 +12,7 @@ OpenAssembler compiles PyTorch model graphs and bounded GPU kernels (typed Pytho
 | Compile and verify an existing PyTorch repository (zero-config workflow, preflight, overrides) | [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md) |
 | Have an AI coding agent inspect and adapt your ML repository | [ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md) |
 | Check the full supported PyTorch ops, `[model]` TOML schema, `custom_op`, and Python API | [MODELS.md](MODELS.md) |
+| Inspect live CLI compilation stages (`--progress`) and the compiler-grounded discovery harness (`local`, `nemotron`, `ollama`, `hybrid`) | [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) |
 | Browse verified example repositories | [testcases/](../testcases/) · [repo_adaptation corpus](../compiler_exp/repo_adaptation/corpus/) |
 
 ### Kernel authors & CLI users

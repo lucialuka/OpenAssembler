@@ -198,7 +198,7 @@ def _parse_simple_yaml(text: str) -> dict:
 
 _CONFIG_KEY_ALIASES = {
     "batch_size": "batch_size", "batch": "batch_size", "bs": "batch_size",
-    "micro_batch_size": "batch_size",
+    "micro_batch_size": "batch_size", "batch_size_per_gpu": "batch_size",
     "seq_len": "seq_len", "sequence_length": "seq_len", "block_size": "seq_len",
     "context_length": "seq_len", "max_seq_len": "seq_len", "max_len": "seq_len",
     "vocab_size": "vocab_size", "vocab": "vocab_size", "n_vocab": "vocab_size",
@@ -217,6 +217,7 @@ _CONFIG_KEY_ALIASES = {
     "eps": "epsilon", "epsilon": "epsilon",
     "lr_schedule": "lr_schedule", "scheduler": "lr_schedule",
     "clip_grad_norm": "clip_grad_norm", "grad_clip": "clip_grad_norm", "max_grad_norm": "clip_grad_norm",
+    "grad_clip_norm": "clip_grad_norm",
     "ignore_index": "ignore_index", "label_smoothing": "label_smoothing",
     "model_name": "model_name", "model": "model_name", "arch": "model_name",
     "entrypoint": "entrypoint", "factory": "factory",
@@ -242,6 +243,11 @@ def _flatten_config_hparams(data: dict, prefix: str = "") -> dict:
         if mapped:
             if mapped == "model_name" and not isinstance(v, str):
                 continue
+            if mapped == "img_size" and isinstance(v, (list, tuple)) and len(v) == 2 and all(type(x) is int and x > 0 for x in v):
+                out.setdefault("height", v[0])
+                out.setdefault("width", v[1])
+                out[mapped] = v[0] if v[0] == v[1] else list(v)
+                continue
             out[mapped] = v
     return out
 
@@ -264,10 +270,33 @@ def _is_json_primitive(val) -> bool:
     if type(val) is float:
         return math.isfinite(val)
     if isinstance(val, (list, tuple)):
-        return len(val) <= 64 and all(_is_json_primitive(v) for v in val)
+        return len(val) <= 128 and all(_is_json_primitive(v) for v in val)
     if isinstance(val, dict):
-        return len(val) <= 64 and all(isinstance(k, str) and _is_json_primitive(v) for k, v in val.items())
+        return len(val) <= 128 and all(isinstance(k, str) and _is_json_primitive(v) for k, v in val.items())
     return False
+
+
+def _sanitize_config_tree(val, *, depth: int = 0):
+    """Preserve JSON-safe nested config dicts/lists up to bounded depth and size."""
+    if depth > 6:
+        return None
+    if val is None or type(val) in (bool, int, str):
+        return val
+    if type(val) is float:
+        return val if math.isfinite(val) else None
+    if isinstance(val, (list, tuple)):
+        items = [_sanitize_config_tree(v, depth=depth + 1) for v in list(val)[:64]]
+        return items
+    if isinstance(val, dict):
+        out: dict = {}
+        for idx, (k, v) in enumerate(val.items()):
+            if idx >= 128 or not isinstance(k, str):
+                continue
+            if type(v) is float and not math.isfinite(v):
+                continue
+            out[k] = _sanitize_config_tree(v, depth=depth + 1)
+        return out
+    return None
 
 
 def _to_json_value(val):
@@ -652,20 +681,36 @@ def _analyze_module_class(
 ) -> dict:
     init_fn: ast.FunctionDef | None = None
     fwd_fn: ast.FunctionDef | None = None
+    alt_forward_methods: list[str] = []
     for stmt in cls_node.body:
         if isinstance(stmt, ast.FunctionDef):
             if stmt.name == "__init__":
                 init_fn = stmt
             elif stmt.name == "forward":
                 fwd_fn = stmt
+            elif stmt.name.startswith("forward_"):
+                alt_forward_methods.append(stmt.name)
 
     init_params: list[str] = []
     init_defaults: dict = {}
     init_env = dict(env)
     init_config_cls: str | None = None
+    init_config_keys: list[str] = []
     if init_fn is not None:
         init_params, init_defaults = _extract_func_params(init_fn, env, skip_self=True)
         init_env.update(init_defaults)
+        cfg_param = init_params[0] if init_params else None
+        if cfg_param:
+            seen_keys: list[str] = []
+            for sub in ast.walk(init_fn):
+                if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id == cfg_param:
+                    if isinstance(sub.slice, ast.Constant) and type(sub.slice.value) is str and sub.slice.value not in seen_keys:
+                        seen_keys.append(sub.slice.value)
+                elif isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "get":
+                    if isinstance(sub.func.value, ast.Name) and sub.func.value.id == cfg_param and sub.args:
+                        if isinstance(sub.args[0], ast.Constant) and type(sub.args[0].value) is str and sub.args[0].value not in seen_keys:
+                            seen_keys.append(sub.args[0].value)
+            init_config_keys = seen_keys[:32]
         # Bind dataclass defaults when __init__ takes a config parameter
         for arg in list(init_fn.args.posonlyargs) + list(init_fn.args.args) + list(init_fn.args.kwonlyargs):
             if arg.arg in ("self", "cls"):
@@ -872,6 +917,15 @@ def _analyze_module_class(
                     if returns_tuple_len is None and len(node.value.elts) >= 2:
                         returns_tuple_len = len(node.value.elts)
 
+    rel_parts = [p.lower() for p in Path(rel).parts]
+    fname_low = Path(rel).name.lower()
+    is_loss_module = (
+        any(seg in ("loss", "losses") for seg in rel_parts[:-1])
+        or fname_low.startswith("loss")
+        or fname_low.endswith(("_loss.py", "_losses.py"))
+        or cls_node.name.endswith(("Loss", "Criterion"))
+    )
+
     return {
         "file": rel,
         "line": cls_node.lineno,
@@ -880,6 +934,10 @@ def _analyze_module_class(
         "init_params": init_params,
         "init_defaults": init_defaults,
         "init_config_cls": init_config_cls,
+        "init_config_keys": init_config_keys,
+        "has_forward": fwd_fn is not None,
+        "alt_forward_methods": alt_forward_methods,
+        "is_loss_module": is_loss_module,
         "forward_args": fwd_args,
         "forward_defaults": fwd_defaults,
         "input_layers": input_layers,
@@ -1297,12 +1355,37 @@ def _scan_statements_for_signals(
     signals: dict,
     *,
     is_top_level: bool = False,
+    config_files: list[dict] | None = None,
 ) -> None:
     env = dict(base_env)
     tensor_env: dict[str, dict] = {}
     model_vars: dict[str, dict] = {}
     cfg_vars: dict[str, dict] = {}
     output_vars: dict[str, str] = {}  # var -> target model name
+    file_vars: dict[str, str] = {}  # file handle var -> config rel path
+
+    config_by_rel: dict[str, dict] = {}
+    config_by_name: dict[str, list[tuple[str, dict]]] = {}
+    for cfg_item in (config_files or []):
+        raw_cfg = cfg_item.get("raw")
+        cfile = cfg_item.get("file")
+        if isinstance(raw_cfg, dict) and isinstance(cfile, str):
+            norm = cfile.replace("\\", "/").lstrip("./")
+            config_by_rel[norm] = raw_cfg
+            config_by_name.setdefault(Path(norm).name.lower(), []).append((norm, raw_cfg))
+
+    def _match_config_rel(path_val: object) -> str | None:
+        if not isinstance(path_val, str) or not path_val.strip():
+            return None
+        norm = path_val.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm in config_by_rel:
+            return norm
+        base_matches = config_by_name.get(Path(norm).name.lower(), [])
+        if len(base_matches) == 1:
+            return base_matches[0][0]
+        return None
 
     def _bind_tensor_target(tgt: ast.AST, val: ast.AST) -> None:
         if isinstance(tgt, (ast.Tuple, ast.List)) and isinstance(val, (ast.Tuple, ast.List)):
@@ -1323,7 +1406,26 @@ def _scan_statements_for_signals(
                 _visit_block(stmt.body)
                 _visit_block(stmt.orelse)
                 continue
-            if isinstance(stmt, (ast.For, ast.With)):
+            if isinstance(stmt, ast.For):
+                _visit_block(stmt.body)
+                continue
+            if isinstance(stmt, ast.With):
+                for witem in stmt.items:
+                    if isinstance(witem.optional_vars, ast.Name) and isinstance(witem.context_expr, ast.Call):
+                        ce = witem.context_expr
+                        cshort = _dotted(ce.func).rsplit(".", 1)[-1]
+                        path_node = ce.args[0] if (cshort == "open" and ce.args) else (
+                            ce.func.value.args[0]
+                            if (cshort == "open" and isinstance(ce.func, ast.Attribute)
+                                and isinstance(ce.func.value, ast.Call) and ce.func.value.args)
+                            else None
+                        )
+                        if path_node is not None:
+                            matched_rel = _match_config_rel(_eval_const(path_node, env))
+                            if matched_rel is None and len(config_by_rel) == 1 and "config" in _dotted(path_node).lower():
+                                matched_rel = next(iter(config_by_rel))
+                            if matched_rel is not None:
+                                file_vars[witem.optional_vars.id] = matched_rel
                 _visit_block(stmt.body)
                 continue
             if isinstance(stmt, ast.Try):
@@ -1366,15 +1468,43 @@ def _scan_statements_for_signals(
                                     "name": tgt.id,
                                     "inputs": specs,
                                 })
-                # Dataclass/config instance or model instantiation
+                # Dataclass/config instance, YAML/JSON config load, or model instantiation
                 if isinstance(val_node, ast.Call):
-                    short = _dotted(val_node.func).rsplit(".", 1)[-1]
-                    # Preserve model variable across model = model.to(device) / .eval() / .train()
+                    val_dotted = _dotted(val_node.func)
+                    short = val_dotted.rsplit(".", 1)[-1]
+                    # Bind YAML/JSON/TOML loaded config dicts (e.g. cfg = yaml.safe_load(fh))
+                    if config_by_rel and (
+                        short in ("safe_load", "load", "full_load")
+                        or (len(config_by_rel) == 1 and "config" in short.lower() and short.lower().startswith(("load", "read", "parse")))
+                    ):
+                        rel_cfg = None
+                        if val_node.args:
+                            a0 = val_node.args[0]
+                            if isinstance(a0, ast.Name) and a0.id in file_vars:
+                                rel_cfg = file_vars[a0.id]
+                            elif isinstance(a0, ast.Call) and _dotted(a0.func).rsplit(".", 1)[-1] == "open" and a0.args:
+                                rel_cfg = _match_config_rel(_eval_const(a0.args[0], env))
+                            else:
+                                rel_cfg = _match_config_rel(_eval_const(a0, env))
+                        if rel_cfg is None and len(config_by_rel) == 1 and any(tok in val_dotted.lower() for tok in ("yaml", "json", "toml", "config")):
+                            rel_cfg = next(iter(config_by_rel))
+                        if rel_cfg and rel_cfg in config_by_rel:
+                            raw_cfg = config_by_rel[rel_cfg]
+                            for tgt in stmt.targets:
+                                if isinstance(tgt, ast.Name):
+                                    env[tgt.id] = raw_cfg
+                    # Preserve model variable across model = model.to(device) / FSDP(model) / DDP(model)
                     if isinstance(val_node.func, ast.Attribute) and val_node.func.attr in ("to", "eval", "train", "cuda", "cpu", "float", "double"):
                         if isinstance(val_node.func.value, ast.Name) and val_node.func.value.id in model_vars:
                             for tgt in stmt.targets:
                                 if isinstance(tgt, ast.Name):
                                     model_vars[tgt.id] = model_vars[val_node.func.value.id]
+                    if short in ("FSDP", "FullyShardedDataParallel", "DDP", "DistributedDataParallel"):
+                        inner_m = val_node.args[0] if val_node.args else next((kw.value for kw in val_node.keywords if kw.arg == "module"), None)
+                        if isinstance(inner_m, ast.Name) and inner_m.id in model_vars:
+                            for tgt in stmt.targets:
+                                if isinstance(tgt, ast.Name):
+                                    model_vars[tgt.id] = model_vars[inner_m.id]
                     # Unwrap .to(...)/.eval()/.train()/.cuda()/.cpu()/.float()
                     inner_call = val_node
                     if isinstance(val_node.func, ast.Attribute) and val_node.func.attr in ("to", "eval", "train", "cuda", "cpu", "float", "double"):
@@ -1432,7 +1562,7 @@ def _scan_statements_for_signals(
                                         f_kwargs[kw.arg] = _to_json_value(kv)
                         for tgt in stmt.targets:
                             if isinstance(tgt, ast.Name):
-                                model_vars[tgt.id] = {
+                                mv_entry = {
                                     "target": short,
                                     "file": info_src["file"],
                                     "is_factory": is_fac,
@@ -1440,6 +1570,17 @@ def _scan_statements_for_signals(
                                     "kwargs": f_kwargs,
                                     "factory_config": f_cfg,
                                 }
+                                model_vars[tgt.id] = mv_entry
+                                signals.setdefault("model_instantiations", []).append({
+                                    "file": rel,
+                                    "line": stmt.lineno,
+                                    "target": short,
+                                    "target_file": info_src["file"],
+                                    "is_factory": is_fac,
+                                    "factory_args": list(f_args),
+                                    "factory_kwargs": dict(f_kwargs),
+                                    "factory_config": dict(f_cfg) if f_cfg else None,
+                                })
                     elif isinstance(val_node.func, ast.Name) and val_node.func.id in model_vars:
                         mv = model_vars[val_node.func.id]
                         for tgt in stmt.targets:
@@ -1460,11 +1601,42 @@ def _scan_statements_for_signals(
                     continue
                 dotted = _dotted(sub.func)
                 short = dotted.rsplit(".", 1)[-1]
-                # Model invocation: model(x, mask)
+                # Model invocation: model(x, mask) or model(x=..., mask=...)
                 if isinstance(sub.func, ast.Name) and sub.func.id in model_vars:
                     mv = model_vars[sub.func.id]
-                    specs = [_eval_tensor_spec(a, env, tensor_env) for a in sub.args]
-                    if specs and all(s is not None for s in specs):
+                    target_mod = modules_by_name.get(mv["target"])
+                    if target_mod is None and mv["target"] in factories_by_name:
+                        ret_m = factories_by_name[mv["target"]].get("returns_module")
+                        target_mod = modules_by_name.get(ret_m) if ret_m else None
+                    specs: list[dict] | None = None
+                    if not sub.keywords:
+                        raw_specs = [_eval_tensor_spec(a, env, tensor_env) for a in sub.args]
+                        if raw_specs and all(s is not None for s in raw_specs):
+                            specs = [s for s in raw_specs if s is not None]
+                    elif target_mod is not None:
+                        fwd_args = list(target_mod.get("forward_args", []))
+                        fwd_defaults = target_mod.get("forward_defaults", {})
+                        pos_specs = [_eval_tensor_spec(a, env, tensor_env) for a in sub.args]
+                        if all(s is not None for s in pos_specs):
+                            slot_specs: dict[str, dict] = {}
+                            for idx_a, sp in enumerate(pos_specs):
+                                if idx_a < len(fwd_args) and sp is not None:
+                                    slot_specs[fwd_args[idx_a]] = sp
+                            kw_bad = False
+                            for kw in sub.keywords:
+                                if not kw.arg:
+                                    kw_bad = True
+                                    break
+                                ksp = _eval_tensor_spec(kw.value, env, tensor_env)
+                                if ksp is not None:
+                                    slot_specs[kw.arg] = ksp
+                                elif kw.arg not in fwd_defaults:
+                                    kw_bad = True
+                                    break
+                            req_args = [a for a in fwd_args if a not in fwd_defaults]
+                            if not kw_bad and slot_specs and all(a in slot_specs for a in req_args):
+                                specs = [slot_specs[a] for a in fwd_args if a in slot_specs]
+                    if specs:
                         signals["train_observations"].append({
                             "file": rel,
                             "line": sub.lineno,
@@ -1474,7 +1646,7 @@ def _scan_statements_for_signals(
                             "factory_args": mv["args"],
                             "factory_kwargs": mv["kwargs"],
                             "factory_config": mv["factory_config"],
-                            "inputs": [s for s in specs if s is not None],
+                            "inputs": specs,
                         })
                 # Loss detection
                 if short in _LOSS_MAP:
@@ -1702,6 +1874,101 @@ def _infer_custom_op_entry(
     return entry
 
 
+def pair_cuda_extension_wrappers(
+    cuda_kernels: list[dict],
+    units: dict[str, dict],
+) -> list[dict]:
+    """Pair PyTorch ``*_cuda`` / ``autograd.Function`` wrapper files with ``.cu`` kernel files."""
+    if not cuda_kernels:
+        return []
+    by_cu_file: dict[str, dict] = {}
+    for k in cuda_kernels:
+        cfile = k["file"]
+        entry = by_cu_file.setdefault(cfile, {
+            "file": cfile,
+            "stem": Path(cfile).stem.lower(),
+            "parent": Path(cfile).parent.as_posix(),
+            "kernels": [],
+            "has_extern_c": bool(k.get("has_extern_c", False)),
+        })
+        if k["name"] not in entry["kernels"]:
+            entry["kernels"].append(k["name"])
+        if k.get("has_extern_c"):
+            entry["has_extern_c"] = True
+
+    def _stem_tokens(s: str) -> set[str]:
+        clean = s.lower()
+        for suf in ("_cuda", "_op", "_ops", "_kernel", "_kernels"):
+            if clean.endswith(suf):
+                clean = clean[:-len(suf)]
+        return {tok for tok in clean.split("_") if tok and tok not in ("fused", "v2")}
+
+    wrappers: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for rel, unit in sorted(units.items()):
+        imports = unit.get("imports", {})
+        tree = unit["tree"]
+        cuda_imps = sorted({
+            target.split(".")[0]
+            for target in imports.values()
+            if target.split(".")[0].endswith("_cuda")
+        })
+        ag_classes: list[str] = []
+        wrapper_fns: list[str] = []
+        ext_aliases = {alias for alias, target in imports.items() if target.split(".")[0].endswith("_cuda")}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and _is_autograd_function(node, imports):
+                ag_classes.append(node.name)
+            elif isinstance(node, ast.FunctionDef):
+                called_ext = any(
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and isinstance(sub.func.value, ast.Name)
+                    and (sub.func.value.id in ext_aliases or sub.func.value.id in ag_classes)
+                    for sub in ast.walk(node)
+                )
+                if called_ext or (cuda_imps and ("_cuda" in rel or rel.startswith("kernels/")) and not node.name.startswith("_")):
+                    wrapper_fns.append(node.name)
+        if not cuda_imps and not (ag_classes and rel.startswith("kernels/")):
+            continue
+
+        py_parent = Path(rel).parent.as_posix()
+        py_tokens = _stem_tokens(Path(rel).stem)
+        matched_cu: dict | None = None
+        for imp in cuda_imps:
+            imp_base = imp[:-5].lower() if imp.lower().endswith("_cuda") else imp.lower()
+            exact = next((cu for cu in by_cu_file.values() if cu["stem"] == imp_base), None)
+            if exact is not None:
+                matched_cu = exact
+                break
+        if matched_cu is None:
+            scored: list[tuple[int, dict]] = []
+            for cu in by_cu_file.values():
+                overlap = len(py_tokens & _stem_tokens(cu["stem"]))
+                same_dir = 1 if cu["parent"] == py_parent else 0
+                if overlap > 0 or (same_dir and len([c for c in by_cu_file.values() if c["parent"] == py_parent]) == 1):
+                    scored.append((overlap * 10 + same_dir, cu))
+            if scored:
+                scored.sort(key=lambda item: (-item[0], item[1]["file"]))
+                matched_cu = scored[0][1]
+        if matched_cu is None:
+            continue
+        pair_key = (rel, matched_cu["file"])
+        if pair_key in seen:
+            continue
+        seen.add(pair_key)
+        wrappers.append({
+            "py_file": rel,
+            "extension_import": cuda_imps[0] if cuda_imps else None,
+            "autograd_classes": ag_classes,
+            "wrapper_functions": wrapper_fns[:8],
+            "cuda_file": matched_cu["file"],
+            "cuda_kernels": matched_cu["kernels"],
+            "has_extern_c": matched_cu["has_extern_c"],
+        })
+    return wrappers
+
+
 def _extract_custom_kernels(
     root: Path,
     safe_files: list[tuple[Path, Path]],
@@ -1716,10 +1983,12 @@ def _extract_custom_kernels(
             text = _read_text_safe(full_path)
             if not text:
                 continue
-            for m in _CUDA_GLOBAL_RE.finditer(text):
+            has_extern_c = 'extern "C"' in text
+            clean_text = re.sub(r"//[^\n]*", "", text)
+            for m in _CUDA_GLOBAL_RE.finditer(clean_text):
                 kname = m.group(1)
                 kparams = _parse_cuda_params(m.group(2))
-                body_snippet = text[m.end():m.end() + 1200]
+                body_snippet = clean_text[m.end():m.end() + 1200]
                 flat_1d = bool(re.search(r"blockIdx\.x\s*\*\s*blockDim\.x\s*\+\s*threadIdx\.x", body_snippet))
                 uses_block_row = bool(re.search(r"\bblockIdx\.x\b", body_snippet)) and not flat_1d
                 kernels.append({
@@ -1729,6 +1998,7 @@ def _extract_custom_kernels(
                     "params": kparams,
                     "row_wise": uses_block_row,
                     "suggested_block": 32 if uses_block_row else None,
+                    "has_extern_c": has_extern_c,
                 })
         elif suf == ".ptx":
             text = _read_text_safe(full_path)
@@ -1822,12 +2092,17 @@ def _extract_custom_kernels(
             seen_replace.add(entry["replace"])
             matches.append(entry)
 
+    cuda_ext_wrappers = pair_cuda_extension_wrappers(
+        [k for k in kernels if k.get("kind") == "cuda"], units,
+    )
+
     return {
         "kernels": [
             {"file": k["file"], "name": k["name"], "kind": k["kind"], "params": [p["name"] for p in k.get("params", [])]}
             for k in kernels
         ],
         "matched_custom_ops": matches,
+        "cuda_extension_wrappers": cuda_ext_wrappers,
     }
 
 
@@ -1972,13 +2247,46 @@ def _parse_config_files(safe_files: list[tuple[Path, Path]]) -> list[dict]:
                 continue
         if isinstance(parsed, dict) and parsed:
             hparams = _flatten_config_hparams(parsed)
+            raw_tree = _sanitize_config_tree(parsed)
             configs.append({
                 "file": rel,
                 "format": fmt,
                 "hparams": hparams,
                 "keys": sorted(str(k) for k in parsed.keys())[:40],
+                **({"raw": raw_tree} if isinstance(raw_tree, dict) and raw_tree else {}),
             })
     return configs
+
+
+def _collect_module_imports(tree: ast.Module, pkg: list[str] | None = None) -> dict[str, str]:
+    """Collect module-scope imports including guarded top-level try/except and if/else imports."""
+    imports: dict[str, str] = {}
+    pkg_parts = list(pkg or [])
+
+    def _visit_stmts(stmts: list[ast.stmt]) -> None:
+        for node in stmts:
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    alias = item.asname or item.name.split(".")[0]
+                    imports[alias] = item.name if item.asname else item.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom):
+                prefix = ".".join(pkg_parts[: max(0, len(pkg_parts) - node.level + 1)]) if node.level else ""
+                origin = ".".join(p for p in (prefix, node.module) if p)
+                for item in node.names:
+                    if item.name != "*":
+                        imports[item.asname or item.name] = f"{origin}.{item.name}" if origin else item.name
+            elif isinstance(node, ast.Try):
+                _visit_stmts(node.body)
+                _visit_stmts(node.orelse)
+                _visit_stmts(node.finalbody)
+                for h in node.handlers:
+                    _visit_stmts(h.body)
+            elif isinstance(node, ast.If):
+                _visit_stmts(node.body)
+                _visit_stmts(node.orelse)
+
+    _visit_stmts(tree.body)
+    return imports
 
 
 def build_repo_context(
@@ -2056,21 +2364,10 @@ def build_repo_context(
             module_to_rel[mod_name] = rel_str
             if parts and parts[0] == "src" and len(parts) > 1:
                 module_to_rel[".".join(parts[1:])] = rel_str
-        imports: dict[str, str] = {}
         pkg = mod_name.split(".") if mod_name else []
         if rel.name != "__init__.py" and pkg:
             pkg = pkg[:-1]
-        for node in tree.body:
-            if isinstance(node, ast.Import):
-                for item in node.names:
-                    alias = item.asname or item.name.split(".")[0]
-                    imports[alias] = item.name if item.asname else item.name.split(".")[0]
-            elif isinstance(node, ast.ImportFrom):
-                prefix = ".".join(pkg[: max(0, len(pkg) - node.level + 1)]) if node.level else ""
-                origin = ".".join(p for p in (prefix, node.module) if p)
-                for item in node.names:
-                    if item.name != "*":
-                        imports[item.asname or item.name] = f"{origin}.{item.name}" if origin else item.name
+        imports = _collect_module_imports(tree, pkg)
         units[rel_str] = {"tree": tree, "text": text, "module": mod_name, "imports": imports}
 
     # Pass 1 & 2: Extract constants per file (with tuple unpacking & cross-file propagation)
@@ -2159,6 +2456,7 @@ def build_repo_context(
         composed_all.update(mod["composed_children"])
     for mod in modules:
         mod["is_top_level"] = mod["name"] not in composed_all
+        mod["is_primary_model"] = bool(mod["is_top_level"] and not mod.get("is_loss_module"))
 
     # Extract factories (including multi-statement & registry factories)
     factories: list[dict] = []
@@ -2177,6 +2475,7 @@ def build_repo_context(
     training_signals: dict = {
         "example_inputs": [],
         "train_observations": [],
+        "model_instantiations": [],
         "losses": [],
         "optimizers": [],
         "lr_schedules": [],
@@ -2190,7 +2489,7 @@ def build_repo_context(
         env = file_envs[rel]
         _scan_statements_for_signals(
             rel, unit["tree"].body, env, modules_by_name, factories_by_name,
-            dataclasses_by_name, training_signals, is_top_level=True,
+            dataclasses_by_name, training_signals, is_top_level=True, config_files=config_files,
         )
         for node in unit["tree"].body:
             if isinstance(node, ast.FunctionDef):
@@ -2214,7 +2513,7 @@ def build_repo_context(
                 elif node.name not in factories_by_name:
                     _scan_statements_for_signals(
                         rel, node.body, env, modules_by_name, factories_by_name,
-                        dataclasses_by_name, training_signals, is_top_level=False,
+                        dataclasses_by_name, training_signals, is_top_level=False, config_files=config_files,
                     )
 
     # Extract custom kernels & matched [[model.custom_ops]]

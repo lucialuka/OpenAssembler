@@ -78,6 +78,8 @@ the checklist degrades automatically to sequential plain-text lines (`[…]`, `[
 
 ### Assisted model discovery
 
+See [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for the full architecture (pure-stdlib AST Context Compiler, Method 1 offline ML/RL policy, 3-Gate CEGIS verification, deterministic micro-repair, security allowlist, CPU preflight memory guard, and content-addressed cache) and measured benchmarks across G55 and `testcases/01`–`10`.
+
 Choose one of four modes via `--discovery-assistant` on `compile`, `compiler`, `cnr`, `inspect`,
 or `init` (`ollama` is also supported on `compile`, `compiler`, `cnr`, `inspect`, and `init` with
 local Ollama):
@@ -117,26 +119,7 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
   or fails verification—cutting simulated API calls by **63.0%** (`27 → 10`) while matching
   `17/17` full-contract recovery (`--dry-run` stays offline-only).
 
-**Measured evaluation on the 21-repository held-out corpus** (17 solvable: 5 real `testcases/01..05`
-without TOML + 12 complex custom repos; 4 negative/ambiguous/security repos; full methodology and
-raw results in [discovery harness evaluation](../compiler_exp/discovery_harness/README.md), and
-on-device Ollama `nemotron-mini:4b` evaluation in [model discovery](../exp/model_discovery/README.md)):
-
-| Configuration | Evidence scope | Solvable recovery | Full-contract exact | Custom-op P / R | Incorrect proposals | Group C rejections | Repair / CEGIS lift | Median / P95 time | API calls |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `deterministic_baseline` | Real static AST + CPU FX | 1/17 (5.9%) | 1/17 (5.9%) | 0% / 0% | 0/21 (0.0%) | 4/4 | 0.0% | 3.3 / 12.6 ms | 0 |
-| `raw_nemotron_legacy` | Simulated LLM (6 KB, 7-field, no FX) | 5/17 (29.4%) | 1/17 (5.9%) | 0% / 0% | 12/21 (57.1%) | 1/4 | 0.0% | 0.5 / 1.4 ms\* | 20 |
-| `local_ml_cegis` (`local`) | **Real offline ML + real CPU FX** | **15/17 (88.2%)** | **15/17 (88.2%)** | 100% / 66.7% | **0/21 (0.0%)** | **4/4** | 0.0% | 2352.6 / 4474.1 ms (cache: **5.4 ms**) | **0** |
-| `nemotron_harness_cegis` (`nemotron`) | Simulated LLM + real CPU FX CEGIS | **17/17 (100.0%)** | **17/17 (100.0%)** | **100% / 100%** | **0/21 (0.0%)** | **4/4** | **+41.2% (7/17)** | 3633.1 / 7034.1 ms\* | 27 |
-| `hybrid_local_plus_nemotron` (`hybrid`) | Real offline ML + simulated LLM + real CPU FX | **17/17 (100.0%)** | **17/17 (100.0%)** | **100% / 100%** | **0/21 (0.0%)** | **4/4** | +5.9% (1/17) | 3352.7 / 6977.6 ms\* | **10 (-63%)** |
-
-*\*`deterministic_baseline` and `local_ml_cegis` are measured purely offline with real local ML
-and real CPU FX preflight (two `.cu` custom-op cases verified via CPU eager + static `.cu`
-`__global__` checks on macOS without `nvcc`). `raw_nemotron_legacy`, `nemotron_harness_cegis`, and
-the `hybrid` escalation path use a deterministic fault/truncation/injection LLM stress profile so
-all LLM rows exclude network RTT; live NVIDIA Nemotron API runs are supported via
-`evaluate.py --live-nemotron` when `NVIDIA_API_KEY` is set. Security Gate 1 blocked **4/4 (100%)**
-injection/traversal probes (`build_backend="ssh"`, `host`, `../etc/passwd`, `../../escape.cu`).*
+**Measured evaluation & `testcases/01`–`10` audit:** Full 21-repo Gap G55 ablation tables (`local` **15/17 / 88.2%**, `nemotron` and `hybrid` **17/17 / 100.0%**, **`0/21`** incorrect proposals across all harness modes, `-63.0%` API calls in `hybrid`, **4/4** Security Gate 1 blocks), Method 1 disjoint 54-repo training metrics, on-device Ollama `nemotron-mini:4b` measurements (`5/5` exact capture, `2/2` abstentions), and the read-only `testcases/01`–`10` gap audit (`01`–`05` `5/5` without TOML; `06`–`10` automated nested YAML `Model(cfg)`/`Model(cfg["model"])` binding, `*Loss` filtering, `5/5` CUDA extension wrapper pairs, `OPENASSEMBLER_PREFLIGHT_MAX_PARAMS` CPU memory guard, and `host_notices` vs. model blocker separation) live in [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md#4-measured-benchmark--empirical-audit-results) and [discovery harness evaluation](../compiler_exp/discovery_harness/README.md).
 
 Your explicit CLI options, `openassembler.toml` fields, and `--example-batch` archives always take
 precedence. Assisted discovery runs strictly before CPU FX capture and has **zero impact on
@@ -1210,19 +1193,20 @@ For zero-TOML, unmodified PyTorch / CUDA-extension repositories, see the five co
 **The commands**
 
 ```text
-inspect REPO --preflight [--discovery-assistant local|hybrid]  # discovery, traps, blockers (free)
-init REPO [--dry-run] [--discovery-assistant local|hybrid] [--scaffold-kernels]
+inspect REPO --preflight [--discovery-assistant local|nemotron|ollama|hybrid]  # discovery, traps, blockers (free)
+init REPO [--dry-run] [--discovery-assistant local|nemotron|ollama|hybrid] [--scaffold-kernels]
 compile REPO --backend modal --verify [--progress auto|rich|plain|quiet]
-run REPO --backend modal --verify-application                  # replay the saved model on A100
-run REPO --backend modal --spec REPO/launch/X.json             # run standalone kernels (+ check reference)
+run REPO --backend modal --verify-application                                   # replay the saved model on A100
+run REPO --backend modal --spec REPO/launch/X.json                              # run standalone kernels (+ check reference)
 spec REPO --kernel K --set n=4096 --with-reference -o REPO/launch/K.json
-cnr REPO --backend modal --verify [--discovery-assistant local|hybrid] [--skip-verify-replay]
-... --dry-run                                                  # plan only, nothing built or uploaded
+cnr REPO --backend modal --verify [--discovery-assistant local|nemotron|ollama|hybrid] [--skip-verify-replay]
+... --dry-run                                                                   # plan only, nothing built or uploaded
 ```
 
 **Where to read more**
 
 [MODELS.md](MODELS.md) (every model option) ·
+[DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) (stage CLI, discovery harness, G55 & `01`–`10` metrics) ·
 [KERNELS.md](KERNELS.md) (the kernel languages) ·
 [COMMANDS.md](COMMANDS.md) (every flag) ·
 [STATUS.md](STATUS.md) (what is and is not supported today) ·

@@ -683,7 +683,9 @@ def synthesize_candidates(
 
     modules_by_name: dict[str, dict] = {m["name"]: m for m in modules}
     dcs_by_name: dict[str, dict] = {d["name"]: d for d in dataclasses_list}
-    top_modules = [m for m in modules if m.get("is_top_level", True)]
+    top_all = [m for m in modules if m.get("is_top_level", True)]
+    non_loss_top = [m for m in top_all if not m.get("is_loss_module", False)]
+    top_modules = non_loss_top or top_all
     if not top_modules and modules:
         top_modules = list(modules)
 
@@ -702,6 +704,7 @@ def synthesize_candidates(
 
     explicit_shapes = _valid_shapes_list(input_shapes) if input_shapes is not None else None
     train_obs: list[dict] = signals.get("train_observations", [])
+    model_insts: list[dict] = signals.get("model_instantiations", [])
     example_inputs: list[dict] = signals.get("example_inputs", [])
     argparse_defaults: dict = signals.get("argparse_defaults", {})
 
@@ -811,10 +814,14 @@ def synthesize_candidates(
         tree_flags = _module_tree_flags(mod, modules_by_name)
         dims, used_cfg_file = _collect_dim_pool(mod, symbols)
 
-        # Match train observations for this factory or module
+        # Match train observations and direct instantiations for this factory or module
         matching_obs = [
             o for o in train_obs
             if o.get("target") == fac_name or (o.get("target") == target_mod_name and o.get("target_file") == (mod["file"] if mod else entry_file))
+        ]
+        matching_inst = [
+            inst for inst in model_insts
+            if inst.get("target") == fac_name or (inst.get("target") == target_mod_name and inst.get("target_file") == (mod["file"] if mod else entry_file))
         ]
         # Match example_inputs in same file (or repo-wide if unique top-level model)
         matching_ex = [
@@ -826,15 +833,37 @@ def synthesize_candidates(
         f_args = list(spec["factory_args"])
         f_kwargs = dict(spec["factory_kwargs"])
         f_cfg = dict(spec["factory_config"]) if spec["factory_config"] else None
-        if matching_obs:
-            o0 = matching_obs[0]
-            if o0.get("factory_args") and not f_args:
-                f_args = list(o0["factory_args"])
-            if o0.get("factory_kwargs"):
-                for k, v in o0["factory_kwargs"].items():
+        for src_obs in (matching_obs[0] if matching_obs else None, matching_inst[0] if matching_inst else None):
+            if src_obs is None:
+                continue
+            if src_obs.get("factory_args") and not f_args:
+                f_args = list(src_obs["factory_args"])
+            if src_obs.get("factory_kwargs"):
+                for k, v in src_obs["factory_kwargs"].items():
                     f_kwargs.setdefault(k, v)
-            if o0.get("factory_config") and not f_cfg:
-                f_cfg = dict(o0["factory_config"])
+            if src_obs.get("factory_config") and not f_cfg:
+                f_cfg = dict(src_obs["factory_config"])
+
+        # Fallback: single dict config param matched against single YAML/JSON config file
+        if not is_fac and mod and not f_args and not f_cfg:
+            req_init = [p for p in mod.get("init_params", []) if p not in (mod.get("init_defaults") or {})]
+            init_keys = set(mod.get("init_config_keys", []))
+            if (
+                len(req_init) == 1
+                and req_init[0] in ("cfg", "config", "hparams")
+                and not mod.get("init_config_cls")
+                and len(config_files) == 1
+                and isinstance(config_files[0].get("raw"), dict)
+                and init_keys
+            ):
+                raw_cfg = config_files[0]["raw"]
+                sub_model = raw_cfg.get("model")
+                if isinstance(sub_model, dict) and init_keys.issubset(sub_model.keys()):
+                    f_args = [sub_model]
+                    evidence.append(f"yaml_model_cfg:{config_files[0]['file']}")
+                elif init_keys.issubset(raw_cfg.keys()):
+                    f_args = [raw_cfg]
+                    evidence.append(f"yaml_cfg:{config_files[0]['file']}")
 
         # Dataclass factory_config synthesis if required by factory or __init__
         cfg_cls_name = (fac_info.get("config_cls") if fac_info else None) or (mod.get("init_config_cls") if mod else None)

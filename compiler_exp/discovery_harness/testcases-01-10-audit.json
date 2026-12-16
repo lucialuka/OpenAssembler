@@ -1,0 +1,1929 @@
+{
+  "repos": [
+    {
+      "name": "01_tabular_residual_regressor",
+      "files_count": 8,
+      "inspect": {
+        "frontend": "model",
+        "ready": true,
+        "kernel_candidates": 3,
+        "warnings": [],
+        "next_step": "compile --verify"
+      },
+      "preflight": {
+        "blockers": [],
+        "host_notices": [],
+        "warnings": [],
+        "info": [],
+        "autograd_functions": [],
+        "cuda_extensions": [],
+        "cuda_extension_wrappers": [],
+        "fx_status": "ok",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": true,
+        "error": null,
+        "entrypoint": "model.py",
+        "factory": "create_model",
+        "input_shapes": [
+          [
+            32,
+            16
+          ]
+        ],
+        "candidates": [
+          {
+            "entrypoint": "model.py",
+            "factory": "ResidualBlock",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "TabularRegressor",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "create_model",
+            "callable_without_args": true
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "launch/fused_ops.json"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          []
+        ],
+        "modules_count": 2,
+        "top_modules": [
+          "model.py:TabularRegressor"
+        ],
+        "primary_models": [
+          "model.py:TabularRegressor"
+        ],
+        "factories": [
+          "model.py:create_model"
+        ],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 21,
+            "target": "create_model",
+            "target_file": "model.py",
+            "is_factory": true,
+            "factory_args": [],
+            "factory_kwargs": {},
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 5,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": []
+      },
+      "local_harness": {
+        "ready": true,
+        "ms": 1600.28,
+        "model": {
+          "entrypoint": "model.py",
+          "factory": "create_model",
+          "input_shapes": [
+            [
+              32,
+              16
+            ]
+          ],
+          "math": "fp32",
+          "mode": "training",
+          "loss": "mse",
+          "optimizer": "sgd",
+          "learning_rate": 0.01,
+          "weight_decay": 0.0001,
+          "momentum": 0.9
+        },
+        "assistance": {
+          "provider": "local_ml",
+          "mode": "local",
+          "model": "local_policy_v1.0",
+          "harness_version": "2.0",
+          "rounds": 1,
+          "repairs": [],
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "nvcc_unavailable": false,
+          "confidence": 0.994583,
+          "margin": 0.994583,
+          "elapsed_ms": 1600.18,
+          "stage_ms": {
+            "context_ms": 6.2,
+            "local_policy_ms": 0.56,
+            "verify_ms": 1593.24
+          },
+          "cache_hit": false,
+          "source_files": [
+            "model.py",
+            "train.py",
+            "kernels/activations.py",
+            "kernels/optim.py",
+            "kernels/reduce.py",
+            "launch/reference.py"
+          ],
+          "custom_ops_matched": 0
+        },
+        "error": null
+      },
+      "cuda_files": [],
+      "total_audit_ms": 3955.13
+    },
+    {
+      "name": "02_cnn_image_classifier",
+      "files_count": 7,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 3,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [],
+        "host_notices": [],
+        "warnings": [],
+        "info": [],
+        "autograd_functions": [],
+        "cuda_extensions": [],
+        "cuda_extension_wrappers": [],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "model.py",
+            "factory": "SmallCNN",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "create_model",
+            "callable_without_args": true
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "launch/inference_tail.json"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          []
+        ],
+        "modules_count": 1,
+        "top_modules": [
+          "model.py:SmallCNN"
+        ],
+        "primary_models": [
+          "model.py:SmallCNN"
+        ],
+        "factories": [
+          "model.py:create_model"
+        ],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 17,
+            "target": "create_model",
+            "target_file": "model.py",
+            "is_factory": true,
+            "factory_args": [],
+            "factory_kwargs": {},
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 5,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": []
+      },
+      "local_harness": {
+        "ready": true,
+        "ms": 1623.74,
+        "model": {
+          "entrypoint": "model.py",
+          "factory": "create_model",
+          "input_shapes": [
+            [
+              8,
+              3,
+              16,
+              16
+            ]
+          ],
+          "math": "fp32",
+          "mode": "training",
+          "loss": "cross_entropy",
+          "optimizer": "adamw",
+          "learning_rate": 0.001,
+          "weight_decay": 0.01
+        },
+        "assistance": {
+          "provider": "local_ml",
+          "mode": "local",
+          "model": "local_policy_v1.0",
+          "harness_version": "2.0",
+          "rounds": 1,
+          "repairs": [],
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "nvcc_unavailable": false,
+          "confidence": 0.994583,
+          "margin": 0.994583,
+          "elapsed_ms": 1623.63,
+          "stage_ms": {
+            "context_ms": 3.54,
+            "local_policy_ms": 0.25,
+            "verify_ms": 1619.78
+          },
+          "cache_hit": false,
+          "source_files": [
+            "model.py",
+            "train.py",
+            "kernels/conv.py",
+            "kernels/head.py",
+            "kernels/pool.py"
+          ],
+          "custom_ops_matched": 0
+        },
+        "error": null
+      },
+      "cuda_files": [],
+      "total_audit_ms": 1712.54
+    },
+    {
+      "name": "03_tiny_causal_lm",
+      "files_count": 7,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 3,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [],
+        "host_notices": [],
+        "warnings": [],
+        "info": [],
+        "autograd_functions": [],
+        "cuda_extensions": [],
+        "cuda_extension_wrappers": [],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "model.py",
+            "factory": "DecoderLayer",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "TinyLM",
+            "callable_without_args": true
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "launch/decoder_ops.json"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          []
+        ],
+        "modules_count": 2,
+        "top_modules": [
+          "model.py:TinyLM"
+        ],
+        "primary_models": [
+          "model.py:TinyLM"
+        ],
+        "factories": [
+          "model.py:create_model"
+        ],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 17,
+            "target": "create_model",
+            "target_file": "model.py",
+            "is_factory": true,
+            "factory_args": [],
+            "factory_kwargs": {},
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 5,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": []
+      },
+      "local_harness": {
+        "ready": true,
+        "ms": 1736.02,
+        "model": {
+          "entrypoint": "model.py",
+          "factory": "create_model",
+          "input_shapes": [
+            [
+              4,
+              16
+            ]
+          ],
+          "math": "fp32",
+          "input_dtypes": [
+            "i64"
+          ],
+          "input_ranges": [
+            [
+              0,
+              64
+            ]
+          ],
+          "mode": "training",
+          "loss": "cross_entropy",
+          "optimizer": "adamw",
+          "learning_rate": 0.001,
+          "weight_decay": 0.01,
+          "beta1": 0.9,
+          "beta2": 0.95
+        },
+        "assistance": {
+          "provider": "local_ml",
+          "mode": "local",
+          "model": "local_policy_v1.0",
+          "harness_version": "2.0",
+          "rounds": 1,
+          "repairs": [],
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "nvcc_unavailable": false,
+          "confidence": 0.994583,
+          "margin": 0.994583,
+          "elapsed_ms": 1735.89,
+          "stage_ms": {
+            "context_ms": 6.76,
+            "local_policy_ms": 0.15,
+            "verify_ms": 1728.95
+          },
+          "cache_hit": false,
+          "source_files": [
+            "model.py",
+            "train.py",
+            "kernels/attention.py",
+            "kernels/embed_norm.py"
+          ],
+          "custom_ops_matched": 0
+        },
+        "error": null
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/swiglu.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": false,
+          "host_blocks_masked": 0,
+          "has_extern_c": true,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 1822.45
+    },
+    {
+      "name": "04_custom_kernels_in_model",
+      "files_count": 6,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 3,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [],
+        "host_notices": [],
+        "warnings": [],
+        "info": [],
+        "autograd_functions": [],
+        "cuda_extensions": [],
+        "cuda_extension_wrappers": [],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "model.py",
+            "factory": "Net",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "create_model",
+            "callable_without_args": true
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "launch/softmax.json"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          []
+        ],
+        "modules_count": 1,
+        "top_modules": [
+          "model.py:Net"
+        ],
+        "primary_models": [
+          "model.py:Net"
+        ],
+        "factories": [
+          "model.py:create_model"
+        ],
+        "model_instantiations": [],
+        "custom_kernels_detected": 6,
+        "custom_op_matches": 1,
+        "cuda_extension_wrappers": []
+      },
+      "local_harness": {
+        "ready": true,
+        "ms": 2580.55,
+        "model": {
+          "entrypoint": "model.py",
+          "factory": "create_model",
+          "input_shapes": [
+            [
+              32,
+              16
+            ]
+          ],
+          "math": "fp32",
+          "mode": "inference",
+          "custom_ops": [
+            {
+              "replace": "model.py:swiglu",
+              "kernel": "kernels/swiglu.cu:swiglu",
+              "args": [
+                "gate",
+                "up",
+                "out",
+                "gate.numel()"
+              ]
+            }
+          ]
+        },
+        "assistance": {
+          "provider": "local_ml",
+          "mode": "local",
+          "model": "local_policy_v1.0",
+          "harness_version": "2.0",
+          "rounds": 1,
+          "repairs": [],
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok_without_nvcc"
+          },
+          "nvcc_unavailable": true,
+          "confidence": 0.926628,
+          "margin": 0.926628,
+          "elapsed_ms": 2580.44,
+          "stage_ms": {
+            "context_ms": 3.26,
+            "local_policy_ms": 0.17,
+            "verify_ms": 2576.94
+          },
+          "cache_hit": false,
+          "source_files": [
+            "model.py",
+            "kernels/act.py",
+            "launch/reference.py"
+          ],
+          "custom_ops_matched": 1
+        },
+        "error": null
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/rows.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": false,
+          "host_blocks_masked": 0,
+          "has_extern_c": true,
+          "has_printf": false,
+          "has_cuda_templates": false
+        },
+        {
+          "file": "kernels/swiglu.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": false,
+          "host_blocks_masked": 0,
+          "has_extern_c": true,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 2656.88
+    },
+    {
+      "name": "05_layers_and_masks",
+      "files_count": 1,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 0,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [],
+        "host_notices": [],
+        "warnings": [],
+        "info": [],
+        "autograd_functions": [],
+        "cuda_extensions": [],
+        "cuda_extension_wrappers": [],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "model.py",
+            "factory": "Net",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "model.py",
+            "factory": "create_model",
+            "callable_without_args": true
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [],
+        "config_raw_captured": [],
+        "config_hparams_keys": [],
+        "modules_count": 1,
+        "top_modules": [
+          "model.py:Net"
+        ],
+        "primary_models": [
+          "model.py:Net"
+        ],
+        "factories": [
+          "model.py:create_model"
+        ],
+        "model_instantiations": [],
+        "custom_kernels_detected": 0,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": []
+      },
+      "local_harness": {
+        "ready": true,
+        "ms": 1568.14,
+        "model": {
+          "entrypoint": "model.py",
+          "factory": "create_model",
+          "input_shapes": [
+            [
+              4,
+              3,
+              16
+            ],
+            [
+              4,
+              8,
+              16
+            ]
+          ],
+          "math": "fp32",
+          "input_dtypes": [
+            "f32",
+            "bool"
+          ],
+          "mode": "inference"
+        },
+        "assistance": {
+          "provider": "local_ml",
+          "mode": "local",
+          "model": "local_policy_v1.0",
+          "harness_version": "2.0",
+          "rounds": 1,
+          "repairs": [],
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "nvcc_unavailable": false,
+          "confidence": 0.870216,
+          "margin": 0.870216,
+          "elapsed_ms": 1568.04,
+          "stage_ms": {
+            "context_ms": 0.79,
+            "local_policy_ms": 0.19,
+            "verify_ms": 1567.01
+          },
+          "cache_hit": false,
+          "source_files": [
+            "model.py"
+          ],
+          "custom_ops_matched": 0
+        },
+        "error": null
+      },
+      "cuda_files": [],
+      "total_audit_ms": 1632.34
+    },
+    {
+      "name": "06_hybrid_mamba_moe_lm",
+      "files_count": 10,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 1,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [
+          "kernels/selective_scan_op.py:95: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/hybrid_mamba_moe.py:48: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/hybrid_mamba_moe.py:225: torch.topk is not supported by OpenAssembler native model capture",
+          "models/hybrid_mamba_moe.py:233: torch.nonzero is not supported by OpenAssembler native model capture",
+          "models/hybrid_mamba_moe.py:242: in-place index_add_ scatter is not supported by OpenAssembler native model capture"
+        ],
+        "host_notices": [
+          "infer.py:19: torch.sort is not supported by OpenAssembler native model capture",
+          "infer.py:20: torch.cumsum is not supported by OpenAssembler native model capture"
+        ],
+        "warnings": [
+          "autograd.Function detected (FusedSelectiveScanFn): training requires autograd_functions = \"differentiate\" or [[model.custom_ops]] in openassembler.toml",
+          "kernels/fused_selective_scan.cu: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in [[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+        ],
+        "info": [
+          "kernels/fused_selective_scan.cu: contains PyTorch C++ extension headers/host blocks (torch/extension.h); handled automatically by OA cppfront isolation",
+          "kernels/selective_scan_op.py pairs with CUDA kernel file kernels/fused_selective_scan.cu (selective_scan_fwd_kernel, selective_scan_bwd_kernel)",
+          "host distributed/AMP wrappers detected (FullyShardedDataParallel, autocast): OpenAssembler captures the underlying nn.Module directly"
+        ],
+        "autograd_functions": [
+          "FusedSelectiveScanFn"
+        ],
+        "cuda_extensions": [
+          "kernels/fused_selective_scan.cu"
+        ],
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/selective_scan_op.py",
+            "extension_import": "fused_selective_scan_cuda",
+            "autograd_classes": [
+              "FusedSelectiveScanFn"
+            ],
+            "wrapper_functions": [
+              "selective_scan_reference",
+              "selective_scan"
+            ],
+            "cuda_file": "kernels/fused_selective_scan.cu",
+            "cuda_kernels": [
+              "selective_scan_fwd_kernel",
+              "selective_scan_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "losses/moe_auxiliary_losses.py",
+            "factory": "HybridMoELoss",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "GroupedQueryAttention",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "HybridBlock",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "HybridMambaMoELM",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "Mamba2SelectiveMixer",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "RMSNorm",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "SparseTopKMoE",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_mamba_moe.py",
+            "factory": "SwiGLUExpert",
+            "callable_without_args": false
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "configs/train_7b_hybrid.yaml"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          [
+            "batch_size",
+            "clip_grad_norm",
+            "hidden_size",
+            "label_smoothing",
+            "learning_rate",
+            "seq_len",
+            "vocab_size",
+            "weight_decay"
+          ]
+        ],
+        "modules_count": 8,
+        "top_modules": [
+          "losses/moe_auxiliary_losses.py:HybridMoELoss",
+          "models/hybrid_mamba_moe.py:HybridMambaMoELM"
+        ],
+        "primary_models": [
+          "models/hybrid_mamba_moe.py:HybridMambaMoELM"
+        ],
+        "factories": [],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 57,
+            "target": "HybridMambaMoELM",
+            "target_file": "models/hybrid_mamba_moe.py",
+            "is_factory": false,
+            "factory_args": [
+              {
+                "vocab_size": 65536,
+                "d_model": 2048,
+                "n_layers": 24,
+                "layer_schedule": "MMMA",
+                "ssm_state_dim": 64,
+                "ssm_expand": 2,
+                "ssm_conv_kernel": 4,
+                "n_heads": 16,
+                "n_kv_heads": 4,
+                "rope_theta": 500000.0,
+                "moe_every_n_layers": 2,
+                "num_experts": 8,
+                "top_k_experts": 2,
+                "expert_hidden_dim": 3584,
+                "expert_capacity_factor": 1.25,
+                "mtp_horizon": 2,
+                "rms_norm_eps": 1e-06
+              }
+            ],
+            "factory_kwargs": {},
+            "factory_config": null
+          },
+          {
+            "file": "train.py",
+            "line": 76,
+            "target": "HybridMoELoss",
+            "target_file": "losses/moe_auxiliary_losses.py",
+            "is_factory": false,
+            "factory_args": [],
+            "factory_kwargs": {
+              "num_experts": 8,
+              "aux_balance_weight": 0.02,
+              "router_z_loss_weight": 0.001,
+              "mtp_weight": 0.25,
+              "mtp_temperature": 1.5,
+              "label_smoothing": 0.0
+            },
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 2,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/selective_scan_op.py",
+            "extension_import": "fused_selective_scan_cuda",
+            "autograd_classes": [
+              "FusedSelectiveScanFn"
+            ],
+            "wrapper_functions": [
+              "selective_scan_reference",
+              "selective_scan"
+            ],
+            "cuda_file": "kernels/fused_selective_scan.cu",
+            "cuda_kernels": [
+              "selective_scan_fwd_kernel",
+              "selective_scan_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ]
+      },
+      "local_harness": {
+        "ready": false,
+        "ms": 22.58,
+        "model": null,
+        "assistance": null,
+        "error": {
+          "message": "local CPU preflight skipped: estimated model size (~2.92B params, ~10.86 GB FP32) exceeds OPENASSEMBLER_PREFLIGHT_MAX_PARAMS=150000000; use a scaled config or set OPENASSEMBLER_PREFLIGHT_MAX_PARAMS=0 on a high-RAM host",
+          "code": "memory_budget_exceeded",
+          "metrics": {
+            "provider": "local_ml",
+            "mode": "local",
+            "elapsed_ms": 22.518749814480543,
+            "estimated_params": 2915041280,
+            "estimated_fp32_mb": 11120.0
+          }
+        }
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/fused_selective_scan.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": true,
+          "host_blocks_masked": 3,
+          "has_extern_c": false,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 305.76
+    },
+    {
+      "name": "07_bev_fusion_autonomous",
+      "files_count": 10,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 1,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [
+          "kernels/bev_pool_op.py:82: torch.argsort is not supported by OpenAssembler native model capture",
+          "kernels/bev_pool_op.py:107: in-place index_add_ scatter is not supported by OpenAssembler native model capture",
+          "kernels/bev_pool_op.py:22: torch.nonzero is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:85: control flow `if not bool(valid.any())` depends on runtime tensor/device state",
+          "models/bev_fusion_net.py:132: torch.nn.functional.grid_sample is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:191: torch.nn.TransformerDecoder is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:223: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:98: in-place index_add_ scatter is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:99: in-place index_add_ scatter is not supported by OpenAssembler native model capture",
+          "models/bev_fusion_net.py:224: torch.einsum is not supported by OpenAssembler native model capture"
+        ],
+        "host_notices": [
+          "infer.py:30: torch.argsort is not supported by OpenAssembler native model capture",
+          "losses/detection_3d_loss.py:76: torch.cdist is not supported by OpenAssembler native model capture"
+        ],
+        "warnings": [
+          "autograd.Function detected (BEVPoolV2Fn): training requires autograd_functions = \"differentiate\" or [[model.custom_ops]] in openassembler.toml",
+          "inplace=True activation(s) detected (4 site(s)): set allow_inplace = true in [model] openassembler.toml",
+          "kernels/bev_pool_v2.cu: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in [[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+        ],
+        "info": [
+          "kernels/bev_pool_v2.cu: contains PyTorch C++ extension headers/host blocks (torch/extension.h); handled automatically by OA cppfront isolation",
+          "kernels/bev_pool_op.py pairs with CUDA kernel file kernels/bev_pool_v2.cu (bev_pool_v2_fwd_kernel, bev_pool_v2_bwd_kernel)",
+          "host distributed/AMP wrappers detected (DistributedDataParallel, autocast): OpenAssembler captures the underlying nn.Module directly"
+        ],
+        "autograd_functions": [
+          "BEVPoolV2Fn"
+        ],
+        "cuda_extensions": [
+          "kernels/bev_pool_v2.cu"
+        ],
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/bev_pool_op.py",
+            "extension_import": "bev_pool_v2_cuda",
+            "autograd_classes": [
+              "BEVPoolV2Fn"
+            ],
+            "wrapper_functions": [
+              "compute_intervals",
+              "bev_pool_v2"
+            ],
+            "cuda_file": "kernels/bev_pool_v2.cu",
+            "cuda_kernels": [
+              "bev_pool_v2_fwd_kernel",
+              "bev_pool_v2_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "losses/detection_3d_loss.py",
+            "factory": "BEVPerceptionLoss",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/bev_fusion_net.py",
+            "factory": "BEVFusionNet",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/bev_fusion_net.py",
+            "factory": "CameraFPNStream",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/bev_fusion_net.py",
+            "factory": "LiDARPointPillarStream",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/bev_fusion_net.py",
+            "factory": "TemporalBEVFusionBlock",
+            "callable_without_args": false
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "configs/bev_fusion_large.yaml"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          [
+            "batch_size",
+            "clip_grad_norm",
+            "height",
+            "img_size",
+            "learning_rate",
+            "num_classes",
+            "weight_decay",
+            "width"
+          ]
+        ],
+        "modules_count": 5,
+        "top_modules": [
+          "losses/detection_3d_loss.py:BEVPerceptionLoss",
+          "models/bev_fusion_net.py:BEVFusionNet"
+        ],
+        "primary_models": [
+          "models/bev_fusion_net.py:BEVFusionNet"
+        ],
+        "factories": [],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 49,
+            "target": "BEVFusionNet",
+            "target_file": "models/bev_fusion_net.py",
+            "is_factory": false,
+            "factory_args": [
+              {
+                "sensor_rig": {
+                  "num_cameras": 6,
+                  "image_size": [
+                    256,
+                    704
+                  ],
+                  "lidar_point_dim": 5,
+                  "max_points_per_sweep": 32768,
+                  "bev_grid": {
+                    "x_range": [
+                      -51.2,
+                      51.2
+                    ],
+                    "y_range": [
+                      -51.2,
+                      51.2
+                    ],
+                    "z_range": [
+                      -5.0,
+                      3.0
+                    ],
+                    "bev_h": 128,
+                    "bev_w": 128,
+                    "depth_bins": 64,
+                    "depth_range": [
+                      1.0,
+                      60.0
+                    ]
+                  }
+                },
+                "model": {
+                  "img_feat_dim": 128,
+                  "lidar_feat_dim": 128,
+                  "bev_channels": 256,
+                  "temporal_queue_len": 4,
+                  "num_queries": 300,
+                  "num_decoder_layers": 6,
+                  "num_classes": 10,
+                  "occ_z_bins": 16,
+                  "occ_classes": 17
+                },
+                "data": {
+                  "batch_size_per_gpu": 2,
+                  "num_workers": 4,
+                  "use_cbgs": true,
+                  "bev_rot_range": [
+                    -0.3925,
+                    0.3925
+                  ],
+                  "bev_scale_range": [
+                    0.95,
+                    1.05
+                  ],
+                  "seed": 4207
+                },
+                "loss": {
+                  "cls_weight": 2.0,
+                  "box_l1_weight": 0.25,
+                  "giou_3d_weight": 1.0,
+                  "velocity_weight": 0.5,
+                  "depth_bce_weight": 3.0,
+                  "occ_ce_weight": 1.5,
+                  "focal_alpha": 0.25,
+                  "focal_gamma": 2.0
+                },
+                "training": {
+                  "epochs": 24,
+                  "learning_rate": 0.0002,
+                  "weight_decay": 0.01,
+                  "grad_clip_norm": 35.0,
+                  "ema_decay": 0.999,
+                  "amp_fp16": true,
+                  "sync_bn": true,
+                  "log_interval": 25
+                }
+              }
+            ],
+            "factory_kwargs": {},
+            "factory_config": null
+          },
+          {
+            "file": "train.py",
+            "line": 56,
+            "target": "BEVPerceptionLoss",
+            "target_file": "losses/detection_3d_loss.py",
+            "is_factory": false,
+            "factory_args": [],
+            "factory_kwargs": {
+              "num_classes": 10,
+              "cls_weight": 2.0,
+              "box_l1_weight": 0.25,
+              "giou_3d_weight": 1.0,
+              "velocity_weight": 0.5,
+              "depth_bce_weight": 3.0,
+              "focal_alpha": 0.25,
+              "focal_gamma": 2.0
+            },
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 2,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/bev_pool_op.py",
+            "extension_import": "bev_pool_v2_cuda",
+            "autograd_classes": [
+              "BEVPoolV2Fn"
+            ],
+            "wrapper_functions": [
+              "compute_intervals",
+              "bev_pool_v2"
+            ],
+            "cuda_file": "kernels/bev_pool_v2.cu",
+            "cuda_kernels": [
+              "bev_pool_v2_fwd_kernel",
+              "bev_pool_v2_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ]
+      },
+      "local_harness": {
+        "ready": false,
+        "ms": 25.75,
+        "model": null,
+        "assistance": null,
+        "error": {
+          "message": "local discovery policy abstained (missing_shape_evidence)",
+          "code": "abstained",
+          "metrics": {
+            "provider": "local_ml",
+            "mode": "local",
+            "elapsed_ms": 25.66254185512662
+          }
+        }
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/bev_pool_v2.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": true,
+          "host_blocks_masked": 3,
+          "has_extern_c": false,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 381.6
+    },
+    {
+      "name": "08_se3_protein_diffusion",
+      "files_count": 10,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 1,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [
+          "kernels/ipa_op.py:39: torch.einsum is not supported by OpenAssembler native model capture",
+          "kernels/ipa_op.py:85: torch.einsum is not supported by OpenAssembler native model capture",
+          "kernels/ipa_op.py:86: torch.einsum is not supported by OpenAssembler native model capture",
+          "kernels/ipa_op.py:31: torch.einsum is not supported by OpenAssembler native model capture",
+          "kernels/ipa_op.py:72: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/se3_diffusion_net.py:48: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/se3_diffusion_net.py:137: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/se3_diffusion_net.py:138: torch.einsum is not supported by OpenAssembler native model capture",
+          "models/se3_diffusion_net.py:178: torch.cdist is not supported by OpenAssembler native model capture"
+        ],
+        "host_notices": [
+          "losses/structure_geometry_loss.py:26: torch.einsum is not supported by OpenAssembler native model capture",
+          "losses/structure_geometry_loss.py:28: torch.einsum is not supported by OpenAssembler native model capture",
+          "losses/structure_geometry_loss.py:29: torch.einsum is not supported by OpenAssembler native model capture",
+          "losses/structure_geometry_loss.py:40: torch.einsum is not supported by OpenAssembler native model capture",
+          "losses/structure_geometry_loss.py:54: torch.cdist is not supported by OpenAssembler native model capture",
+          "losses/structure_geometry_loss.py:99: torch.cdist is not supported by OpenAssembler native model capture",
+          "train.py:36: torch.einsum is not supported by OpenAssembler native model capture"
+        ],
+        "warnings": [
+          "kernels/fused_ipa_attention.cu: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in [[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+        ],
+        "info": [
+          "kernels/fused_ipa_attention.cu: contains PyTorch C++ extension headers/host blocks (torch/extension.h); handled automatically by OA cppfront isolation",
+          "kernels/ipa_op.py pairs with CUDA kernel file kernels/fused_ipa_attention.cu (fused_ipa_fwd_kernel)",
+          "host distributed/AMP wrappers detected (DistributedDataParallel, autocast): OpenAssembler captures the underlying nn.Module directly"
+        ],
+        "autograd_functions": [],
+        "cuda_extensions": [
+          "kernels/fused_ipa_attention.cu"
+        ],
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/ipa_op.py",
+            "extension_import": "fused_ipa_attention_cuda",
+            "autograd_classes": [],
+            "wrapper_functions": [
+              "quat_to_rot_matrix",
+              "apply_rigid",
+              "invert_apply_rigid",
+              "fused_ipa_attention"
+            ],
+            "cuda_file": "kernels/fused_ipa_attention.cu",
+            "cuda_kernels": [
+              "fused_ipa_fwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "losses/structure_geometry_loss.py",
+            "factory": "SE3StructureLoss",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/se3_diffusion_net.py",
+            "factory": "InvariantPointAttentionBlock",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/se3_diffusion_net.py",
+            "factory": "SE3ProteinDiffusionNet",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/se3_diffusion_net.py",
+            "factory": "SinusoidalTimestepEmbedder",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/se3_diffusion_net.py",
+            "factory": "TriangleMultiplicativeUpdate",
+            "callable_without_args": false
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "configs/se3_backbone_diff.yaml"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          [
+            "clip_grad_norm",
+            "learning_rate",
+            "weight_decay"
+          ]
+        ],
+        "modules_count": 5,
+        "top_modules": [
+          "losses/structure_geometry_loss.py:SE3StructureLoss",
+          "models/se3_diffusion_net.py:SE3ProteinDiffusionNet"
+        ],
+        "primary_models": [
+          "models/se3_diffusion_net.py:SE3ProteinDiffusionNet"
+        ],
+        "factories": [],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 61,
+            "target": "SE3ProteinDiffusionNet",
+            "target_file": "models/se3_diffusion_net.py",
+            "is_factory": false,
+            "factory_args": [
+              {
+                "node_dim": 256,
+                "pair_dim": 128,
+                "n_blocks": 8,
+                "ipa_heads": 8,
+                "ipa_query_points": 4,
+                "ipa_value_points": 8,
+                "time_embed_dim": 128,
+                "self_conditioning_prob": 0.5,
+                "coordinate_scale": 10.0
+              }
+            ],
+            "factory_kwargs": {},
+            "factory_config": null
+          },
+          {
+            "file": "train.py",
+            "line": 66,
+            "target": "SE3StructureLoss",
+            "target_file": "losses/structure_geometry_loss.py",
+            "is_factory": false,
+            "factory_args": [],
+            "factory_kwargs": {},
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 1,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/ipa_op.py",
+            "extension_import": "fused_ipa_attention_cuda",
+            "autograd_classes": [],
+            "wrapper_functions": [
+              "quat_to_rot_matrix",
+              "apply_rigid",
+              "invert_apply_rigid",
+              "fused_ipa_attention"
+            ],
+            "cuda_file": "kernels/fused_ipa_attention.cu",
+            "cuda_kernels": [
+              "fused_ipa_fwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ]
+      },
+      "local_harness": {
+        "ready": false,
+        "ms": 26.59,
+        "model": null,
+        "assistance": null,
+        "error": {
+          "message": "local discovery policy abstained (missing_shape_evidence)",
+          "code": "abstained",
+          "metrics": {
+            "provider": "local_ml",
+            "mode": "local",
+            "elapsed_ms": 26.49004105478525
+          }
+        }
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/fused_ipa_attention.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": true,
+          "host_blocks_masked": 2,
+          "has_extern_c": false,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 410.78
+    },
+    {
+      "name": "09_av_flow_codec",
+      "files_count": 10,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 1,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [
+          "kernels/rvq_op.py:64: control flow `if _rvq_cuda is not None and flat.is_cuda` depends on runtime tensor/device state",
+          "kernels/rvq_op.py:77: control flow `if bool(dead_mask.any()) and flat.size(0) > 0` depends on runtime tensor/device state",
+          "kernels/rvq_op.py:67: torch.cdist is not supported by OpenAssembler native model capture",
+          "kernels/rvq_op.py:71: torch.bincount is not supported by OpenAssembler native model capture",
+          "models/av_flow_transformer.py:118: JointAudioVisualFlowModel defines forward_flow without a forward() method; add a thin forward() wrapper"
+        ],
+        "host_notices": [],
+        "warnings": [
+          "ADAM_ZERO_GRAD_BIAS_TRAP: optimizer is ADAMW with QKV Linear bias=True at models/av_flow_transformer.py:77 (DualStreamMMDiTBlock.qkv_v), models/av_flow_transformer.py:78 (DualStreamMMDiTBlock.qkv_a); attention key bias has ~0 gradient and can amplify FP32 rounding noise under Adam. Consider bias=False or widening atol.",
+          "autograd.Function detected (FusedVectorQuantizeFn): training requires autograd_functions = \"differentiate\" or [[model.custom_ops]] in openassembler.toml",
+          "kernels/fused_rvq_lookup.cu: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in [[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+        ],
+        "info": [
+          "kernels/fused_rvq_lookup.cu: contains PyTorch C++ extension headers/host blocks (torch/extension.h); handled automatically by OA cppfront isolation",
+          "kernels/rvq_op.py pairs with CUDA kernel file kernels/fused_rvq_lookup.cu (fused_rvq_lookup_kernel, fused_rvq_codebook_bwd_kernel)",
+          "host distributed/AMP wrappers detected (DistributedDataParallel, autocast): OpenAssembler captures the underlying nn.Module directly"
+        ],
+        "autograd_functions": [
+          "FusedVectorQuantizeFn"
+        ],
+        "cuda_extensions": [
+          "kernels/fused_rvq_lookup.cu"
+        ],
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/rvq_op.py",
+            "extension_import": "fused_rvq_lookup_cuda",
+            "autograd_classes": [
+              "FusedVectorQuantizeFn"
+            ],
+            "wrapper_functions": [],
+            "cuda_file": "kernels/fused_rvq_lookup.cu",
+            "cuda_kernels": [
+              "fused_rvq_lookup_kernel",
+              "fused_rvq_codebook_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "kernels/rvq_op.py",
+            "factory": "ResidualVectorQuantizer",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "losses/av_multimodal_loss.py",
+            "factory": "AudioVisualFlowCodecLoss",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "losses/av_multimodal_loss.py",
+            "factory": "MultiResolutionSTFTLoss",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/av_flow_transformer.py",
+            "factory": "AudioRVQCodec",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/av_flow_transformer.py",
+            "factory": "DualStreamMMDiTBlock",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/av_flow_transformer.py",
+            "factory": "JointAudioVisualFlowModel",
+            "callable_without_args": false
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "configs/av_flow_large.yaml"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          [
+            "batch_size",
+            "clip_grad_norm",
+            "hidden_size",
+            "weight_decay"
+          ]
+        ],
+        "modules_count": 6,
+        "top_modules": [
+          "losses/av_multimodal_loss.py:AudioVisualFlowCodecLoss",
+          "models/av_flow_transformer.py:JointAudioVisualFlowModel"
+        ],
+        "primary_models": [
+          "models/av_flow_transformer.py:JointAudioVisualFlowModel"
+        ],
+        "factories": [],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 47,
+            "target": "JointAudioVisualFlowModel",
+            "target_file": "models/av_flow_transformer.py",
+            "is_factory": false,
+            "factory_args": [
+              {
+                "audio": {
+                  "sample_rate": 24000,
+                  "clip_seconds": 2.0,
+                  "hop_length": 320,
+                  "rvq_stages": 4,
+                  "codebook_size": 1024,
+                  "codebook_dim": 256,
+                  "ema_decay": 0.99
+                },
+                "video": {
+                  "fps": 24,
+                  "num_frames": 16,
+                  "height": 128,
+                  "width": 128,
+                  "patch_size": [
+                    2,
+                    16,
+                    16
+                  ]
+                },
+                "model": {
+                  "hidden_dim": 768,
+                  "n_heads": 12,
+                  "n_layers": 12,
+                  "mlp_ratio": 4.0,
+                  "cfg_dropout_prob": 0.1
+                },
+                "data": {
+                  "batch_size_per_gpu": 4,
+                  "num_workers": 4,
+                  "seed": 4209
+                },
+                "loss": {
+                  "flow_video_weight": 1.0,
+                  "flow_audio_weight": 1.0,
+                  "stft_weight": 0.5,
+                  "rvq_commit_weight": 0.25,
+                  "av_sync_nce_weight": 0.2,
+                  "nce_temperature": 0.07
+                },
+                "training": {
+                  "total_steps": 80000,
+                  "flow_lr": 0.0002,
+                  "codec_lr": 0.0003,
+                  "weight_decay": 0.01,
+                  "grad_clip_norm": 1.0,
+                  "bf16": true,
+                  "log_interval": 25,
+                  "checkpoint_interval": 5000
+                },
+                "inference": {
+                  "ode_steps": 32,
+                  "cfg_scale": 3.5
+                }
+              }
+            ],
+            "factory_kwargs": {},
+            "factory_config": null
+          },
+          {
+            "file": "train.py",
+            "line": 63,
+            "target": "AudioVisualFlowCodecLoss",
+            "target_file": "losses/av_multimodal_loss.py",
+            "is_factory": false,
+            "factory_args": [],
+            "factory_kwargs": {},
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 2,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/rvq_op.py",
+            "extension_import": "fused_rvq_lookup_cuda",
+            "autograd_classes": [
+              "FusedVectorQuantizeFn"
+            ],
+            "wrapper_functions": [],
+            "cuda_file": "kernels/fused_rvq_lookup.cu",
+            "cuda_kernels": [
+              "fused_rvq_lookup_kernel",
+              "fused_rvq_codebook_bwd_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ]
+      },
+      "local_harness": {
+        "ready": false,
+        "ms": 27.36,
+        "model": null,
+        "assistance": null,
+        "error": {
+          "message": "local discovery policy abstained (missing_shape_evidence)",
+          "code": "abstained",
+          "metrics": {
+            "provider": "local_ml",
+            "mode": "local",
+            "elapsed_ms": 27.27345796301961
+          }
+        }
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/fused_rvq_lookup.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": true,
+          "host_blocks_masked": 3,
+          "has_extern_c": false,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 327.66
+    },
+    {
+      "name": "10_pino_fluid_surrogate",
+      "files_count": 10,
+      "inspect": {
+        "frontend": "model",
+        "ready": false,
+        "kernel_candidates": 1,
+        "warnings": [],
+        "next_step": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract"
+      },
+      "preflight": {
+        "blockers": [
+          "kernels/spectral_conv_op.py:44: torch.view_as_complex is not supported by OpenAssembler native model capture",
+          "kernels/spectral_conv_op.py:45: torch.einsum is not supported by OpenAssembler native model capture",
+          "kernels/spectral_conv_op.py:42: torch.view_as_complex is not supported by OpenAssembler native model capture",
+          "kernels/spectral_conv_op.py:70: torch.fft.rfftn is not supported by OpenAssembler native model capture",
+          "kernels/spectral_conv_op.py:39: torch.view_as_real is not supported by OpenAssembler native model capture",
+          "kernels/spectral_conv_op.py:83: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:58: torch.nn.Conv3d is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:88: torch.nn.Conv3d is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:110: torch.nn.functional.grid_sample is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:46: in-place index_add_ scatter is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:101: torch.nn.Conv3d is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:103: torch.nn.Conv3d is not supported by OpenAssembler native model capture",
+          "models/hybrid_fno_meshnet.py:129: in-place index_add_ scatter is not supported by OpenAssembler native model capture"
+        ],
+        "host_notices": [
+          "losses/physics_sobolev_loss.py:18: torch.fft.rfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:19: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:20: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:21: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:33: torch.fft.rfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:34: torch.fft.rfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:35: torch.fft.rfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:40: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:41: torch.fft.irfftn is not supported by OpenAssembler native model capture",
+          "losses/physics_sobolev_loss.py:42: torch.fft.irfftn is not supported by OpenAssembler native model capture"
+        ],
+        "warnings": [
+          "autograd.Function detected (FusedComplexContractFn): training requires autograd_functions = \"differentiate\" or [[model.custom_ops]] in openassembler.toml",
+          "kernels/fused_spectral_conv3d.cu: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in [[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+        ],
+        "info": [
+          "kernels/fused_spectral_conv3d.cu: contains PyTorch C++ extension headers/host blocks (torch/extension.h); handled automatically by OA cppfront isolation",
+          "kernels/spectral_conv_op.py pairs with CUDA kernel file kernels/fused_spectral_conv3d.cu (spectral_conv3d_fwd_kernel, spectral_conv3d_bwd_x_kernel, spectral_conv3d_bwd_w_kernel)",
+          "host distributed/AMP wrappers detected (DistributedDataParallel): OpenAssembler captures the underlying nn.Module directly"
+        ],
+        "autograd_functions": [
+          "FusedComplexContractFn"
+        ],
+        "cuda_extensions": [
+          "kernels/fused_spectral_conv3d.cu"
+        ],
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/spectral_conv_op.py",
+            "extension_import": "fused_spectral_conv3d_cuda",
+            "autograd_classes": [
+              "FusedComplexContractFn"
+            ],
+            "wrapper_functions": [
+              "complex_mode_contract"
+            ],
+            "cuda_file": "kernels/fused_spectral_conv3d.cu",
+            "cuda_kernels": [
+              "spectral_conv3d_fwd_kernel",
+              "spectral_conv3d_bwd_x_kernel",
+              "spectral_conv3d_bwd_w_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ],
+        "fx_status": "skipped",
+        "fx_errors": []
+      },
+      "deterministic": {
+        "ready": false,
+        "error": "cannot infer one model and its exact FP32 input shapes; use --entrypoint FILE:FACTORY and --input-shapes '[[BATCH, FEATURES]]', or provide an openassembler.toml [model] contract",
+        "entrypoint": null,
+        "factory": null,
+        "input_shapes": null,
+        "candidates": [
+          {
+            "entrypoint": "kernels/spectral_conv_op.py",
+            "factory": "SpectralConv3d",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "losses/physics_sobolev_loss.py",
+            "factory": "PhysicsInformedSobolevLoss",
+            "callable_without_args": true
+          },
+          {
+            "entrypoint": "models/hybrid_fno_meshnet.py",
+            "factory": "FiLMFNOBlock3D",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_fno_meshnet.py",
+            "factory": "HybridFNOMeshNet3D",
+            "callable_without_args": false
+          },
+          {
+            "entrypoint": "models/hybrid_fno_meshnet.py",
+            "factory": "MeshMessagePassingLayer",
+            "callable_without_args": false
+          }
+        ]
+      },
+      "context_summary": {
+        "config_files": [
+          "configs/pino_3d_ns.yaml"
+        ],
+        "config_raw_captured": [
+          true
+        ],
+        "config_hparams_keys": [
+          [
+            "batch_size",
+            "clip_grad_norm",
+            "learning_rate",
+            "weight_decay"
+          ]
+        ],
+        "modules_count": 5,
+        "top_modules": [
+          "losses/physics_sobolev_loss.py:PhysicsInformedSobolevLoss",
+          "models/hybrid_fno_meshnet.py:HybridFNOMeshNet3D"
+        ],
+        "primary_models": [
+          "models/hybrid_fno_meshnet.py:HybridFNOMeshNet3D"
+        ],
+        "factories": [],
+        "model_instantiations": [
+          {
+            "file": "train.py",
+            "line": 41,
+            "target": "HybridFNOMeshNet3D",
+            "target_file": "models/hybrid_fno_meshnet.py",
+            "is_factory": false,
+            "factory_args": [
+              {
+                "pde": {
+                  "grid_shape": [
+                    32,
+                    32,
+                    32
+                  ],
+                  "field_channels": 5,
+                  "dt": 0.05,
+                  "dx": 0.0625,
+                  "reynolds_range": [
+                    200.0,
+                    4000.0
+                  ],
+                  "prandtl": 0.71,
+                  "num_mesh_nodes": 256,
+                  "mesh_k_neighbors": 8
+                },
+                "model": {
+                  "fno_width": 48,
+                  "fno_modes": [
+                    12,
+                    12,
+                    12
+                  ],
+                  "n_fno_layers": 4,
+                  "mesh_hidden_dim": 96,
+                  "n_mesh_mp_steps": 3,
+                  "cond_dim": 32
+                },
+                "data": {
+                  "num_trajectories": 512,
+                  "trajectory_steps": 12,
+                  "batch_size_per_gpu": 2,
+                  "num_workers": 4,
+                  "seed": 4210
+                },
+                "loss": {
+                  "rel_l2_weight": 1.0,
+                  "sobolev_h1_weight": 0.35,
+                  "divergence_weight": 0.5,
+                  "momentum_pde_weight": 0.25,
+                  "rollout_discount": 0.85
+                },
+                "training": {
+                  "epochs": 50,
+                  "max_pushforward_steps": 4,
+                  "learning_rate": 0.001,
+                  "weight_decay": 0.0001,
+                  "grad_clip_norm": 2.0,
+                  "bf16": false,
+                  "log_interval": 20
+                },
+                "inference": {
+                  "rollout_steps": 40,
+                  "helmholtz_project": true
+                }
+              }
+            ],
+            "factory_kwargs": {},
+            "factory_config": null
+          },
+          {
+            "file": "train.py",
+            "line": 45,
+            "target": "PhysicsInformedSobolevLoss",
+            "target_file": "losses/physics_sobolev_loss.py",
+            "is_factory": false,
+            "factory_args": [],
+            "factory_kwargs": {
+              "dt": 0.05,
+              "dx": 0.0625
+            },
+            "factory_config": null
+          }
+        ],
+        "custom_kernels_detected": 3,
+        "custom_op_matches": 0,
+        "cuda_extension_wrappers": [
+          {
+            "py_file": "kernels/spectral_conv_op.py",
+            "extension_import": "fused_spectral_conv3d_cuda",
+            "autograd_classes": [
+              "FusedComplexContractFn"
+            ],
+            "wrapper_functions": [
+              "complex_mode_contract"
+            ],
+            "cuda_file": "kernels/fused_spectral_conv3d.cu",
+            "cuda_kernels": [
+              "spectral_conv3d_fwd_kernel",
+              "spectral_conv3d_bwd_x_kernel",
+              "spectral_conv3d_bwd_w_kernel"
+            ],
+            "has_extern_c": false
+          }
+        ]
+      },
+      "local_harness": {
+        "ready": false,
+        "ms": 20.83,
+        "model": null,
+        "assistance": null,
+        "error": {
+          "message": "local discovery policy abstained (missing_shape_evidence)",
+          "code": "abstained",
+          "metrics": {
+            "provider": "local_ml",
+            "mode": "local",
+            "elapsed_ms": 20.75000014156103
+          }
+        }
+      },
+      "cuda_files": [
+        {
+          "file": "kernels/fused_spectral_conv3d.cu",
+          "classified_lang": "cuda",
+          "pytorch_extension": true,
+          "host_blocks_masked": 3,
+          "has_extern_c": false,
+          "has_printf": false,
+          "has_cuda_templates": false
+        }
+      ],
+      "total_audit_ms": 382.76
+    }
+  ]
+}

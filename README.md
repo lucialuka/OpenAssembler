@@ -138,6 +138,7 @@ evidence, see the [OpenAssembler Wiki](docs/WIKI.md).
 |---|---|
 | [Getting started](docs/GETTING_STARTED.md) | Install, backends, first kernel and model, troubleshooting |
 | [Models](docs/MODELS.md) | PyTorch model compilation, training and runtime |
+| [Discovery & stages](docs/DISCOVERY_HARNESS.md) | Live CLI stage checklist and compiler-grounded assisted model discovery |
 | [Kernels](docs/KERNELS.md) | PTX, CUDA C/C++ and typed Python kernel support |
 | [Commands](docs/COMMANDS.md) | CLI syntax, options and outputs |
 | [Status](docs/STATUS.md) | Current results and known gaps |

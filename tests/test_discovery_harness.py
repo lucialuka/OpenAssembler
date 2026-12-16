@@ -428,3 +428,152 @@ def test_rich_stage_tracker_integration(tmp_path):
     assert "▄" not in out
     assert len(FEATURE_NAMES) == 20 and set(ASSIST_MODES) == {"local", "nemotron", "ollama", "hybrid"}
     assert LocalDiscoveryPolicy().score({k: 0.0 for k in FEATURE_NAMES}) < 0.5
+
+
+def test_nested_yaml_config_dict_binding_filters_loss_and_kwarg_forward_passes_fx(tmp_path):
+    pytest.importorskip("torch")
+    repo = (tmp_path / "yaml_kwarg_repo").resolve()
+    (repo / "configs").mkdir(parents=True)
+    (repo / "losses").mkdir()
+    (repo / "models").mkdir()
+
+    (repo / "configs" / "tiny.yaml").write_text(
+        "model:\n"
+        "  in_features: 8\n"
+        "  hidden_features: 4\n"
+        "data:\n"
+        "  micro_batch_size: 3\n"
+        "training:\n"
+        "  learning_rate: 1.0e-3\n"
+        "  weight_decay: 1.0e-4\n",
+        encoding="utf-8",
+    )
+    (repo / "losses" / "aux_loss.py").write_text(
+        "import torch\n"
+        "import torch.nn as nn\n"
+        "class TinyAuxLoss(nn.Module):\n"
+        "    def __init__(self): super().__init__()\n"
+        "    def forward(self, pred, target): return ((pred - target) ** 2).mean()\n",
+        encoding="utf-8",
+    )
+    (repo / "models" / "tiny_yaml_net.py").write_text(
+        "import torch\n"
+        "import torch.nn as nn\n"
+        "class TinyYamlNet(nn.Module):\n"
+        "    def __init__(self, cfg: dict):\n"
+        "        super().__init__()\n"
+        "        self.fc = nn.Linear(cfg['in_features'], cfg['hidden_features'])\n"
+        "    def forward(self, features, mask, optional_bias=None):\n"
+        "        out = self.fc(features) * mask[:, :self.fc.out_features].float()\n"
+        "        return out if optional_bias is None else out + optional_bias\n",
+        encoding="utf-8",
+    )
+    (repo / "train.py").write_text(
+        "import argparse\n"
+        "import yaml\n"
+        "import torch\n"
+        "from losses.aux_loss import TinyAuxLoss\n"
+        "from models.tiny_yaml_net import TinyYamlNet\n"
+        "def main():\n"
+        "    parser = argparse.ArgumentParser()\n"
+        "    parser.add_argument('--config', default='configs/tiny.yaml')\n"
+        "    args = parser.parse_args()\n"
+        "    with open(args.config, 'r', encoding='utf-8') as fh:\n"
+        "        cfg = yaml.safe_load(fh)\n"
+        "    model = TinyYamlNet(cfg['model']).to('cpu')\n"
+        "    criterion = TinyAuxLoss()\n"
+        "    opt = torch.optim.AdamW(model.parameters(), lr=cfg['training']['learning_rate'], weight_decay=cfg['training']['weight_decay'])\n"
+        "    x = torch.randn(cfg['data']['micro_batch_size'], cfg['model']['in_features'])\n"
+        "    m = torch.ones(cfg['data']['micro_batch_size'], cfg['model']['in_features'], dtype=torch.bool)\n"
+        "    out = model(features=x, mask=m, optional_bias=None)\n"
+        "    loss = criterion(out, torch.zeros_like(out))\n"
+        "    loss.backward()\n"
+        "    opt.step()\n",
+        encoding="utf-8",
+    )
+    files = sorted(p for p in repo.rglob("*") if p.is_file())
+    base = discover_model(repo, files)
+    res = discover_with_harness(repo, files, base, provider="local", use_local_preflight=True, use_cache=False)
+    assert res["ready"] is True
+    m = res["model"]
+    assert m["entrypoint"] == "models/tiny_yaml_net.py"
+    assert m["factory"] == "TinyYamlNet"
+    assert m["factory_args"] == [{"in_features": 8, "hidden_features": 4}]
+    assert m["input_shapes"] == [[3, 8], [3, 8]]
+    assert m["input_dtypes"] == ["f32", "bool"]
+    assert m["optimizer"] == "adamw"
+    assert res["assistance"]["gates"]["fx_preflight"] == "ok"
+
+
+def test_large_model_cpu_preflight_memory_guard(tmp_path):
+    repo = (tmp_path / "huge_lm").resolve()
+    (repo / "configs").mkdir(parents=True)
+    (repo / "configs" / "huge.yaml").write_text(
+        "model:\n"
+        "  vocab_size: 65536\n"
+        "  d_model: 2048\n"
+        "  n_layers: 24\n"
+        "  num_experts: 8\n"
+        "  moe_every_n_layers: 2\n"
+        "  expert_hidden_dim: 3584\n"
+        "data:\n"
+        "  seq_len: 128\n"
+        "  micro_batch_size: 2\n",
+        encoding="utf-8",
+    )
+    (repo / "model.py").write_text(
+        "import torch\n"
+        "import torch.nn as nn\n"
+        "class GiantLM(nn.Module):\n"
+        "    def __init__(self, cfg: dict):\n"
+        "        super().__init__()\n"
+        "        self.emb = nn.Embedding(cfg['vocab_size'], cfg['d_model'])\n"
+        "    def forward(self, input_ids):\n"
+        "        return self.emb(input_ids)\n",
+        encoding="utf-8",
+    )
+    (repo / "train.py").write_text(
+        "import yaml\n"
+        "from model import GiantLM\n"
+        "with open('configs/huge.yaml') as fh:\n"
+        "    cfg = yaml.safe_load(fh)\n"
+        "model = GiantLM(cfg['model'])\n",
+        encoding="utf-8",
+    )
+    files = sorted(p for p in repo.rglob("*") if p.is_file())
+    with pytest.raises(AssistError, match="estimated model size") as exc_info:
+        discover_with_harness(repo, files, {}, provider="local", use_local_preflight=True, use_cache=False)
+    assert exc_info.value.code == "memory_budget_exceeded"
+    assert exc_info.value.metrics["estimated_params"] > 1_000_000_000
+
+
+def test_cuda_extension_wrapper_pairing_with_guarded_import_and_comments(tmp_path):
+    repo = (tmp_path / "cu_pair").resolve()
+    (repo / "kernels").mkdir(parents=True)
+    (repo / "kernels" / "my_op.py").write_text(
+        "import torch\n"
+        "try:\n"
+        "    import custom_scan_cuda as _cuda\n"
+        "except ImportError:\n"
+        "    _cuda = None\n"
+        "class CustomScanFn(torch.autograd.Function):\n"
+        "    @staticmethod\n"
+        "    def forward(ctx, x): return _cuda.forward(x)\n"
+        "def run_scan(x): return CustomScanFn.apply(x)\n",
+        encoding="utf-8",
+    )
+    (repo / "kernels" / "custom_scan.cu").write_text(
+        "#include <torch/extension.h>\n"
+        "__global__ void custom_scan_fwd_kernel(\n"
+        "    const float* x, // input features (flattened)\n"
+        "    float* out, int n) {}\n",
+        encoding="utf-8",
+    )
+    ctx = build_repo_context(repo, None, {})
+    pairs = ctx["symbols"]["custom_kernels"]["cuda_extension_wrappers"]
+    assert len(pairs) == 1
+    assert pairs[0]["py_file"] == "kernels/my_op.py"
+    assert pairs[0]["extension_import"] == "custom_scan_cuda"
+    assert pairs[0]["cuda_file"] == "kernels/custom_scan.cu"
+    assert "custom_scan_fwd_kernel" in pairs[0]["cuda_kernels"]
+    assert pairs[0]["has_extern_c"] is False

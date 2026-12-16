@@ -84,6 +84,7 @@ the generated-kernel memory check. [A100 benchmark review](../exp/triton_parity/
 | `docs/README.md`, `docs/WIKI.md` | Role-based documentation map, high-level mental model, and verification boundaries |
 | `docs/GETTING_STARTED.md` | Install, backends (`modal`, SSH, `local`, Colima), first kernel/model, setup troubleshooting |
 | `docs/ML_REPO_GUIDE.md`, `docs/ML_REPO_AGENT_PROMPT.md` | Practical workflow for compiling/adapting ML repos and AI-agent adaptation prompts |
+| `docs/DISCOVERY_HARNESS.md` | Live compilation stage checklist CLI (`--progress`), compiler-grounded discovery harness (`local`/`nemotron`/`ollama`/`hybrid`), and Gap G55 / `01`–`10` evaluations |
 | `docs/MODELS.md`, `docs/KERNELS.md` | Authoritative contracts for PyTorch models and standalone kernel languages/generators |
 | `docs/COMMANDS.md` | Every CLI command, flag, and launch spec (checked against the parser by `tools/check_docs.py`) |
 | `docs/STATUS.md` | Headline table (printed by `openassembler status`), current results, known gaps and acceptance criteria |

@@ -505,3 +505,87 @@ def test_inspect_preflight_and_init_custom_ops_testcase_04_without_nvcc(tmp_path
     parsed = tomllib.loads((dst / "openassembler.toml").read_text())["model"]
     assert parsed["custom_ops"]
     assert load_config(dst)["custom_ops"]
+
+
+def test_preflight_expanded_blockers_extern_c_warning_and_host_notices(tmp_path, capsys):
+    repo = tmp_path / "complex_preflight"
+    write(
+        repo,
+        "models/net.py",
+        """import torch
+import torch.nn as nn
+class FlowNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv3d = nn.Conv3d(3, 4, 3, padding=1)
+    def helper(self, x, idx):
+        d = torch.cdist(x, x)
+        x.index_add_(0, idx, d[:, :1])
+        return torch.fft.rfftn(x, dim=(-2, -1))
+    def forward_flow(self, x):
+        return self.conv3d(x)
+""",
+    )
+    write(
+        repo,
+        "kernels/op_ext.cu",
+        """#include <torch/extension.h>
+__global__ void ext_fwd_kernel(float* x) { x[0] = 1.0f; }
+torch::Tensor launch(torch::Tensor x) { return x; }
+""",
+    )
+    write(
+        repo,
+        "kernels/op_wrapper.py",
+        """import torch
+try:
+    import op_ext_cuda as _ext
+except ImportError:
+    _ext = None
+class OpExtFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x): return _ext.forward(x)
+""",
+    )
+    write(
+        repo,
+        "losses/geom_loss.py",
+        """import torch
+def spectral_loss(x):
+    return torch.fft.rfftn(x, dim=-1).abs().mean()
+""",
+    )
+    write(
+        repo,
+        "train.py",
+        """import torch
+from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
+def main(net):
+    m = FSDP(net)
+    _ = torch.sort(torch.randn(4))
+    return m
+""",
+    )
+
+    assert main(["inspect", str(repo), "--preflight", "--json"]) == 1
+    cap = capsys.readouterr()
+    assert cap.err == ""
+    pf = json.loads(cap.out)["preflight"]
+    blockers = "\n".join(pf["blockers"])
+    host_notices = "\n".join(pf["host_notices"])
+    warnings = "\n".join(pf["warnings"])
+    info = "\n".join(pf["info"])
+
+    assert "torch.nn.Conv3d" in blockers
+    assert "torch.fft.rfftn" in blockers
+    assert "torch.cdist" in blockers
+    assert "index_add_" in blockers
+    assert "defines forward_flow without a forward() method" in blockers
+    assert "losses/geom_loss.py" in host_notices
+    assert "train.py" in host_notices
+    assert "losses/geom_loss.py" not in blockers
+    assert "train.py" not in blockers
+    assert 'lack extern "C" linkage' in warnings
+    assert len(pf["cuda_extension_wrappers"]) == 1
+    assert pf["cuda_extension_wrappers"][0]["extension_import"] == "op_ext_cuda"
+    assert "FullyShardedDataParallel" in info

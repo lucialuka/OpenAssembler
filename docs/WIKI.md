@@ -60,6 +60,7 @@ Each topic has a single authoritative document in `docs/`:
 | [GETTING_STARTED.md](GETTING_STARTED.md) | Installation, backends (`modal`, SSH, `local`, macOS Colima), first builds, setup troubleshooting |
 | [COMMANDS.md](COMMANDS.md) | Every CLI subcommand, flag, launch spec (`--spec`), and exit code (checked by `tools/check_docs.py`) |
 | [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md) | End-to-end engineer playbook for compiling/adapting ML repositories and writing `@kernel` / `custom_op` extensions |
+| [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) | Live compilation stage checklist UI (`--progress`), compiler-grounded assisted discovery (`local`, `nemotron`, `ollama`, `hybrid`), memory guard, and Gap G55 / `01`–`10` empirical evaluations |
 | [ML_REPO_AGENT_PROMPT.md](ML_REPO_AGENT_PROMPT.md) | Ready-to-paste prompts for AI coding agents adapting an ML repository |
 | [MODELS.md](MODELS.md) | Canonical `[model]` TOML schema, PyTorch operator support matrix, numerics, CUDA graphs, and Python API |
 | [KERNELS.md](KERNELS.md) | Typed Python `@kernel`/`@device`, PTX, CUDA C/C++, `gemm`, `rowwise`, and parallel directory builds |

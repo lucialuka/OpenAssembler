@@ -7,6 +7,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import platform
+import re
 import tomllib
 
 from . import __version__, project
@@ -165,10 +166,31 @@ def save_failure(args, error: str, rc: int = 1, details: dict | None = None) -> 
 _UNSUPPORTED_PYTORCH_OPS = {
     "torch.cumsum", "torch.cumprod", "torch.unique", "torch.nonzero",
     "torch.sort", "torch.topk", "torch.argsort", "torch.einsum",
+    "torch.cdist", "torch.bincount", "torch.scatter_add",
+    "torch.view_as_complex", "torch.view_as_real",
+    "torch.fft.rfftn", "torch.fft.irfftn", "torch.fft.fftn", "torch.fft.ifftn",
     "torch.nn.functional.grid_sample", "torch.nn.functional.interpolate",
-    "torch.nn.LSTM", "torch.nn.GRU", "torch.nn.RNN", "torch.nn.Transformer",
+    "torch.nn.Conv3d", "torch.nn.ConvTranspose3d",
+    "torch.nn.LSTM", "torch.nn.GRU", "torch.nn.RNN",
+    "torch.nn.Transformer", "torch.nn.TransformerDecoder", "torch.nn.TransformerEncoder",
 }
 _SAFE_IF_ATTRS = {"training", "downsample", "bias", "weight"}
+_HOST_DRIVER_FILENAMES = {
+    "train.py", "infer.py", "eval.py", "evaluate.py", "predict.py", "benchmark.py", "run.py",
+}
+_HOST_DRIVER_DIRS = {"data", "losses", "loss", "scripts", "tests"}
+_CUDA_GLOBAL_SYM_RE = re.compile(r"__global__\s+void\s+([A-Za-z_]\w*)\s*\(")
+
+
+def _is_host_or_driver(rel: str, entrypoint_file: str | None = None) -> bool:
+    if entrypoint_file and rel == entrypoint_file:
+        return False
+    p = Path(rel)
+    if p.name.lower() in _HOST_DRIVER_FILENAMES:
+        return True
+    if len(p.parts) > 1 and p.parts[0].lower() in _HOST_DRIVER_DIRS:
+        return True
+    return False
 
 
 def _is_none_check(test: ast.AST) -> bool:
@@ -182,6 +204,8 @@ def _is_none_check(test: ast.AST) -> bool:
 
 
 def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | None, scaffolding: dict) -> dict:
+    from .modelfront.discovery_context import _collect_module_imports, pair_cuda_extension_wrappers
+
     autograd_functions: list[dict] = []
     dropout_layers: list[dict] = []
     inplace_ops: list[dict] = []
@@ -189,6 +213,13 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
     unsupported_idioms: list[dict] = []
     handled_features: set[str] = set()
     cuda_extensions: list[dict] = []
+    cuda_kernels_parsed: list[dict] = []
+    parsed_units: dict[str, dict] = {}
+    distributed_wrappers: set[str] = set()
+
+    cfg = toml_model or {}
+    ep_raw = cfg.get("entrypoint")
+    ep_file = ep_raw.partition(":")[0] if isinstance(ep_raw, str) and ep_raw else None
 
     for path in files:
         rel = path.relative_to(source).as_posix() if source.is_dir() else path.name
@@ -196,11 +227,17 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
         if lang == "cuda":
             text = path.read_text(errors="replace")
             info = project.pytorch_extension_details(text)
+            has_extern_c = 'extern "C"' in text
+            globals_found = [m.group(1) for m in _CUDA_GLOBAL_SYM_RE.finditer(text)]
+            for kname in globals_found:
+                cuda_kernels_parsed.append({"file": rel, "name": kname, "has_extern_c": has_extern_c})
             if info["is_pytorch_extension"]:
                 cuda_extensions.append({
                     "file": rel,
                     "includes": info["includes"],
                     "host_constructs": info["host_constructs"],
+                    "has_extern_c": has_extern_c,
+                    "kernels": globals_found,
                     "isolation": "automatic",
                 })
             continue
@@ -212,15 +249,9 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
         except (SyntaxError, ValueError):
             continue
 
-        # Collect imports for canonical name resolution
-        imports: dict[str, str] = {}
-        for node in tree.body:
-            if isinstance(node, ast.Import):
-                for item in node.names:
-                    imports[item.asname or item.name.split(".")[0]] = item.name if item.asname else item.name.split(".")[0]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                for item in node.names:
-                    imports[item.asname or item.name] = f"{node.module}.{item.name}"
+        # Collect imports (including guarded top-level try/if imports) for canonical name resolution
+        imports = _collect_module_imports(tree)
+        parsed_units[rel] = {"tree": tree, "text": text, "imports": imports}
 
         def dotted(expr: ast.AST) -> str:
             if isinstance(expr, ast.Name):
@@ -259,35 +290,56 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
                         "constexprs": constexprs,
                     })
             if isinstance(node, ast.ClassDef):
-                if any(canonical(b) == "torch.autograd.Function" or dotted(b).endswith("Function") for b in node.bases):
+                is_ag = any(canonical(b) == "torch.autograd.Function" or dotted(b).endswith("Function") for b in node.bases)
+                if is_ag:
                     has_custom_op = any("custom_op" in dotted(d) for d in node.decorator_list)
                     if not has_custom_op:
                         autograd_functions.append({"name": node.name, "file": rel, "line": node.lineno})
-                # Check forward() for data-dependent control flow / while loops
-                fwd = next((m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == "forward"), None)
-                if fwd is not None:
-                    for sub in ast.walk(fwd):
-                        if isinstance(sub, ast.While):
-                            unsupported_idioms.append({
-                                "kind": "while_loop",
-                                "detail": "while loop inside forward() is not statically traceable by FX",
-                                "file": rel,
-                                "line": sub.lineno,
-                            })
-                        elif isinstance(sub, ast.If) and not _is_none_check(sub.test):
-                            test_src = ast.unparse(sub.test)
-                            if any(tok in test_src for tok in (".is_cuda", ".item(", ".any(", ".all(", ".sum(", ".mean(")):
+                    continue
+                is_mod = any(
+                    canonical(b) in ("torch.nn.Module", "torch.nn.modules.module.Module")
+                    or dotted(b).rsplit(".", 1)[-1] == "Module"
+                    for b in node.bases
+                )
+                methods = [m for m in node.body if isinstance(m, ast.FunctionDef)]
+                has_fwd = any(m.name == "forward" for m in methods)
+                alt_fwds = [m.name for m in methods if m.name.startswith("forward_")]
+                if is_mod and not has_fwd and alt_fwds and not node.name.endswith(("Loss", "Criterion")):
+                    unsupported_idioms.append({
+                        "kind": "missing_forward",
+                        "detail": f"{node.name} defines {', '.join(alt_fwds)} without a forward() method; add a thin forward() wrapper",
+                        "file": rel,
+                        "line": node.lineno,
+                    })
+                # Check forward() and helper methods on nn.Module for FX-untraceable constructs
+                if is_mod or has_fwd:
+                    for meth in methods:
+                        if meth.name == "__init__":
+                            continue
+                        for sub in ast.walk(meth):
+                            if isinstance(sub, ast.While):
+                                loc_desc = "forward()" if meth.name == "forward" else f"{meth.name}()"
                                 unsupported_idioms.append({
-                                    "kind": "data_dependent_control_flow",
-                                    "detail": f"control flow `if {test_src}` depends on runtime tensor/device state",
+                                    "kind": "while_loop",
+                                    "detail": f"while loop inside {loc_desc} is not statically traceable by FX",
                                     "file": rel,
                                     "line": sub.lineno,
                                 })
+                            elif isinstance(sub, ast.If) and not _is_none_check(sub.test):
+                                test_src = ast.unparse(sub.test)
+                                if any(tok in test_src for tok in (".is_cuda", ".item(", ".any(", ".all(", ".sum(", ".mean(")):
+                                    unsupported_idioms.append({
+                                        "kind": "data_dependent_control_flow",
+                                        "detail": f"control flow `if {test_src}` depends on runtime tensor/device state",
+                                        "file": rel,
+                                        "line": sub.lineno,
+                                    })
 
         for sub in ast.walk(tree):
             if not isinstance(sub, ast.Call):
                 continue
             cname = canonical(sub.func)
+            cshort = cname.rsplit(".", 1)[-1]
             if cname in _UNSUPPORTED_PYTORCH_OPS:
                 unsupported_idioms.append({
                     "kind": "unsupported_op",
@@ -295,6 +347,17 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
                     "file": rel,
                     "line": sub.lineno,
                 })
+            elif isinstance(sub.func, ast.Attribute) and sub.func.attr in ("index_add_", "scatter_add_"):
+                unsupported_idioms.append({
+                    "kind": "unsupported_op",
+                    "detail": f"in-place {sub.func.attr} scatter is not supported by OpenAssembler native model capture",
+                    "file": rel,
+                    "line": sub.lineno,
+                })
+            if cshort in ("FSDP", "FullyShardedDataParallel", "DDP", "DistributedDataParallel") and "torch.distributed" in " ".join(imports.values()) or cname.endswith(("FullyShardedDataParallel", "DistributedDataParallel")):
+                distributed_wrappers.add(cshort)
+            if cname in ("torch.autocast", "torch.cuda.amp.autocast"):
+                distributed_wrappers.add("autocast")
             if cname in ("torch.nn.Dropout", "torch.nn.functional.dropout"):
                 p_node = sub.args[0] if (cname == "torch.nn.Dropout" and sub.args) else (
                     sub.args[1] if len(sub.args) > 1 else next((kw.value for kw in sub.keywords if kw.arg == "p"), None))
@@ -324,9 +387,9 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
 
     warnings: list[str] = []
     blockers: list[str] = []
+    host_notices: list[str] = []
     info: list[str] = []
 
-    cfg = toml_model or {}
     adam_warnings = list(scaffolding.get("adam_zero_grad_bias_warnings", []))
     if not adam_warnings and cfg.get("optimizer") in ("adam", "adamw"):
         # Also check MHA / QKV / Norm biases directly when optimizer comes from openassembler.toml.
@@ -375,13 +438,35 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
             f"{ext['file']}: contains PyTorch C++ extension headers/host blocks "
             f"({', '.join(ext['includes'] or ext['host_constructs'])}); handled automatically by OA cppfront isolation"
         )
+        if ext.get("kernels") and not ext.get("has_extern_c"):
+            warnings.append(
+                f"{ext['file']}: CUDA __global__ kernels lack extern \"C\" linkage; wrap kernels used in "
+                "[[model.custom_ops]] with extern \"C\" to prevent C++ name mangling"
+            )
+    cuda_extension_wrappers = pair_cuda_extension_wrappers(cuda_kernels_parsed, parsed_units)
+    for pair in cuda_extension_wrappers:
+        info.append(
+            f"{pair['py_file']} pairs with CUDA kernel file {pair['cuda_file']} "
+            f"({', '.join(pair['cuda_kernels'])})"
+        )
+    if distributed_wrappers:
+        info.append(
+            f"host distributed/AMP wrappers detected ({', '.join(sorted(distributed_wrappers))}): "
+            "OpenAssembler captures the underlying nn.Module directly"
+        )
     for fk in foreign_kernels:
         warnings.append(
             f"{fk['file']}:{fk['line']}: {fk['name']} is a {fk['kind'].title()} kernel; "
             "run `openassembler init --scaffold-kernels` or translate to @kernel"
         )
+    model_idioms: list[dict] = []
     for u in unsupported_idioms:
-        blockers.append(f"{u['file']}:{u['line']}: {u['detail']}")
+        line_msg = f"{u['file']}:{u['line']}: {u['detail']}"
+        if _is_host_or_driver(u["file"], ep_file):
+            host_notices.append(line_msg)
+        else:
+            model_idioms.append(u)
+            blockers.append(line_msg)
 
     return {
         "autograd_functions": autograd_functions,
@@ -389,11 +474,13 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
         "inplace_ops": inplace_ops,
         "foreign_kernels": foreign_kernels,
         "cuda_extensions": cuda_extensions,
-        "unsupported_idioms": unsupported_idioms,
+        "cuda_extension_wrappers": cuda_extension_wrappers,
+        "unsupported_idioms": model_idioms,
         "handled_features": sorted(handled_features),
         "adam_zero_grad_bias_warnings": adam_warnings,
         "warnings": warnings,
         "blockers": blockers,
+        "host_notices": host_notices,
         "info": info,
     }
 
