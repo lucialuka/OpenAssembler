@@ -2,7 +2,8 @@
 import hashlib
 import math
 
-SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
+INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_clamp", "one_hot"})
+SEMANTIC_OPS=INTEGER_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'dropout_rng','dropout_rng_backward',
                        'grad_norm_sq','clip_grad_coef','clip_grad_scale',
@@ -10,7 +11,7 @@ SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
 # Checked indexing and guarded commits take a trailing ``status`` pointer.
-STATUS_OPS=frozenset({'index_sum','embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked'})
+STATUS_OPS=frozenset({'one_hot','index_sum','embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked'})
 
 
 def checked_index(lines,value,bound):
@@ -35,11 +36,18 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     from .kernels import KernelSpec,canonical,shape_of,_float
     attrs=dict(attrs or {})
     out_dtype=output.get('dtype','f32')
-    out=shape_of(output,dtypes=AUX_DTYPES if op=='broadcast_to' else ('f32',))
+    out=shape_of(output,dtypes=AUX_DTYPES if op=='broadcast_to' else ('i64',) if op in INTEGER_OPS else ('f32',))
     shapes=tuple(shape_of(s,dtypes=AUX_DTYPES) for s in inputs)
     types=[s.get('dtype','f32') for s in inputs]
     valid=False
-    if op=='broadcast_to':
+    if op in ("i64_add", "i64_sub"):
+        valid = types == ["i64", "i64"] and broadcast_shape(*shapes) == out and not attrs
+    elif op == "i64_clamp":
+        valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"min", "max"}
+                 and all(type(v) is int and -(1 << 63) <= v < (1 << 63) for v in attrs.values()))
+    elif op == "one_hot":
+        valid = (types == ["i64"] and len(out) >= 1 and out[:-1] == shapes[0] and not attrs)
+    elif op=='broadcast_to':
         valid=len(shapes)==1 and types==[out_dtype] and broadcast_shape(shapes[0],out)==out and len(shapes[0])<=len(out) and not attrs
     elif op in ('broadcast_add','broadcast_mul'):
         valid=len(shapes)==2 and types==['f32','f32'] and broadcast_shape(*shapes)==out and not attrs
@@ -310,7 +318,25 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                 lines+=['mul.wide.u32 %d10,%r6,4; add.u64 %d11,%d4,%d10; @%p1 st.global.f32 [%d11],%f0;']
     else:
         lines += [f'mad.lo.u32 %r2,%r1,128,%r0; setp.ge.u32 %p0,%r2,{count}; @%p0 bra done;']
-        if op=='broadcast_to':
+        if op in INTEGER_OPS:
+            if op == "one_hot":
+                lines += [f"div.u32 %r3,%r2,{out[-1]}; rem.u32 %r4,%r2,{out[-1]};"]
+                load(0, "%r3", "%d12", 8, "u64")
+                checked_index(lines, "%d12", out[-1])
+                lines += ["cvt.u32.u64 %r5,%d12; setp.eq.u32 %p1,%r4,%r5;",
+                          "and.pred %p1,%p1,%p7; selp.b64 %d12,1,0,%p1;"]
+            elif op == "i64_clamp":
+                load(0, "%r2", "%d12", 8, "u64")
+                for test, bound in (("lt", attrs["min"]), ("gt", attrs["max"])):
+                    lines += [f"mov.b64 %d13,{bound & ((1<<64)-1):#x};",
+                              f"setp.{test}.s64 %p1,%d12,%d13; selp.b64 %d12,%d13,%d12,%p1;"]
+            else:
+                for i, operand in enumerate(shapes):
+                    index("%r2", out, operand, "%r3")
+                    load(i, "%r3", f"%d{12+i}", 8, "u64")
+                lines.append(f"{op[4:]}.u64 %d12,%d12,%d13;")
+            lines += ["mul.wide.u32 %d10,%r2,8; add.u64 %d11,%d4,%d10; st.global.u64 [%d11],%d12;"]
+        elif op=='broadcast_to':
             index('%r2',out,shapes[0],'%r3')
             if out_dtype=='f32':load(0,'%r3','%f0')
             elif out_dtype=='i64':
@@ -393,7 +419,7 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                       'div.rn.f32 %f1,%f1,%f2; mul.rn.f32 %f1,%f1,%f4;']
             if attrs['name']=='adamw':lines += [f'mul.rn.f32 %f6,%f3,{_float(attrs["weight_decay"])}; sub.rn.f32 %f6,{_float(1)},%f6; mul.rn.f32 %f0,%f0,%f6;']
             lines += ['sub.rn.f32 %f0,%f0,%f1;']
-        if not (op=='broadcast_to' and out_dtype!='f32'):
+        if out_dtype == 'f32':
             store('%r2')
     lines += ['done:','ret;','}']
     kernel = KernelSpec(name,op,shapes,out,attrs,grid,threads,'\n'.join(lines)+'\n')

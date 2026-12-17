@@ -344,6 +344,14 @@ class CPUReference:
                 result = xs[0].sum_to_size(dims)
             elif op == "broadcast_to":
                 result = xs[0].expand(dims).contiguous().clone()
+            elif op == "i64_add":
+                result = xs[0] + xs[1]
+            elif op == "i64_sub":
+                result = xs[0] - xs[1]
+            elif op == "i64_clamp":
+                result = xs[0].clamp(attrs["min"], attrs["max"])
+            elif op == "one_hot":
+                result = torch.nn.functional.one_hot(xs[0], num_classes=dims[-1])
             elif op == "broadcast_add":
                 result = xs[0]+xs[1]
             elif op == "broadcast_mul":

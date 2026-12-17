@@ -283,8 +283,16 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
         for ok in ('beta1', 'beta2', 'epsilon', 'momentum', 'dampening', 'nesterov', 'amsgrad'):
             if ok not in ov:
                 model.pop(ok, None)
-    if ov.get('mode') == 'inference' and 'clip_grad_norm' not in ov and 'clip_grad_norm' in inferred_keys:
-        model.pop('clip_grad_norm', None)
+    if ov.get('mode', model.get('mode')) == 'inference':
+        # A neighboring train script can supply a constructor without imposing
+        # its objective on the selected forward. Retain explicit TOML and CLI values.
+        training_keys = {'loss', 'ignore_index', 'label_smoothing', 'optimizer', 'optimizer_fusion',
+                         'learning_rate', 'clip_grad_norm', 'lr_schedule', 'beta1', 'beta2', 'epsilon',
+                         'weight_decay', 'momentum', 'dampening', 'nesterov', 'maximize', 'amsgrad'}
+        if model.get('mode') == 'training':
+            training_keys.update(('output_key', 'output_index'))
+        for key in inferred_keys & training_keys:
+            model.pop(key, None)
     for k, v in ov.items():
         if k not in ('entrypoint', 'input_shapes'):
             model[k] = v

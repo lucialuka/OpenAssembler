@@ -352,7 +352,7 @@ def prepare(plan):
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
         op = step.get('kernel')
-        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum'):
+        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum','one_hot'):
             lower = 0
             if op in ('gather', 'index_select', 'index_sum'):
                 from .kernels_indexing import gather_axis, index_select_axis
@@ -364,6 +364,9 @@ def prepare(plan):
                 upper = specs[source]['shape'][axis]
                 if op == 'index_select' and step['attrs'].get('wrap_negative') is True:
                     lower = -upper
+            elif op == 'one_hot':
+                index = step['inputs'][0]
+                upper = specs[step['output']]['shape'][-1]
             elif op == 'linear_gather':
                 if plan.get('math', 'fp32') not in ('fp32', TF32X3_MATH):
                     raise ValueError('selected linear requires FP32 model math')

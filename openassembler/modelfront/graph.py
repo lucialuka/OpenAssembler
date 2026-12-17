@@ -418,6 +418,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
         torch.gather: "gather",
         torch.index_select: "index_select", index_sum: "index_sum",
+        torch.cdist: "cdist", functional.normalize: "normalize", functional.one_hot: "one_hot",
         torch.norm: "norm", torch.linalg.vector_norm: "norm", torch.linalg.norm: "norm",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm", torch.einsum: "einsum",
@@ -650,6 +651,24 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if type(value) not in (float, int) or not math.isfinite(value):
             fail(node, "scalar operands must be finite real constants")
         return float(value)
+
+    def euclidean_length(x, axis):
+        xs = plan["buffers"][x]["shape"]
+        kept = [1 if i == axis else n for i, n in enumerate(xs)]
+        squares = emit("mul", [x, x], fresh("norm_squares", xs))
+        total = emit("sum_to", [squares], fresh("norm_sum", kept))
+        return distance_root(total)
+
+    def distance_root(total):
+        kept = plan["buffers"][total]["shape"]
+        # PyTorch defines the derivative at zero to be zero. Keep the
+        # inactive sqrt branch finite in both forward and backward.
+        zero = emit("fill", [], fresh("zeros", kept), {"value": 0.0})
+        one = emit("fill", [], fresh("ones", kept), {"value": 1.0})
+        mask = emit("eq", [total, zero], fresh("empty_norm", kept))
+        safe = emit("select", [mask, one, total], fresh("safe_norm", kept))
+        length = emit("sqrt", [safe], fresh("norm_root", kept))
+        return emit("select", [mask, zero, length], fresh("norm_value", kept))
 
     def linear(node, x, weight, bias):
         xs, ws = plan["buffers"][x]["shape"], plan["buffers"][weight]["shape"]
@@ -1577,6 +1596,38 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
+        if out_dtype_meta == "i64" and op in ("one_hot", "sub", "add", "clamp"):
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            if node.kwargs.get("out") is not None or node.kwargs.get("alpha", 1) != 1:
+                fail(node, "integer operations require default alpha without out= mutation")
+            def integer_operand(arg):
+                v = resolve(arg)
+                if type(v) is int and -(1 << 63) <= v < 1 << 63:
+                    return _register_constant(torch.tensor(v, dtype=torch.int64), CONSTANT_PREFIX + f"int_{v}", node)
+                value = tensor(arg, node)
+                if plan["buffers"][value]["dtype"] != "i64":
+                    fail(node, "integer arithmetic requires int64 tensors or fixed integer scalars")
+                return value
+            x = integer_operand(get(0, "input"))
+            name = buffer(node.name, dims, "i64")
+            if op == "one_hot":
+                classes = resolve(get(1, "num_classes"))
+                if type(classes) is not int or classes <= 0 or dims[-1] != classes:
+                    fail(node, "one_hot requires a positive static class count")
+                if x in {v["name"] for v in plan["inputs"]}:
+                    domain = {"name": x, "lower": 0, "upper": classes}
+                    if domain not in plan.setdefault("index_domains", []):
+                        plan["index_domains"].append(domain)
+                emit("one_hot", [x], name)
+            elif op == "clamp":
+                bounds = {"min": resolve(get(1, "min")), "max": resolve(get(2, "max"))}
+                if any(type(v) is not int or not -(1 << 63) <= v < 1 << 63 for v in bounds.values()):
+                    fail(node, "integer clamp requires static integer lower and upper bounds")
+                emit("i64_clamp", [x], name, bounds)
+            else:
+                emit("i64_" + op, [x, integer_operand(get(1, "other"))], name)
+            values[node] = name
+            continue
         if op in ("to", "float", "long", "bool", "type_as", "gather", "argmax", "argmin"):
             buf_dtype = out_dtype_meta
         elif op in ("reshape", "view", "flatten", "contiguous", "clone", "transpose", "t", "permute",
@@ -1680,23 +1731,71 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     or not 1 <= len(xs) <= 4 or not -len(xs) <= dim < len(xs)):
                 fail(node, "norm requires FP32 Euclidean distance along one static axis of rank 1–4")
             axis = dim % len(xs)
-            kept = [1 if i == axis else n for i, n in enumerate(xs)]
-            squares = emit("mul", [x, x], fresh("norm_squares", xs))
-            total = emit("sum_to", [squares], fresh("norm_sum", kept))
-            # PyTorch defines the derivative at zero to be zero. Keep the
-            # inactive sqrt branch finite in both forward and backward.
-            zero = emit("fill", [], fresh("zeros", kept), {"value": 0.0})
-            one = emit("fill", [], fresh("ones", kept), {"value": 1.0})
-            mask = emit("eq", [total, zero], fresh("empty_norm", kept))
-            safe = emit("select", [mask, one, total], fresh("safe_norm", kept))
-            length = emit("sqrt", [safe], fresh("norm_root", kept))
-            view([emit("select", [mask, zero, length], fresh("norm_value", kept))], name)
+            view([euclidean_length(x, axis)], name)
+        elif op == "normalize":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            require_f32(x, node)
+            p, axis, eps = resolve(get(1, "p", 2)), resolve(get(2, "dim", 1)), scalar(get(3, "eps", 1e-12), node)
+            if (p != 2 or type(axis) is not int or not -len(dims) <= axis < len(dims)
+                    or len(dims) > 4 or eps <= 0 or get(4, "out") is not None):
+                fail(node, "normalize requires FP32 p=2, a fixed axis, positive epsilon and no out=")
+            length = euclidean_length(x, axis % len(dims))
+            safe = emit("clamp", [length], fresh("length_floor", plan["buffers"][length]["shape"]), {"min": eps})
+            divisor = emit("broadcast_to", [safe], fresh("norm_divisor", dims))
+            emit("divide", [x, divisor], name)
+        elif op == "cdist":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            a, b = tensor(get(0, "x1"), node), tensor(get(1, "x2"), node)
+            require_f32(a, node)
+            require_f32(b, node)
+            left, right = plan["buffers"][a]["shape"], plan["buffers"][b]["shape"]
+            mode = get(3, "compute_mode", "use_mm_for_euclid_dist_if_necessary")
+            if (resolve(get(2, "p", 2)) != 2 or not 2 <= len(left) <= 3 or not 2 <= len(right) <= 3
+                    or left[-1] != right[-1] or mode not in ("use_mm_for_euclid_dist_if_necessary",
+                    "use_mm_for_euclid_dist", "donot_use_mm_for_euclid_dist")):
+                fail(node, "cdist requires FP32 Euclidean distance on matrices or batched matrices")
+            # Match PyTorch's two paths, including cancellation on coincident
+            # rows. Replacing the MM path by direct subtraction changes zeros.
+            if mode == "use_mm_for_euclid_dist" or (mode == "use_mm_for_euclid_dist_if_necessary"
+                                                     and max(left[-2], right[-2]) > 25):
+                if math_mode != "fp32":
+                    fail(node, "matrix-based cdist requires FP32 matrix math")
+                batch = math.prod(dims[:-2])
+                m, n, width = left[-2], right[-2], left[-1]
+                def augmented(x, xs, lhs):
+                    size = [batch, xs[-2], width]
+                    if xs != size:
+                        x = emit("broadcast_to", [x], fresh("cdist_batch", size))
+                    column = [*size[:-1], 1]
+                    squares = emit("mul", [x, x], fresh("squares", size))
+                    total = emit("sum_to", [squares], fresh("squared_norm", column))
+                    ones = emit("fill", [], fresh("cdist_one", column), {"value": 1.0})
+                    if lhs:
+                        x = emit("mul", [x], fresh("cdist_neg", size), {"scalar": -2.0})
+                    parts = [x, total, ones] if lhs else [x, ones, total]
+                    return emit("concat", parts, fresh("cdist_augmented", [*size[:-1], width + 2]), {"axis": 2})
+                av = augmented(a, left, True)
+                bv = augmented(b, right, False)
+                bt = emit("permute", [bv], fresh("cdist_transpose", [batch, width + 2, n]), {"axes": [0, 2, 1]})
+                prod = emit("bmm", [av, bt], fresh("cdist_matrix", [batch, m, n]))
+                distances = emit("clamp", [prod], fresh("distance_sq", [batch, m, n]), {"min": 0.0})
+                view([distance_root(distances)], name)
+            else:
+                shape_diff = [*dims, left[-1]]
+                if math.prod(shape_diff) > 2**28:
+                    fail(node, "cdist pairwise differences exceed the native element limit")
+                av = view([a], fresh("left_points", [*left[:-1], 1, left[-1]]))
+                bv = view([b], fresh("right_points", [*right[:-2], 1, *right[-2:]]))
+                neg = emit("mul", [bv], fresh("neg_points", plan["buffers"][bv]["shape"]), {"scalar": -1.0})
+                diff = emit("broadcast_add", [av, neg], fresh("point_delta", shape_diff))
+                view([euclidean_length(diff, len(shape_diff) - 1)], name)
         elif op in ("sum", "mean"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             xs = plan["buffers"][x]["shape"]
-            if (plan["buffers"][x]["dtype"] != "f32" or len(xs) > 4
+            if (plan["buffers"][x]["dtype"] != "f32" or len(xs) > 8
                     or node.kwargs.get("dtype") not in (None, torch.float32)):
-                fail(node, "sum/mean requires FP32 input/output of rank zero through four without dtype conversion")
+                fail(node, "sum/mean requires FP32 input/output of rank zero through eight without dtype conversion")
             if len(node.args) > 3 or set(node.kwargs) - {"input", "dim", "keepdim", "dtype", "out"}:
                 fail(node, "unsupported sum/mean argument")
             if node.kwargs.get("out") is not None:

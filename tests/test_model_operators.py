@@ -13,6 +13,7 @@ from openassembler.modelfront.reference import CPUReference
 CASES=[((),None,False),((3,),None,True),((2,3),0,False),((2,3),-1,True),
        ((2,3,5),(0,2),False),((2,3,5),(-1,0),True),((2,1,3,5),(),False),
        ((2,1,3,5),(1,3),False),((2,3,5),[2,0],True),
+       ((1,2,1,2,3),None,False),((2,1,2,3,4,3),(-1,-2),False),((1,2,1,2,3,1,2,1),(0,2,4,6),True),
        ((),0,False),((),-1,True),((2,3),None,False)]
 
 class Reduction(torch.nn.Module):
@@ -94,9 +95,9 @@ def test_integer_input_does_not_silently_convert(kind):
     with pytest.raises(ModelGraphError):capture_model(Bad(),(torch.ones(3,dtype=torch.int64),))
 
 
-def test_rank_five_and_empty_reductions_reject():
-    with pytest.raises(ModelGraphError,match='rank zero through four'):
-        capture_model(Reduction(None,False,'sum',True),(torch.ones(1,2,1,2,3),))
+def test_rank_nine_and_empty_reductions_reject():
+    with pytest.raises(ModelGraphError,match='rank zero through eight'):
+        capture_model(Reduction(None,False,'sum',True),(torch.ones(1,2,1,2,3,1,1,1,1),))
     with pytest.raises(ModelGraphError,match='positive-shape'):
         capture_model(Reduction(None,False,'sum',True),(torch.ones(0,3),))
 

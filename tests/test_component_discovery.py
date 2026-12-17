@@ -150,3 +150,17 @@ def test_unchanged_component_constructors(case, factory, shapes, args, kwargs):
     assert cfg["mode"] == "inference" and cfg["factory_args"] == args
     assert cfg.get("factory_kwargs", {}) == kwargs
     assert not {"optimizer", "loss", "output_key", "lr_schedule"} & cfg.keys()
+
+
+def test_infer_override_keeps_construction_without_training_defaults(tmp_path):
+    write_model(tmp_path)
+    training = load_config(tmp_path, input_shapes=SHAPES)
+    assert training["mode"] == "training" and training["loss"] == "cross_entropy"
+    assert training["optimizer_policy"]["name"] == "adamw"
+    cfg = load_config(tmp_path, input_shapes=SHAPES, overrides={"mode": "inference"})
+    assert cfg["factory_args"] == training["factory_args"]
+    assert cfg["loss"] == "mse" and cfg["optimizer_policy"] == {"name": "sgd"}
+    assert cfg.get("output_key") is None
+    explicit = load_config(tmp_path, input_shapes=SHAPES,
+                           overrides={"mode": "inference", "output_key": "logits"})
+    assert explicit["output_key"] == "logits"

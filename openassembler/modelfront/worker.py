@@ -191,6 +191,24 @@ def _check_training_contract(plan: dict, config: dict) -> None:
                          'derivative of its forward')
 
 
+def _apply_training_policy(plan: dict, config: dict) -> None:
+    """Keep inferred loss and optimizer settings out of inference kernel selection."""
+    if config['mode'] != 'training':
+        return
+    if config.get('optimizer_fusion', False):
+        plan['optimizer_fusion'] = True
+    if config.get('loss', 'mse') != 'mse':
+        plan['loss'] = config['loss']
+    if config.get('ignore_index') is not None:
+        plan['ignore_index'] = config['ignore_index']
+    if config.get('label_smoothing', 0.0) > 0.0:
+        plan['label_smoothing'] = float(config['label_smoothing'])
+    if config.get('optimizer_policy', {'name': 'sgd'}) != {'name': 'sgd'}:
+        plan['optimizer'] = config['optimizer_policy']
+    if config.get('clip_grad_norm') is not None:
+        plan['clip_grad_norm'] = float(config['clip_grad_norm'])
+
+
 def _examples(config: dict, iteration: int = 0, *, plan=None):
     import torch
     generator = torch.Generator(device='cpu').manual_seed(config['seed'] + 103 * iteration)
@@ -804,12 +822,7 @@ def process(request: dict) -> dict:
                     )
                 capture_ms = (time.perf_counter()-started)*1000
                 _check_training_contract(plan, config)
-                if config.get('optimizer_fusion',False):plan['optimizer_fusion']=True
-                if config.get('loss','mse')!='mse':plan['loss']=config['loss']
-                if config.get('ignore_index') is not None:plan['ignore_index']=config['ignore_index']
-                if config.get('label_smoothing',0.0)>0.0:plan['label_smoothing']=float(config['label_smoothing'])
-                if config.get('optimizer_policy',{'name':'sgd'})!={'name':'sgd'}:plan['optimizer']=config['optimizer_policy']
-                if config.get('clip_grad_norm') is not None:plan['clip_grad_norm']=float(config['clip_grad_norm'])
+                _apply_training_policy(plan, config)
                 _check_example_targets(batches, plan, config)
                 emit('capture', 'Capturing FX graph & deriving gradients', 'done',
                      detail=f"{len(plan.get('steps', []))} ops · {len(plan.get('parameters', []))} params · {config['mode']}",

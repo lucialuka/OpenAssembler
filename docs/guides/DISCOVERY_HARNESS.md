@@ -158,7 +158,7 @@ requests and stopped before a worker. None completed whole-model compilation.
 |---|---|
 | 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
 | 07 | Required per-example point lists and dynamic scatter |
-| 08 | No exact fixed batch and chain length for the five required tensors, plus unsupported distance computation |
+| 08 | Requires a fixed profile for five inputs. A separate standalone CUDA source fails translation. See the [forward build](#full-forward-build-with-example-inputs) below. |
 | 09 | The application exposes `forward_flow` without `forward` |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
 | 11–17 | Batch records with named fields, including irregular and complex-valued inputs in some cases |
@@ -168,6 +168,46 @@ a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validati
 5.16 seconds in one run. Native Modal A100-SXM4-40GB verification passed 3/3 checks.
 This measures a small example. The following historical experiments used an earlier
 whole-contract prompt and different fixtures.
+
+### Full forward build with example inputs
+
+Case 08’s primary class compiled unchanged with its configured eight blocks and
+5,858,576 parameters. Two synthetic FP32/int64 input archives fixed the batch and
+length at 1 and 64. The 2,111-step plan used 350 native kernels on a Modal A100-SXM4-40GB.
+All three output tensors passed on each of three iterations (9/9 checks, largest absolute
+difference 7.16 × 10⁻⁷ or less, `atol=1e-5`, `rtol=1e-4`). The first archive was reused
+on iteration three. No provider request was needed. This covers inference with initialized
+weights. Training, checkpoint loading and the host application remain outside this test.
+
+Reproduce the input archives in a fresh output directory from the checkout root.
+
+```bash
+export OA_EXAMPLES="$(mktemp -d)"
+python - <<'PYTHON'
+import os
+from pathlib import Path
+import numpy as np
+import torch
+
+torch.manual_seed(11)
+for i in range(2):
+    x = [torch.eye(3).expand(1, 64, 3, 3).contiguous(), torch.randn(1, 64, 3),
+         torch.arange(64).view(1, 64), torch.tensor([0.3 + 0.2*i]), torch.ones(1, 64)]
+    x[4][0, -1] = 1.0 - i
+    np.savez(Path(os.environ["OA_EXAMPLES"]) / f"{i}.npz",
+             **{f"input_{j}": t.numpy() for j, t in enumerate(x)})
+PYTHON
+python -m openassembler compile testcases/08_se3_protein_diffusion \
+  --infer --model-only --discovery-assistant hybrid --backend modal --verify \
+  --example-batch "$OA_EXAMPLES/0.npz" --example-batch "$OA_EXAMPLES/1.npz" \
+  --out-dir "$OA_EXAMPLES/build"
+```
+
+`--infer` removes inferred optimizer and training objective settings. Explicit TOML and CLI
+selectors keep their precedence. The inference worker skips training kernels even when an
+explicit loss remains in the configuration. A control build without `--model-only` assembled
+the same model graph and then failed on the independent `kernels/fused_ipa_attention.cu`
+translation unit. Whole-repository compilation remains open.
 
 ### Component builds
 
