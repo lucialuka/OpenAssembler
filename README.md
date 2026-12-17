@@ -23,8 +23,9 @@ Production execution loads OpenAssembler-owned cubins through the CUDA driver.
 
 ## CLI Demo
 <p align="center">
-  <video controls src="figs/demo.mp4" width="800" title="OpenAssembler CLI Demo"></video>
+  <img src="figs/demo.gif" width="800" alt="OpenAssembler CLI Demo" />
 </p>
+
 
 ## Quick start
 
