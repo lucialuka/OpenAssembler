@@ -306,7 +306,12 @@ def cmd_inspect(a: argparse.Namespace) -> int:
             print("preflight:")
             scaf = preflight.get('scaffolding') or {}
             if scaf.get('entrypoint') and scaf.get('factory'):
-                print(f"  scaffold candidate: {scaf['entrypoint']}:{scaf['factory']} mode={scaf.get('mode')} loss={scaf.get('loss')}")
+                details = f" mode={scaf.get('mode')} loss={scaf.get('loss')}" if scaf.get("ready") else ""
+                print(f"  scaffold candidate: {scaf['entrypoint']}:{scaf['factory']}{details}")
+                if interface := scaf.get("forward_interface"):
+                    names = [arg["name"] for arg in interface["required"]]
+                    if names:
+                        print(f"  required forward inputs: {', '.join(names)}")
             if scaf.get('input_shapes'):
                 print(f"  scaffold inputs: shapes={scaf['input_shapes']} dtypes={scaf.get('input_dtypes')} ranges={scaf.get('input_ranges')}")
             for item in preflight.get('info', []):
@@ -328,9 +333,10 @@ def cmd_inspect(a: argparse.Namespace) -> int:
         print('next: ' + report['next_step'])
     if use_preflight:
         pf = report.get('preflight', {})
-        if pf.get('blockers') or (pf.get('fx_preflight') or {}).get('status') == 'error':
+        if (pf.get('blockers') or (pf.get('fx_preflight') or {}).get('status') == 'error'
+                or (report.get('model_discovery') or {}).get('assistance_error')):
             return 1
-        return 0 if (report['ready_for_capture_or_compilation'] or bool((pf.get('scaffolding') or {}).get('entrypoint'))) else 1
+        return 0 if report['ready_for_capture_or_compilation'] else 1
     return 0 if report['ready_for_capture_or_compilation'] else 1
 
 
@@ -352,6 +358,8 @@ def cmd_init(a: argparse.Namespace) -> int:
 
     files, _ = project.walk(src, src / "output")
     assist_mode = getattr(a, "discovery_assistant", None)
+    if a.dry_run and assist_mode in ("hybrid", "nemotron", "ollama"):
+        assist_mode = "local" if assist_mode == "hybrid" else None
     has_cli_hints = bool(a.entrypoint or a.input_shapes is not None)
     pf_report = preflight_source(src, discovery_assistant=None if has_cli_hints else assist_mode)
     preflight = pf_report.get("preflight", {})
@@ -519,7 +527,7 @@ def cmd_compile(a: argparse.Namespace) -> int:
     with _select_frontend_session(a, overrides) as (frontend, root, plan, tracker):
         if frontend == "model":
             from openassembler.modelfront.frontend import compile_model_repository
-            return compile_model_repository(root, output_dir(root, a.out_dir), **_model_compile_opts(a, tracker=tracker))
+            return compile_model_repository(root, output_dir(root, a.out_dir), scanned_plan=plan, **_model_compile_opts(a, tracker=tracker))
         if plan is not None and not plan.has_native and not a.compile_commands:
             from openassembler.repository import native_error
             if tracker is not None:
@@ -747,7 +755,7 @@ def cmd_cnr(a: argparse.Namespace) -> int:
                     tracker.finish(success=False, summary='Invalid options')
                 raise ValueError('--save-jobs, -n and --reps apply to standalone kernels, not native models')
             out = output_dir(root, a.out_dir)
-            rc = compile_model_repository(root, out, **_model_compile_opts(a, tracker=tracker))
+            rc = compile_model_repository(root, out, scanned_plan=plan, **_model_compile_opts(a, tracker=tracker))
             if rc:
                 return rc
         elif plan is not None and not plan.has_native and not a.compile_commands:

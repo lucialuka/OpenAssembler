@@ -23,48 +23,20 @@ For a complete model contract, `inspect --preflight` starts the same fresh CPU-o
 
 ### Assisted discovery harness & live stage pipeline
 
-When zero-TOML static discovery (`modelfront/discovery.py`) cannot uniquely establish a `[model]` contract, opt-in `--discovery-assistant {local,nemotron,ollama,hybrid}` invokes a pure-stdlib compiler-grounded CEGIS pipeline strictly at the frontend contract boundary—with **zero impact on SM80 code generation, ELF cubins, or CUDA runtime hot paths** (see [DISCOVERY_HARNESS.md](../guides/DISCOVERY_HARNESS.md)):
+Stage order is deterministic. A complete model contract goes directly to validation.
+For incomplete models, `discovery.py` and `discovery_inputs.py` identify the root and its
+required inputs. Opt-in `--discovery-assistant` enables additional evidence resolution.
 
-```text
-  Repository source tree
-          │
-          ▼
-  [1] Deterministic Discovery (modelfront/discovery.py)
-          │  ready ──────────────────────────────────────────────────────┐
-          │  incomplete + --discovery-assistant {local,nemotron,ollama,hybrid}
-          ▼                                                              │
-  [2] AST Context Compiler (modelfront/discovery_context.py)             │
-      • Pure stdlib static AST (zero user code execution)                │
-      • Secret/binary/symlink filter; repo map + symbol/config/op index  │
-      • Head + Tail + Symbol-Span excerpts (up to 12 .py files × 10 KB)  │
-          │                                                              │
-          ├──────────────────────────┐                                   │
-          ▼ (local / hybrid first)   ▼ (nemotron / hybrid escalation)    │
-  [3a] Method 1: Local ML/RL     [3b] Method 2: NVIDIA Nemotron / Ollama │
-       Policy (discovery_policy)      (33-field allowlist, <think>/fence │
-       • 20 AST/config features        parser, client-only API key)      │
-       • Calibrated sigmoid +             ▲                              │
-         abstention (0.62 / 0.12)         │ counterexample (≤3 rounds)   │
-          │                               │                              │
-          └──────────────┬────────────────┘                              │
-                         ▼                                               │
-  [4] 3-Gate CEGIS Verification (modelfront/discovery_harness.py)        │
-      • Gate 1 — Static & Security: 33-field allowlist + AST symbols     │
-      • Gate 2 — Config Schema: shapes ≤ 2^28, f32/i64/bool, custom_ops  │
-      • Memory Guard — OPENASSEMBLER_PREFLIGHT_MAX_PARAMS (150M params)  │
-      • Gate 3 — Isolated CPU FX Preflight (fresh worker subprocess)     │
-          │                                                              │
-          ├──► fail → Deterministic Micro-Repair (≤4 fixes/round)        │
-          │           └─► still failing → CEGIS round or fail-closed     │
-          │  verified (cached in ~/.cache/openassembler/discovery)       │
-          ▼                                                              ▼
-  [5] Native SM80 Model Compilation (modelfront/graph.py → backend/ → runtime.py)
-```
-
-- **Module boundaries**:
-  - `openassembler/modelfront/discovery_context.py`: pure-stdlib repository mapper, constant/tuple/dataclass/YAML/JSON/custom-op extractor, and symbol-preserving excerpt slicer.
-  - `openassembler/modelfront/discovery_policy.py` & `discovery_policy.json`: Method 1 offline candidate synthesizer and calibrated linear/sigmoid policy trained on a strictly disjoint synthetic corpus (`compiler_exp/discovery_harness/train_policy.py`; production never imports `compiler_exp/`).
-  - `openassembler/modelfront/discovery_harness.py` (with `discovery_assistant.py` compatibility facade): enforces Gates 1–3, deterministic `micro_repair`, bounded multi-round CEGIS, and content-addressed caching (`OPENASSEMBLER_DISCOVERY_CACHE`).
+- `discovery_context.py` collects AST facts, typed calls, constructor configurations and kernel symbols.
+- `discovery_policy.py` synthesizes candidate contracts and ranks them with a local linear policy.
+- `discovery_choices.py` projects a bounded set of input bindings into a JSON ranking task.
+  Hosted Nemotron only selects offered IDs. No source excerpts, full configuration or compiler logs
+  are sent. Hybrid uses local verification first and skips hosted inference when no binding remains.
+- `discovery_harness.py` checks contracts, runs CPU FX, repairs candidates, returns bounded feedback
+  and caches successful contracts. See the [protocol and evidence](../guides/DISCOVERY_HARNESS.md).
+  Ollama uses its separate local schema in `discovery_assistant.py`.
+- The worker owns capture, planning, SM80 assembly and numerical verification. Provider output
+  cannot select a backend or skip a stage.
 - **Live stage progress & worker streaming (`openassembler/ui/progress.py`)**:
   - `StageTracker` renders compilation stages strictly to `sys.stderr` across `auto`/`rich` (animated Braille spinner, elapsed times, `└─` sub-details, progress bar, `atexit`-protected cursor restore), `plain` (zero-ANSI/CR lines for pipes, CI, `NO_COLOR`, `TERM=dumb`), and `quiet`.
   - Local, SSH (`transport.py`), and Modal (`frontend.py`) build workers emit compact `@@OA_STAGE@@ {"id":...,"label":...,"state":...,"detail":...,"ms":...}` JSON lines via `emit_worker_stage()` in `modelfront/worker.py`.

@@ -251,8 +251,8 @@ def grade_proposal(root: Path, case: CorpusCase, proposed: dict[str, Any] | None
 class SimulatedNemotronOracle:
     """Deterministic, realistic LLM fault/format/truncation stress profile.
 
-    BOTH `raw_nemotron_legacy` and `nemotron_harness_cegis` invoke this EXACT same
-    oracle. Behavior depends strictly on the actual `messages` sent (excerpts, AST
+    The binding protocol replays the compiler order with no access to ground truth.
+    For historical full-contract prompts, behavior depends on the messages sent (excerpts, AST
     context, unresolved gaps, and Gate 1/2/3 counterexample feedback in Rounds 2-3):
       - Truncation realism: if `def create_model` is truncated out of `python_excerpts`,
         the oracle cannot invent it (exposing legacy 6KB head truncation).
@@ -283,6 +283,8 @@ class SimulatedNemotronOracle:
             evidence = json.loads(first_user)
         except ValueError:
             evidence = {}
+        if "choices" in evidence:
+            return json.dumps({"ranked_ids": [item["id"] for item in evidence["choices"][:3]]})
         excerpts = evidence.get("python_excerpts") or {}
         has_ast_context = isinstance(evidence.get("symbols"), dict) or isinstance(evidence.get("repo_map"), dict)
         cid = self.case.case_id
@@ -565,7 +567,7 @@ def _run_harness_provider(
             "repairs": list(assist_meta.get("repairs", [])),
             "gates": assist_meta.get("gates", {}),
             "cache_hit": bool(assist_meta.get("cache_hit", False)),
-            "api_calls": oracle.calls if use_mock else (int(assist_meta.get("rounds", 0)) if provider != "local" else 0),
+            "api_calls": oracle.calls if use_mock else (int(assist_meta.get("provider_rounds", 0))),
             "elapsed_ms": elapsed_ms,
             "stage_ms": dict(assist_meta.get("stage_ms", {})),
             "assistance": assist_meta,
@@ -824,7 +826,7 @@ def evaluate_all(*, live_nemotron: bool = False) -> dict[str, Any]:
                 })
 
     sec_probe = run_security_injection_probe(cases)
-    llm_ev = "live_nvidia_nemotron_api + real_cpu_fx_preflight" if live_nemotron else "simulated_llm_stress_profile + real_cpu_fx_preflight"
+    llm_ev = "live_nvidia_nemotron_api + real_cpu_fx_preflight" if live_nemotron else "compiler_order_replay + real_cpu_fx_preflight"
     summaries = {
         "deterministic_baseline": _aggregate_config_metrics("deterministic_baseline", "real_static_ast + real_cpu_fx_preflight", configs_rows["deterministic_baseline"]),
         "raw_nemotron_legacy": _aggregate_config_metrics("raw_nemotron_legacy", "simulated_llm_stress_profile (legacy 6KB/7-field/no-preflight)", configs_rows["raw_nemotron_legacy"]),

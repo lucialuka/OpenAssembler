@@ -1,0 +1,302 @@
+[
+  {
+    "case": "06",
+    "source_digest": "37e6a8edc2365433a70935450e523368d479d2fd4c338794f408f6a81e37ca94",
+    "root": "HybridMambaMoELM",
+    "required": [
+      {
+        "name": "input_ids",
+        "line": 344
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": null,
+    "hybrid": "memory_budget_exceeded",
+    "request_bytes": [],
+    "discovery_ms": 231.25
+  },
+  {
+    "case": "07",
+    "source_digest": "f2513011785ca887f3f4ba94b0734b15b6e6e43c5c5609db9a30b5b09c6cfdca",
+    "root": "BEVFusionNet",
+    "required": [
+      {
+        "name": "images",
+        "line": 245
+      },
+      {
+        "name": "points",
+        "line": 246,
+        "container": "List"
+      },
+      {
+        "name": "cam2ego",
+        "line": 247
+      },
+      {
+        "name": "intrinsics",
+        "line": 248
+      },
+      {
+        "name": "ego_delta",
+        "line": 249
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 166.6
+  },
+  {
+    "case": "08",
+    "source_digest": "6e2163743a9216e5270222be523da38b46c659891f25f3547ca667c962b503df",
+    "root": "SE3ProteinDiffusionNet",
+    "required": [
+      {
+        "name": "noisy_rots",
+        "line": 185
+      },
+      {
+        "name": "noisy_trans",
+        "line": 186
+      },
+      {
+        "name": "res_idx",
+        "line": 187
+      },
+      {
+        "name": "timesteps",
+        "line": 188
+      },
+      {
+        "name": "mask",
+        "line": 189
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "abstained",
+    "request_bytes": [],
+    "discovery_ms": 175.67
+  },
+  {
+    "case": "09",
+    "source_digest": "7def089568be184bcfc46e4b6cd182755d18860c5bb1ab41b4c5d7bf57ee6e45",
+    "root": "JointAudioVisualFlowModel",
+    "required": [],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 144.55
+  },
+  {
+    "case": "10",
+    "source_digest": "4bc6a415b021b501319a1994297d2be5152a5f9041126705a9f618533e8be2e1",
+    "root": "HybridFNOMeshNet3D",
+    "required": [
+      {
+        "name": "init_field",
+        "line": 173
+      },
+      {
+        "name": "reynolds",
+        "line": 174
+      },
+      {
+        "name": "mesh_pos",
+        "line": 175
+      },
+      {
+        "name": "edge_index",
+        "line": 176
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "abstained",
+    "request_bytes": [],
+    "discovery_ms": 172.83
+  },
+  {
+    "case": "11",
+    "source_digest": "039ab9fd7b15b5fc6cf134b6d029d29d3b59df89a0d1c84975feb3c72cc12c0e",
+    "root": "DualCurvatureTemporalKGForecaster",
+    "required": [
+      {
+        "name": "batch",
+        "line": 175,
+        "container": "TemporalEdgeBatch",
+        "fields": [
+          "delta_t",
+          "dst",
+          "nbr_dt",
+          "nbr_mask",
+          "nbr_nodes",
+          "nbr_rels",
+          "neg_dst",
+          "rel",
+          "src"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 149.31
+  },
+  {
+    "case": "12",
+    "source_digest": "4874f523c8a36c9766a6e3a0f335c53b2b8e2cbc056b13d59a199156aaddec2b",
+    "root": "DynamicVoxelGaussianSLAM",
+    "required": [
+      {
+        "name": "chunk",
+        "line": 184,
+        "container": "RGBDIMUChunk",
+        "fields": [
+          "depth",
+          "imu_delta_pose",
+          "init_poses",
+          "intrinsics",
+          "rgb",
+          "timestamps"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 124.91
+  },
+  {
+    "case": "13",
+    "source_digest": "d0c52140efe4fbfef09d290c53e94cd369d6f0c7743f39069a0239fce1ae7b86",
+    "root": "RiemannianEEGfNIRSBCIDecoder",
+    "required": [
+      {
+        "name": "batch",
+        "line": 128,
+        "container": "MultimodalBCIBatch",
+        "fields": [
+          "eeg",
+          "eeg_cov",
+          "fnirs",
+          "fnirs_times"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 140.27
+  },
+  {
+    "case": "14",
+    "source_digest": "1cde6affb0c15270a2c8877aaa82c3bc401aa71feb08c64ef38700144a575c1b",
+    "root": "HypergraphDiffusionCircuitPlacer",
+    "required": [
+      {
+        "name": "batch",
+        "line": 105,
+        "container": "CircuitNetlistBatch",
+        "fields": [
+          "cell_batch_idx",
+          "cell_feats",
+          "cell_sizes",
+          "net_pins",
+          "net_ptr",
+          "net_weights",
+          "num_graphs"
+        ]
+      },
+      {
+        "name": "noisy_xy",
+        "line": 105
+      },
+      {
+        "name": "t_step",
+        "line": 105
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 114.23
+  },
+  {
+    "case": "15",
+    "source_digest": "a75e391a3dc7d228c5aa5cb9f348300b42931d892bef4f87238bf4da220fea6e",
+    "root": "QuantumTensorNetworkVQECompiler",
+    "required": [
+      {
+        "name": "batch",
+        "line": 129,
+        "container": "HamiltonianBatch",
+        "fields": [
+          "pauli_coeffs",
+          "pauli_ops",
+          "qubit_noise"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 119.53
+  },
+  {
+    "case": "16",
+    "source_digest": "0dbac628e365d77e84881fccb9525bf18e1bf86572361984576b6356a3bf9a60",
+    "root": "HierarchicalLOBStochasticController",
+    "required": [
+      {
+        "name": "batch",
+        "line": 94,
+        "container": "LOBTickBatch",
+        "fields": [
+          "event_dt_ms",
+          "event_types",
+          "init_inventory",
+          "lob_state",
+          "signed_vol"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 112.78
+  },
+  {
+    "case": "17",
+    "source_digest": "f7d1808bb9a2a2f6c5f7600e7bcf7800d765d1e4b8b913a83f33bd340425e79d",
+    "root": "CrossSensorEarthFoundationModel",
+    "required": [
+      {
+        "name": "batch",
+        "line": 112,
+        "container": "EarthGeoTileBatch",
+        "fields": [
+          "dem_geo",
+          "hsi",
+          "optical_valid",
+          "sar_complex",
+          "wavelengths_nm"
+        ]
+      }
+    ],
+    "dict_constructor": true,
+    "local_abstention": "missing_shape_evidence",
+    "hybrid": "unsupported_interface",
+    "request_bytes": [],
+    "discovery_ms": 129.18
+  }
+]

@@ -61,9 +61,9 @@ after editing the model. For the step-by-step workflow playbook, see
   as a custom op or `autograd_functions = "differentiate"` is set.
 - **Assisted discovery (`--discovery-assistant local|nemotron|ollama|hybrid`):** opt-in fallback on
   `compile`, `compiler`, `cnr`, `inspect`, and `init` when deterministic AST discovery cannot
-  uniquely infer a contract (`local` offline ML/RL policy, `ollama` local server, `nemotron` 3-round
-  CEGIS loop, or `hybrid` local-first escalation). Every candidate is constrained to 33 allowlisted
-  fields and must pass static/security, schema, static parameter memory
+  uniquely infer a contract (`local` offline ML/RL policy, `ollama` local server, `nemotron` ranking of compiler-generated
+  input bindings, or `hybrid` local-first escalation). The hosted model can return up to three
+  IDs. Contracts stay local and pass static/security, schema, static parameter memory
   (`OPENASSEMBLER_PREFLIGHT_MAX_PARAMS`, default `150000000`), and isolated CPU FX preflight gates or
   fail closed. Explicit CLI overrides, `openassembler.toml` keys, and `--example-batch` archives
   always take precedence. See [DISCOVERY_HARNESS.md](../guides/DISCOVERY_HARNESS.md).

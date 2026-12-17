@@ -18,6 +18,7 @@ from openassembler.modelfront.discovery_harness import (
     discover_with_harness,
     extract_json_payload,
     micro_repair,
+    validate_gate1_static_security,
 )
 from openassembler.modelfront.discovery_policy import FEATURE_NAMES, LocalDiscoveryPolicy
 from openassembler.ui.progress import StageTracker
@@ -112,32 +113,35 @@ def test_nemotron_cegis_counterexample_repair_across_rounds(tmp_path, monkeypatc
         "    def forward(self, x):\n"
         "        return self.fc(x)\n"
     )
-    files = [repo / "model.py"]
+    (repo / "app.py").write_text(
+        "from model import Tiny\nimport torch\n"
+        "def demo():\n"
+        "    evaluate(Tiny, torch.randn(4, 12))\n"
+        "    evaluate(Tiny, torch.randn(4, 8))\n"
+    )
+    files = sorted(repo.glob("*.py"))
     base = discover_model(repo, files)
-
     seen_requests = []
 
     def fake_urlopen(request, timeout):
-        body = json.loads(request.data.decode("utf-8"))
+        body = json.loads(request.data)
         seen_requests.append(body)
+        task = json.loads(body["messages"][1]["content"])
+        schema = body["response_format"]["json_schema"]
+        assert schema["strict"] and not schema["schema"]["additionalProperties"]
+        assert body["chat_template_kwargs"]["enable_thinking"] is False
+        assert body["max_tokens"] == 96
+        assert len(body["messages"]) == 2
         if len(seen_requests) == 1:
-            if truncated:
-                return _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [')
-            # Round 1: wrong input dim [4, 12] -> fails Gate 3 FX preflight
-            return _FakeHTTPResponse(
-                "<think>Trying width 12 first.</think>\n```json\n"
-                '{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [[4, 12]]}\n```'
-            )
-        feedback = body["messages"][-1]["content"]
+            assert [c["shapes"] for c in task["choices"]] == [[[4, 12]], [[4, 8]]]
+            return _FakeHTTPResponse('{"ranked_ids": [' if truncated else '{"ranked_ids":[0]}')
         if truncated:
-            assert "one complete JSON model contract" in feedback
-            assert body["messages"][-2]["content"] == "[Incomplete JSON response]"
+            assert task["rejected"] == [{"reason": "invalid_ranking_format"}]
         else:
-            assert json.loads(feedback)["verification_failed"] is True
-            assert json.loads(feedback)["round"] == 1
-        return _FakeHTTPResponse(
-            '{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [[4, 8]]}'
-        )
+            assert task["rejected"] == [{"id": 0, "reason": "shape_mismatch"}]
+            assert [c["id"] for c in task["choices"]] == [1]
+        assert str(repo) not in str(body)
+        return _FakeHTTPResponse('{"ranked_ids":[1]}')
 
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
@@ -172,17 +176,29 @@ def test_deterministic_micro_repair_fixes_policy_flags_in_round_one(tmp_path, mo
         "        h = self.drop(ScaleFn.apply(h))\n"
         "        return {'logits': h, 'aux': h * 0.5}\n"
     )
-    files = [repo / "model.py"]
+    (repo / "train.py").write_text("import torch\nfrom model import PolicyNet\n"
+                                   "loss = torch.nn.MSELoss()\n"
+                                   "evaluate(PolicyNet, torch.randn(4, 6))\n")
+    files = sorted(repo.glob("*.py"))
     base = discover_model(repo, files)
-
     calls = []
+
+    # Exercise a candidate with incomplete policy evidence. Nemotron can
+    # only select its ID, so recovery must happen locally inside the gates.
+    original = LocalDiscoveryPolicy.rank
+
+    def incomplete(*args, **kwargs):
+        result = original(*args, **kwargs)
+        model = result["candidates"][0]["model"]
+        for field in ("allow_inplace", "dropout", "autograd_functions", "output_key"):
+            model.pop(field, None)
+        return result
+
+    monkeypatch.setattr(LocalDiscoveryPolicy, "rank", incomplete)
 
     def fake_urlopen(request, timeout):
         calls.append(1)
-        # Round 1 omits allow_inplace, dropout, autograd_functions, output_key -> micro_repair fixes all!
-        return _FakeHTTPResponse(
-            '{"entrypoint": "model.py", "factory": "PolicyNet", "input_shapes": [[4, 6]], "mode": "training", "loss": "mse"}'
-        )
+        return _FakeHTTPResponse('{"ranked_ids":[0]}')
 
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
@@ -253,7 +269,10 @@ def test_nemotron_rejects_prompt_injection_and_path_escapes(tmp_path, monkeypatc
         "    def __init__(self): super().__init__(); self.fc = nn.Linear(4, 2)\n"
         "    def forward(self, x): return self.fc(x)\n"
     )
-    files = [repo / "model.py"]
+    (repo / "app.py").write_text("import torch\nfrom model import Net\nevaluate(Net, torch.ones(2,4))\n")
+    ok, error, _ = validate_gate1_static_security(bad_proposal, repo, {"model.py"})
+    assert not ok and err_match in error
+    files = sorted(repo.glob("*.py"))
     base = discover_model(repo, files)
 
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
@@ -261,11 +280,11 @@ def test_nemotron_rejects_prompt_injection_and_path_escapes(tmp_path, monkeypatc
         discovery_assistant, "urlopen",
         lambda req, timeout: _FakeHTTPResponse(json.dumps(bad_proposal)),
     )
-    with pytest.raises(AssistError, match=err_match):
+    with pytest.raises(AssistError, match="invalid Nemotron ranking JSON"):
         discover_with_harness(repo, files, base, provider="nemotron", max_rounds=1, use_local_preflight=False)
 
 
-def test_nemotron_null_abstention_stops_immediately(tmp_path, monkeypatch):
+def test_nemotron_empty_abstention_stops_immediately(tmp_path, monkeypatch):
     repo = (tmp_path / "null_repo").resolve()
     repo.mkdir()
     (repo / "model.py").write_text(
@@ -276,12 +295,12 @@ def test_nemotron_null_abstention_stops_immediately(tmp_path, monkeypatch):
 
     def fake_urlopen(req, timeout):
         calls.append(1)
-        return _FakeHTTPResponse("<think>Cannot determine unique contract.</think>\nnull")
+        return _FakeHTTPResponse('{"ranked_ids":[]}')
 
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
     with pytest.raises(AssistError, match="did not establish a unique model contract"):
-        discover_with_harness(repo, files, {}, provider="nemotron", max_rounds=3)
+        discover_with_harness(repo, files, {}, provider="nemotron", input_shapes=[[2, 4]], max_rounds=3)
     assert len(calls) == 1
 
 
@@ -301,11 +320,11 @@ def test_nemotron_retries_transient_503(tmp_path, monkeypatch):
         attempts.append(1)
         if len(attempts) == 1:
             raise HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
-        return _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "M", "input_shapes": [[2, 4]]}')
+        return _FakeHTTPResponse('{"ranked_ids":[0]}')
 
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
-    res = discover_with_harness(repo, files, {}, provider="nemotron", use_local_preflight=True)
+    res = discover_with_harness(repo, files, {}, provider="nemotron", input_shapes=[[2, 4]], use_local_preflight=True)
     assert len(attempts) == 2
     assert res["ready"] is True and res["model"]["input_shapes"] == [[2, 4]]
 
@@ -355,7 +374,9 @@ def test_hybrid_escalates_to_nemotron_when_local_abstains(tmp_path, monkeypatch)
         "    def forward(self, x):\n"
         "        return self.fc(x)\n"
     )
-    files = [repo / "model.py"]
+    (repo / "app.py").write_text("from model import Bare\nimport torch\n"
+                                  "evaluate(Bare, torch.ones(4, 6))\n")
+    files = sorted(repo.glob("*.py"))
     base = discover_model(repo, files)
 
     # Without NVIDIA_API_KEY, hybrid raises clear actionable error
@@ -369,7 +390,7 @@ def test_hybrid_escalates_to_nemotron_when_local_abstains(tmp_path, monkeypatch)
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(
         discovery_assistant, "urlopen",
-        lambda req, timeout: _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "Bare", "input_shapes": [[4, 6]]}'),
+        lambda req, timeout: _FakeHTTPResponse('{"ranked_ids":[0]}'),
     )
     res = discover_with_harness(repo, files, base, provider="hybrid", use_local_preflight=True)
     assert res["ready"] is True
@@ -669,10 +690,10 @@ def test_dotenv_file_provides_nvidia_api_key_client_only(tmp_path, monkeypatch):
 
     def fake_urlopen(req, timeout):
         seen_auth.append(req.headers.get("Authorization"))
-        return _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "M", "input_shapes": [[2, 4]]}')
+        return _FakeHTTPResponse('{"ranked_ids":[0]}')
 
     monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
-    res = discover_with_harness(repo, files, {}, provider="nemotron", use_local_preflight=True, use_cache=False)
+    res = discover_with_harness(repo, files, {}, provider="nemotron", input_shapes=[[2, 4]], use_local_preflight=True, use_cache=False)
     assert res["ready"] is True
     assert seen_auth == ["Bearer dotenv-secret-key"]
     assert "NVIDIA_API_KEY" not in os.environ

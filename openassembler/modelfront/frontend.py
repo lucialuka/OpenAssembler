@@ -125,7 +125,7 @@ def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list
 
 def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, overrides=None,
                  example_batch=None, progress=None, discovery_assistant=None,
-                 use_cache: bool = True, discovered_report: dict | None = None):
+                 use_cache: bool = True, discovered_report: dict | None = None, scanned_plan=None):
     if discovery_assistant is not None and discovery_assistant not in ASSIST_MODES:
         raise ModelError(f"discovery assistant must be one of {', '.join(ASSIST_MODES)}")
     path = Path(root) / 'openassembler.toml'
@@ -145,9 +145,15 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             progress.start('discover', 'Discovering model contract')
         elif progress:
             progress('Discovering the model entrypoint, input shapes and data types')
-        files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
+        if scanned_plan is not None:
+            files = list(scanned_plan.files)
+        else:
+            files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
         try:
-            result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
+            if scanned_plan is not None and scanned_plan.model_discovery and entry is None and shapes is None:
+                result = scanned_plan.model_discovery
+            else:
+                result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
         except ValueError as exc:
             if is_tracker:
                 progress.fail('discover', detail=str(exc)[:120], ms=(time.perf_counter() - t_disc) * 1000)
@@ -183,6 +189,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 reason = result.get('error') or 'Model discovery was incomplete'
                 label = {'local': 'Local ML', 'nemotron': 'Nemotron', 'ollama': 'Ollama', 'hybrid': 'Hybrid'}.get(
                     discovery_assistant, discovery_assistant)
+                if str(exc) in reason:
+                    raise ModelError(reason) from None
                 raise ModelError(f'{reason}. {label} discovery: {exc}') from None
             if is_tracker:
                 asst = result.get('assistance') or {}
@@ -250,6 +258,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     else:
         report = discover(eff_ep, eff_shapes)
         if not report['ready']:
+            if (report.get('scaffolding') or {}).get('forward_interface'):
+                raise ModelError(report['error'])
             choices = ', '.join(f'{x["entrypoint"]}:{x["factory"]}' for x in report['candidates'][:12])
             raise ModelError((report['error'] or 'no Python model entrypoint found')
                              + (f'. Candidates: {choices}' if choices else ''))
@@ -750,7 +760,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                              entrypoint: str | None = None, input_shapes: list | None = None,
                              overrides: dict | None = None, example_batches=None,
                              discovery_assistant=None, progress_mode: str = 'auto',
-                             tracker=None, **unused) -> int:
+                             tracker=None, scanned_plan=None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
@@ -824,6 +834,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                 progress=active_tracker,
                 discovery_assistant=eff_assist,
                 use_cache=not dry_run,
+                scanned_plan=scanned_plan,
             )
             if source_inside_output:
                 active_tracker.fail('validate', detail='source inside output directory')

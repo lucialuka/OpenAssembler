@@ -12,6 +12,8 @@ import json
 import math
 from pathlib import Path
 
+from .discovery_inputs import forward_interface, loss_module
+
 
 _UNKNOWN = object()
 
@@ -278,6 +280,13 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
     composed = {local_key(rel, call.func) for (rel, name) in classes
                 for call in ast.walk(definitions[(rel, name)]) if isinstance(call, ast.Call)
                 if local_key(rel, call.func) in classes and local_key(rel, call.func) != (rel, name)}
+    # Keep helpers visible in the inventory but out of implicit model selection.
+    # Explicit entrypoints and standalone loss-only projects remain selectable.
+    if not entrypoint:
+        losses = {key for key in classes if loss_module(*key)}
+        if classes - composed - losses:
+            composed |= losses
+    roots = candidates - composed
     for key in sorted(candidates):
         node = definitions[key]
         if isinstance(node, ast.ClassDef):
@@ -423,6 +432,17 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
             if model.get('factory_kwargs') and not effective_model.get('factory_kwargs'):
                 effective_model['factory_kwargs'] = model['factory_kwargs']
         error = None
+    if effective_model is None and not entrypoint and len(roots) == 1 and not unique:
+        key = next(iter(roots))
+        interface = forward_interface(key, definitions, canonical)
+        if interface and (scaffolding.get("factory") in (None, key[1])):
+            scaffolding.update(entrypoint=key[0], factory=key[1], forward_interface=interface)
+            if interface["issues"]:
+                error = f"{key[1]}: " + " / ".join(interface["issues"])
+            elif interface["required"]:
+                names = ", ".join(arg["name"] for arg in interface["required"])
+                error = (f"cannot infer exact FP32 input shapes for {key[0]}:{key[1]} "
+                         f"forward({names}). Provide a representative --example-batch or --input-shapes")
     scope = (
         'Inferred training model with synthetic inputs at the discovered shapes; host data loading and extension launch logic are not compiled.'
         if (effective_model or {}).get('mode') == 'training'

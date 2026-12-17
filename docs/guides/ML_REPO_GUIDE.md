@@ -113,9 +113,12 @@ openassembler cnr my_repo --discovery-assistant ollama --verify --backend modal
 NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant hybrid --verify --backend modal
 ```
 
-Every candidate is restricted to 33 allowlisted schema fields (blocking security/transport/tolerance
-overrides) and must pass static AST checks, schema checks, the CPU parameter guard, and isolated
-CPU FX preflight—or fail closed by abstaining. Explicit CLI flags, `openassembler.toml` keys, and
+For `hybrid` and `nemotron`, the compiler sends only a bounded menu of possible input bindings.
+The provider ranks IDs, and the compiler checks each selection locally. Missing shape evidence,
+unsupported batch records or an excessive parameter count can end discovery before any API call.
+Check `inspect --preflight --json` for `model_discovery.scaffolding.forward_interface`.
+An `--example-batch` supplies positional tensors when sizes are unknown. It cannot express
+a variable-length list or replace a missing `forward` method. Explicit CLI flags, `openassembler.toml` keys, and
 `--example-batch` archives always take precedence. See
 [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for architecture and G55/Ollama/repo-audit metrics.
 

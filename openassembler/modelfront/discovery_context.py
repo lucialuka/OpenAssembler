@@ -15,6 +15,8 @@ import math
 from pathlib import Path
 import re
 
+from .discovery_inputs import loss_module
+
 try:
     import tomllib
 except ImportError:  # pragma: no cover
@@ -764,7 +766,8 @@ def _analyze_module_class(
                 for fk, fv in fields.items():
                     if fv is not None:
                         init_env[f"{arg.arg}.{fk}"] = fv
-            elif arg.arg in ("cfg", "config", "hparams", "args") and len(dataclasses_by_name) == 1:
+            elif (arg.annotation is None and not init_config_keys
+                  and arg.arg in ("cfg", "config", "hparams", "args") and len(dataclasses_by_name) == 1):
                 only_name, only_dc = next(iter(dataclasses_by_name.items()))
                 init_config_cls = only_name
                 init_env[arg.arg] = only_dc["fields"]
@@ -958,15 +961,6 @@ def _analyze_module_class(
                     if returns_tuple_len is None and len(node.value.elts) >= 2:
                         returns_tuple_len = len(node.value.elts)
 
-    rel_parts = [p.lower() for p in Path(rel).parts]
-    fname_low = Path(rel).name.lower()
-    is_loss_module = (
-        any(seg in ("loss", "losses") for seg in rel_parts[:-1])
-        or fname_low.startswith("loss")
-        or fname_low.endswith(("_loss.py", "_losses.py"))
-        or cls_node.name.endswith(("Loss", "Criterion"))
-    )
-
     return {
         "file": rel,
         "line": cls_node.lineno,
@@ -978,7 +972,7 @@ def _analyze_module_class(
         "init_config_keys": init_config_keys,
         "has_forward": fwd_fn is not None,
         "alt_forward_methods": alt_forward_methods,
-        "is_loss_module": is_loss_module,
+        "is_loss_module": loss_module(rel, cls_node.name),
         "forward_args": fwd_args,
         "forward_defaults": fwd_defaults,
         "input_layers": input_layers,
@@ -1642,6 +1636,22 @@ def _scan_statements_for_signals(
                     continue
                 dotted = _dotted(sub.func)
                 short = dotted.rsplit(".", 1)[-1]
+                # Helpers such as evaluate(Model, batch, mask) are evidence for
+                # an input binding, not proof that the helper calls forward.
+                # Preserve argument order and require every tensor to resolve.
+                if (len(signals["indirect_calls"]) < 32 and 2 <= len(sub.args) <= 9
+                        and not sub.keywords and isinstance(sub.args[0], ast.Name)):
+                    first = sub.args[0].id
+                    target = model_vars.get(first, {}).get("target", first)
+                    info = modules_by_name.get(target) or factories_by_name.get(target)
+                    if info is not None:
+                        inputs = [_eval_tensor_spec(a, env, tensor_env) for a in sub.args[1:]]
+                        if all(inputs):
+                            signals["indirect_calls"].append({
+                                "target": target, "target_file": info["file"],
+                                "helper": short, "inputs": inputs,
+                                "names": [a.id if isinstance(a, ast.Name) else "" for a in sub.args[1:]],
+                            })
                 # Model invocation: model(x, mask) or model(x=..., mask=...)
                 if isinstance(sub.func, ast.Name) and sub.func.id in model_vars:
                     mv = model_vars[sub.func.id]
@@ -2523,6 +2533,7 @@ def build_repo_context(
     training_signals: dict = {
         "example_inputs": [],
         "train_observations": [],
+        "indirect_calls": [],
         "model_instantiations": [],
         "losses": [],
         "optimizers": [],

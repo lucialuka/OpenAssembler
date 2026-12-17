@@ -12,11 +12,11 @@ from openassembler.repository import select_frontend
 @pytest.mark.parametrize(
     'suggestion, error',
     [
-        ({'input_dtypes': ['bool']}, None),
-        ({'entrypoint': '../Outside.py'}, 'outside the inspected Python files'),
-        ({'factory': 'missing'}, 'factory is missing'),
-        ({'build_backend': 'ssh'}, 'unsupported fields'),
-        ({'input_shapes': [[5, 0]]}, 'positive integer shapes'),
+        ({"ranked_ids": [0]}, None),
+        ({"ranked_ids": [0], "entrypoint": "../Outside.py"}, "invalid Nemotron ranking"),
+        ({"ranked_ids": [0], "factory": "missing"}, "invalid Nemotron ranking"),
+        ({"ranked_ids": [0], "build_backend": "ssh"}, "invalid Nemotron ranking"),
+        ({"ranked_ids": [0], "input_shapes": [[5, 0]]}, "invalid Nemotron ranking"),
     ],
 )
 def test_nemotron_assists_incomplete_discovery(tmp_path, monkeypatch, suggestion, error):
@@ -40,13 +40,16 @@ def test_nemotron_assists_incomplete_discovery(tmp_path, monkeypatch, suggestion
             pass
 
         def read(self, limit):
-            proposal = {'entrypoint': 'model.py', 'factory': 'Model', 'input_shapes': [[5, 8]], **suggestion}
+            proposal = suggestion
             return json.dumps({'choices': [{'message': {'content': json.dumps(proposal)}}]}).encode()
 
     def respond(request, timeout):
         assert request.full_url == discovery_assistant.ENDPOINT
         evidence = json.loads(json.loads(request.data)['messages'][1]['content'])
-        assert set(evidence['python_excerpts']) == {'model.py'}
+        assert 'python_excerpts' not in evidence and 'symbols' not in evidence
+        assert evidence['choices'][0]['dtypes'] == ['bool']
+        assert evidence['choices'][0]['shapes'] == [[5, 8]]
+        assert b'not-in-request' not in request.data and b'recorded_inference' not in request.data
         return Response()
 
     monkeypatch.setenv('NVIDIA_API_KEY', 'test-key')

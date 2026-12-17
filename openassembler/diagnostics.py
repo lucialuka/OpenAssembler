@@ -82,7 +82,8 @@ def inspect_source(
                     input_shapes=shapes,
                 )
             except AssistError as exc:
-                discovery = {**(discovery or {}), "ready": False, "assistance_error": str(exc)}
+                discovery = {**(discovery or {}), "ready": False, "assistance_error": str(exc),
+                             "assistance_error_code": exc.code, "assistance_metrics": exc.metrics}
     elif source.is_file():
         classes = [project.classify(source, source.name)]
         configured, complete_toml, systems = False, False, []
@@ -386,7 +387,7 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
                 handled_features.add("nn.RMSNorm")
 
     warnings: list[str] = []
-    blockers: list[str] = []
+    blockers = list((scaffolding.get("forward_interface") or {}).get("issues", []))
     host_notices: list[str] = []
     info: list[str] = []
 
@@ -500,7 +501,15 @@ def _optional_fx_preflight(source, out_dir, ready, *, discovered_report: dict | 
             config, _ = _load_config(source, out_dir=out_dir, discovered_report=discovered_report)
         else:
             config = load_config(source, out_dir=out_dir)
+        from .modelfront.discovery_harness import _memory_guard
+        if guard := _memory_guard(config):
+            return {**guard, "status": "error"}
         assistance = (discovered_report or {}).get("assistance") or {}
+        # A fresh Gate 3 just checked the same contract. A partial TOML
+        # can change policy after discovery, and cache hits need a live check.
+        if (assistance.get("preflight", {}).get("ok") and not assistance.get("cache_hit")
+                and not (source / "openassembler.toml").exists()):
+            return assistance["preflight"]
         gate3_ok_without_nvcc = (
             (assistance.get("gates") or {}).get("fx_preflight") == "ok_without_nvcc"
             or bool(assistance.get("nvcc_unavailable"))

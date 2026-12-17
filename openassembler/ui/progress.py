@@ -794,6 +794,14 @@ class StageTracker:
             return
         cols = self._terminal_width()
         lines = self._build_rich_lines(cols)
+        # Cursor-up cannot recover rows that have scrolled out of a short
+        # terminal. Keep live frames inside the viewport, then print the
+        # complete checklist once when the build finishes.
+        rows = max(1, shutil.get_terminal_size((80, 24)).lines - 1)
+        if not self._finished and len(lines) > rows:
+            header_rows = 3 if self.target or self.backend else 2
+            active = [line for line in lines[header_rows:-1] if not _strip_ansi(line).lstrip().startswith("○")]
+            lines = (lines[:header_rows] + active + lines[-1:])[-rows:]
         prefix = f"\033[{self._rendered_lines}A\r\033[J" if self._rendered_lines > 0 else ""
         payload = prefix + "\n".join(lines) + "\n"
         try:

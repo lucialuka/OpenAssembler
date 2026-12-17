@@ -91,9 +91,17 @@ with skip reasons, warnings, and build system hints.
 | `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | When static discovery is incomplete, run the 3-gate compiler-grounded discovery harness (`local` offline ML/RL policy, `nemotron` API CEGIS requiring `NVIDIA_API_KEY`, `ollama` local Ollama server, or `hybrid` local-first escalation) and verify the contract via isolated CPU FX preflight. Provenance appears in `model_discovery.assistance`. [Assisted discovery](../guides/DISCOVERY_HARNESS.md) |
 | `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set and `model_discovery.assistance` when assisted discovery runs) on `stdout` without decorative progress output. |
 
+Hosted discovery uses `OPENASSEMBLER_NEMOTRON_MODEL` (default
+`nvidia/nemotron-3.5-lightning-30b-a3b`) and `OPENASSEMBLER_DISCOVERY_ROUNDS` (default 3,
+clamped to 1–6). Set `OPENASSEMBLER_DISCOVERY_CACHE=0` to disable caching or
+`OPENASSEMBLER_DISCOVERY_CACHE_DIR` to choose a directory. The default parameter guard
+`OPENASSEMBLER_PREFLIGHT_MAX_PARAMS` is 150000000. A missing binding or incompatible input
+interface can end discovery without a provider request. See the
+[ranking protocol](../guides/DISCOVERY_HARNESS.md#2-compiler-grounded-discovery-harness-architecture).
+
 Exit 0 means a configured model, an inferred/scaffolded model contract, or a
 native kernel candidate was found and the preflight checks that ran passed.
-Exit 1 indicates that no model or scaffold candidate was found, a static
+Exit 1 indicates that no complete model contract or native route was found, a static
 blocker or live FX error was detected, or inspection failed. Live FX uses the compile worker in a fresh CPU-only
 process when local PyTorch is available. Models that call registered custom
 CUDA C/C++ kernels also need the local CUDA toolkit to inspect those kernels.
@@ -283,7 +291,7 @@ These options are also accepted by `cnr`.
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
-| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness or local Ollama when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (3-round NVIDIA Nemotron CEGIS harness; requires client-only `NVIDIA_API_KEY`), `ollama` (local Ollama server, default `nemotron-mini:4b`), or `hybrid` (runs `local` first and escalates to Nemotron only on abstention/failure). `--dry-run` never contacts remote or Ollama APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Discovery harness & metrics](../guides/DISCOVERY_HARNESS.md) |
+| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness or local Ollama when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (rank compiler-generated bindings with a client-only `NVIDIA_API_KEY`), `ollama` (local Ollama server, default `nemotron-mini:4b`), or `hybrid` (runs `local` first and escalates only with remaining viable bindings). `--dry-run` never contacts remote or Ollama APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Discovery harness & metrics](../guides/DISCOVERY_HARNESS.md) |
 | `--progress auto\|rich\|plain\|quiet` | `auto` | Live compilation stage checklist UI on `compile`, `compiler`, and `cnr`: `auto` renders an animated TTY checklist (spinner, elapsed timings, `└─` sub-details, progress bar) and falls back to static plain-text lines on non-TTY pipes, CI, `NO_COLOR`, or `TERM=dumb`; `rich` requests animated redraws (still degrades to `plain` under `NO_COLOR` / `TERM=dumb`); `plain` emits sequential `[…]`/`[✓]`/`[-]`/`[!]`/`[✗]` lines with zero ANSI escapes or carriage returns; `quiet` suppresses progress output. Writes strictly to `stderr` so `stdout` stays clean for `--json` and pipelines. [Compilation progress](../guides/DISCOVERY_HARNESS.md#1-visual-compilation-stage-checklist---progress) |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |

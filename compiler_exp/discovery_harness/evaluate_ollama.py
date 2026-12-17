@@ -12,7 +12,7 @@ from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
 
 from openassembler import project
-from openassembler.modelfront import discovery_assistant, discovery_harness
+from openassembler.modelfront import discovery_assistant, discovery_choices, discovery_harness
 from openassembler.modelfront.discovery import discover_model
 
 from .corpus import build_corpus
@@ -21,57 +21,13 @@ from .evaluate import _aggregate_config_metrics, grade_proposal
 
 MODEL_CONTEXT = 4096
 REPLY_TOKENS = 512
-EVIDENCE_BYTES = 6800
+EVIDENCE_BYTES = discovery_choices.MAX_TASK_BYTES
 METHODS = {
     "local_policy": "trained offline policy and CPU preflight",
     "ollama_existing": "existing Ollama proposal and local contract validation",
     "ollama_compiler_harness": "same Ollama model with compact AST evidence and compiler feedback",
     "local_then_ollama": "trained offline policy, then compiler-grounded Ollama on abstention",
 }
-
-
-def compact_evidence(evidence):
-    """Keep structured observations and source fragments within a small-model prompt budget."""
-    symbols = evidence["symbols"]
-    compact = {key: evidence[key] for key in ("entrypoint_hint", "input_shapes_hint", "unresolved_gaps")
-               if evidence.get(key)}
-    for key in ("training_signals", "factories", "dataclasses", "custom_kernels", "constants"):
-        if symbols.get(key):
-            compact[key] = symbols[key]
-    compact["modules"] = [
-        {key: module[key] for key in (
-            "file", "name", "init_defaults", "forward_args", "has_fp64_init", "has_dropout",
-            "has_inplace", "returns_dict_keys", "returns_tuple_len", "is_primary_model",
-        ) if module.get(key)}
-        for module in symbols["modules"]
-    ]
-    compact["config_files"] = [
-        {"file": config["file"], "hparams": config["hparams"]}
-        for config in symbols["config_files"] if config["hparams"]
-    ]
-    compact["python_excerpts"] = snippets = {}
-
-    def serialize():
-        return json.dumps(compact, separators=(",", ":"), ensure_ascii=True)
-
-    for key in ("constants", "dataclasses", "custom_kernels", "unresolved_gaps", "modules", "config_files"):
-        if len(serialize()) <= EVIDENCE_BYTES:
-            break
-        compact.pop(key, None)
-    if len(serialize()) > EVIDENCE_BYTES:
-        return None
-
-    files = list(evidence["python_excerpts"].items())
-    for index, (path, source) in enumerate(files):
-        allowance = (EVIDENCE_BYTES - len(serialize())) // (len(files) - index)
-        lines = [line for line in source.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-        snippets[path] = "\n".join(lines)
-        while lines and len(json.dumps({path: snippets[path]}, ensure_ascii=True)) > allowance:
-            lines.pop(len(lines) // 2)
-            snippets[path] = "\n".join(lines)
-        if not lines:
-            del snippets[path]
-    return serialize()
 
 
 def summarize(method, rows):
@@ -137,13 +93,11 @@ def evaluate(cases, model, *, policy_only=False):
                     return response
 
                 def call_ollama(messages, _model):
-                    compact = compact_evidence(json.loads(messages[1]["content"]))
-                    if compact is None:
-                        raise discovery_assistant.AssistError("structured evidence exceeded the model prompt budget")
-                    messages = [messages[0], {"role": "user", "content": compact}, *messages[2:]]
+                    ids = [item["id"] for item in json.loads(messages[1]["content"])["choices"]]
+                    schema = discovery_choices.response_format(ids)["json_schema"]["schema"]
                     response = send(discovery_assistant.OLLAMA_ENDPOINT, {
                         "messages": messages, "stream": False, "think": False,
-                        "format": {"type": ["object", "null"]},
+                        "format": schema,
                         "options": {"temperature": 0, "num_ctx": MODEL_CONTEXT, "num_predict": REPLY_TOKENS},
                     })
                     try:

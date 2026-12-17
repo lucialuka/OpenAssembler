@@ -665,3 +665,20 @@ def test_build_compile_paths_optional_stage_hook_preserves_default(tmp_path):
     assert res.rc == 1
     assert ("discover", "running") in events
     assert ("discover", "failed") in events
+
+
+def test_live_checklist_does_not_scroll_above_short_terminal(monkeypatch):
+    _clear_color_env(monkeypatch)
+    monkeypatch.setenv("OPENASSEMBLER_FORCE_COLOR", "1")
+    monkeypatch.setattr(progress_mod.shutil, "get_terminal_size", lambda fallback: os.terminal_size((72, 8)))
+    tty = _FakeTTY()
+    with StageTracker(title="Compile", mode="rich", stream=tty,
+                      planned_stages=[(str(i), f"stage {i}") for i in range(20)]) as tracker:
+        for i in range(20):
+            tracker.start(str(i), detail="compiling")
+            assert tracker._rendered_lines < 8
+            tracker.done(str(i))
+        tracker.finish(success=True)
+    # Only the final frame may scroll. It retains every stage for copying.
+    final = progress_mod._strip_ansi(tty.getvalue().split("\033[J")[-1])
+    assert "stage 0" in final and "stage 19" in final

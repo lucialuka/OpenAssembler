@@ -53,74 +53,64 @@ Example TTY output:
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━──────────────────   75%  10.5s
 ```
 
-Build workers stream real-time stage updates over **local**, **SSH**, and **Modal** transports by emitting compact JSON events prefixed with `@@OA_STAGE@@` via `emit_worker_stage()` in [`openassembler/modelfront/worker.py`](../../openassembler/modelfront/worker.py). `StageTracker.handle_worker_line()` parses these incrementally (while keeping legacy `[openassembler] ...` status lines working) and records per-stage timings in `output/model-build-report.json`.
+Short terminals show a bounded live frame followed by one full checklist. Build workers stream real-time stage updates over **local**, **SSH**, and **Modal** transports by emitting compact JSON events prefixed with `@@OA_STAGE@@` via `emit_worker_stage()` in [`openassembler/modelfront/worker.py`](../../openassembler/modelfront/worker.py). `StageTracker.handle_worker_line()` parses these incrementally (while keeping legacy `[openassembler] ...` status lines working) and records per-stage timings in `output/model-build-report.json`.
 
 ---
 
 ## 2. Compiler-Grounded Discovery Harness Architecture
 
-Rather than feeding truncated raw files into an unconstrained LLM, OpenAssembler wraps both **Method 1 (offline local ML/RL policy)** and **Method 2 (NVIDIA Nemotron / Ollama CEGIS harness)** inside the same compiler-grounded pipeline:
+OpenAssembler owns the stage order. Asking a model to plan the repository would add a network
+dependency before the compiler knows whether it needs help. A fixed sequence lets complete TOML,
+observed calls, and CLI hints take the short path. It also keeps verification mandatory regardless
+of how a candidate was selected.
 
-```text
-  Unmodified ML Repository
-          │
-          ▼
-  [1] Deterministic Static Discovery (modelfront/discovery.py)
-          │  ready ──────────────────────────────────────────────────────────┐
-          │  incomplete + --discovery-assistant {local,nemotron,ollama,hybrid}│
-          ▼                                                                  │
-  [2] Pure-Stdlib AST Context Compiler (modelfront/discovery_context.py)     │
-      • Filters secrets (.env, *.pem, weights), binaries, symlinks           │
-      • Resolves constants, tuple unpacking and nested dataclass defaults    │
-      • Preserves full nested YAML/JSON/TOML trees & binds open()/yaml.load  │
-      • Filters *Loss / *Criterion / losses/*.py modules from model ranking  │
-      • Traces positional & keyword-arg model(...) call sites, FSDP/DDP,     │
-        DataLoaders, @dataclass configs, registries & custom CUDA/Py pairs   │
-      • Symbol-preserving excerpts (Head + Tail + Symbol-Span, ≤12×10 KB)    │
-          │                                                                  │
-          ├──────────────────────────────┐                                   │
-          ▼ (local / hybrid first)       ▼ (nemotron / hybrid escalation)    │
-  [3a] Method 1: Local ML/RL Policy  [3b] Method 2: NVIDIA Nemotron / Ollama │
-       (modelfront/discovery_policy.py)   • 33-field JSON contract           │
-       • 20 AST/config features           • <think> / fence / null parser    │
-       • Trained on 54 disjoint repos     • Client-only NVIDIA_API_KEY       │
-       • Abstention thresholds:               ▲                              │
-         conf < 0.62 or margin < 0.12         │ counterexample (≤3 rounds)   │
-          │                                   │                              │
-          └──────────────┬────────────────────┘                              │
-                         ▼                                                   │
-  [4] 3-Gate CEGIS Verification & Repair (modelfront/discovery_harness.py)   │
-      • Gate 1 — Static & Security: 33-field allowlist (blocks build_backend,│
-                 host, gpu, budget, rtol, atol, .. traversal, symlinks),     │
-                 verified AST factory & .cu/__global__/@kernel/.ptx symbols  │
-      • Gate 2 — Config Schema: shapes ≤ 2^28, f32/i64/bool, bounds,         │
-                 optimizer/schedule & custom_ops consistency                 │
-      • Memory Guard — Static param/RAM estimator (`OPENASSEMBLER_PREFLIGHT_MAX_PARAMS`, │
-                 default 150M params) blocks CPU OOM on multi-billion-param  │
-                 configs before subprocess launch                            │
-      • Gate 3 — Isolated CPU FX Preflight: fresh subprocess check           │
-                 (`check_training=True`; CPU eager + .cu __global__ fallback │
-                 `ok_without_nvcc` when local `nvcc` is unavailable)         │
-          │                                                                  │
-          ├──► fail → Deterministic Micro-Repair (≤4 fixes/round:            │
-          │           allow_inplace, dropout, autograd_functions, prepare,   │
-          │           output_key/index, i64/bool dtypes, i64 range clamp)    │
-          │           └─► still failing → CEGIS counterexample round         │
-          │                               or fail-closed abstention          │
-          │  verified (cached in ~/.cache/openassembler/discovery)           │
-          ▼                                                                  ▼
-  [5] Native SM80 Model Compilation (modelfront/graph.py → backend/ → runtime.py)
-      Saves output/inferred-openassembler.toml & output/model-discovery.json
-```
+1. **Identify the model locally.** The AST pass records all candidates. When an independent
+   model exists, implicit selection excludes loss modules and composed children. For a unique
+   unresolved class, `scaffolding.forward_interface` records required arguments and source lines.
+   A required list, a matched batch dataclass or a missing `forward` with only `forward_*` methods
+   is reported before a hosted call. Explicit entrypoints still select individual classes.
+2. **Build candidate contracts locally.** The context compiler resolves constructors, nested
+   configuration, typed calls, training settings and custom kernels. It keeps those values on
+   the client. For indirect calls such as `evaluate(Net, samples, mask)`, it records the ordered
+   tensor group as a possible binding. The local policy uses 20 features. It abstains below
+   confidence 0.62 or margin 0.12 and on missing shapes or unsupported while loops.
+3. **Ask one bounded question when needed.** For hosted discovery the client offers at most
+   eight distinct, statically valid bindings. The user message is capped at 4,096 ASCII bytes
+   including feedback. It contains IDs, short identifiers, tensor shapes and types, and relevant
+   input layer dimensions. Raw source, config trees, paths, constructor arguments and compiler
+   logs stay local. A missing menu ends discovery without credentials or a provider call.
+4. **Check the selection.** Nemotron gets a strict JSON Schema with only `ranked_ids`. The
+   client independently requires one JSON object, distinct offered integer IDs, and at most
+   three choices. For example, `{"ranked_ids":[2,0]}` asks the compiler to try 2 then 0.
+   `{"ranked_ids":[]}` abstains. Fences, commentary, duplicate keys, Booleans, invented IDs
+   and extra fields are rejected. The hosted model cannot set compiler actions or change policy.
+5. **Verify locally.** A selected contract must pass path and symbol checks, the model schema,
+   the parameter budget and CPU preflight. There are up to four local repair passes per binding.
+   Failed bindings are removed. Another round receives only the remaining options and fixed
+   failure codes. Invalid replies can be retried without echoing their contents. There are at most
+   three hosted binding checks across rounds. A memory guard, timeout or missing PyTorch stops
+   verification. Cache hits recheck static constraints and the memory budget. CPU preflight
+   runs repository code in a subprocess, so use trusted repositories.
+6. **Compile and verify.** Successful discovery supplies a contract to the existing FX, native
+   code generation and A100 path. Local FX success covers capture. Only `compile --verify`
+   checks hardware numerics. When local nvcc is unavailable, `ok_without_nvcc` covers eager
+   execution and static CUDA symbols only. Native worker checks still apply.
+
+The hosted request uses temperature zero, disabled thinking and a 96-token reply limit.
+A transient HTTP status can cause one transport retry. The model's ranking can still vary
+between cold runs. A verified cache hit reuses the selected contract. Inspect
+`model_discovery.assistance` for `provider_rounds`, `bindings_checked`, `selected_id`,
+`repairs`, `gates` and `cache_hit` where applicable. A provider round can include a transport
+retry. Failed inspections include `assistance_error_code` and `assistance_metrics`.
 
 ### Selecting a Provider Mode
 
 | Mode | Offline? | API key needed? | How it works |
 |---|---|---|---|
-| `--discovery-assistant local` | **Yes** | No | Method 1 calibrated linear/sigmoid policy (`discovery_policy.json`) + Gates 1–3 + micro-repair; fails closed on low confidence, ambiguity, missing shapes, or memory limit |
+| `--discovery-assistant local` | **Yes** | No | Calibrated linear/sigmoid policy (`discovery_policy.json`) + Gates 1–3 + micro-repair; fails closed on low confidence, ambiguity, missing shapes, or memory limit |
 | `--discovery-assistant ollama` | **Yes** (localhost) | No | Connects directly to the Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default `nemotron-mini:4b`). Validates structured proposals locally (one retry, bypasses HTTP proxies, skipped on `--dry-run`) |
-| `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (env or standalone `.env`, client-only) | Method 2 3-round CEGIS loop targeting NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
-| `--discovery-assistant hybrid` | Escalates only when needed | Optional `NVIDIA_API_KEY` | Runs `local` first (`0` API calls when verified); escalates to `nemotron` only on abstention/failure (`--dry-run` stays offline) |
+| `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (env or standalone `.env`, client-only) | Rank compiler-provided bindings with NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
+| `--discovery-assistant hybrid` | Escalates only when needed | Optional `NVIDIA_API_KEY` | Runs `local` first (`0` API calls when verified); escalates to `nemotron` only if viable bindings remain (`--dry-run` stays offline) |
 
 ```bash
 # Offline ML/RL policy + 3-gate CPU FX verification (zero network calls)
@@ -155,6 +145,29 @@ Method 1 ([`compiler_exp/discovery_harness/train_policy.py`](../../compiler_exp/
 
 > [!IMPORTANT]
 > Per [DEVELOPMENT.md](../architecture/DEVELOPMENT.md#rules-for-claims), offline local CPU FX verification, `ok_without_nvcc` CPU eager + static `.cu` checks (macOS without `nvcc`), deterministic simulated LLM profiles (`SimulatedNemotronOracle`), live on-device Ollama runs, and live Modal A100 builds are labeled separately below. See [BENCHMARKS.md](../research/BENCHMARKS.md) for the complete tabular summary.
+
+### Current binding protocol
+
+A [read-only audit](../../compiler_exp/discovery_harness/bindings-audit.json) ran the static
+and hybrid paths on cases 06–17. Cases 11–17 were available locally. Reproduce with
+`python compiler_exp/discovery_harness/audit_bindings.py /path/to/testcases`. The callback
+records requests and would abstain. All 12 cases identified the primary class, made zero
+requests and stopped before a worker. None completed whole-model compilation.
+
+| Cases | What still blocks the whole model |
+|---|---|
+| 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
+| 07 | Required per-example point lists and dynamic scatter |
+| 08 | No exact fixed batch and chain length for the five required tensors, plus unsupported distance computation |
+| 09 | The application exposes `forward_flow` without `forward` |
+| 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
+| 11–17 | Batch records with named fields, including irregular and complex-valued inputs in some cases |
+
+A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
+a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took
+5.16 seconds in one run. Native Modal A100-SXM4-40GB verification passed 3/3 checks.
+This measures a small example. The following historical experiments used an earlier
+whole-contract prompt and different fixtures.
 
 ### 4A. Held-Out 21-Repository Gap G55 Ablation ([`compiler_exp/discovery_harness/README.md`](../../compiler_exp/discovery_harness/README.md))
 
