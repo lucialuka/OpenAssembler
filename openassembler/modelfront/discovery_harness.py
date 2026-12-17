@@ -1204,14 +1204,14 @@ def discover_with_harness(
             raise err_obj
 
     # Nemotron CEGIS phase (provider == "nemotron" or hybrid escalation)
-    key = os.environ.get("NVIDIA_API_KEY")
+    key = da.resolve_nvidia_api_key(root)
     if not key and call_fn is None:
         if provider == "hybrid":
             raise da.AssistError(
                 f"local discovery did not resolve the model ({local_err}); "
-                "set NVIDIA_API_KEY to enable Nemotron fallback in --discovery-assistant hybrid"
+                "set NVIDIA_API_KEY (or add it to .env) to enable Nemotron fallback in --discovery-assistant hybrid"
             )
-        raise da.AssistError("set NVIDIA_API_KEY to use --discovery-assistant nemotron")
+        raise da.AssistError("set NVIDIA_API_KEY (or add it to .env) to use --discovery-assistant nemotron")
 
     evidence = {
         "entrypoint_hint": entrypoint,

@@ -91,13 +91,13 @@ Rather than feeding truncated raw files into an unconstrained LLM, OpenAssembler
 |---|---|---|---|
 | `--discovery-assistant local` | **Yes** | No | Method 1 calibrated linear/sigmoid policy (`discovery_policy.json`) + Gates 1–3 + micro-repair; fails closed on low confidence, ambiguity, missing shapes, or memory limit |
 | `--discovery-assistant ollama` | **Yes** (localhost) | No | Connects directly to the Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default `nemotron-mini:4b`). Validates structured proposals locally and can retry once. The request bypasses system HTTP proxies and is skipped on `--dry-run`. |
-| `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (client-only) | Method 2 3-round CEGIS loop targeting NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
+| `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (env or standalone `.env`, client-only) | Method 2 3-round CEGIS loop targeting NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
 | `--discovery-assistant hybrid` | Escalates only when needed | Optional `NVIDIA_API_KEY` | Runs `local` first (`0` API calls when verified); escalates to `nemotron` only on abstention/failure (`--dry-run` stays offline) |
 
 If Nemotron returns an incomplete JSON contract, the compiler spends one
 of its configured rounds asking for a complete response. It omits the
 incomplete text from the next request. Any recovered contract still passes
-the same validation and CPU FX preflight.
+the same validation and CPU FX preflight. Store `NVIDIA_API_KEY=...` either in your shell environment or in a standalone gitignored `.env` file (`chmod 600 .env`) in the repository or checkout root (`OPENASSEMBLER_ENV_FILE` overrides its path); OpenAssembler reads it strictly on the client without exporting it to worker subprocesses and never includes `.env` in discovery excerpts or uploads.
 
 See [COMMANDS.md](COMMANDS.md) for all flags (`OPENASSEMBLER_DISCOVERY_CACHE`, `OPENASSEMBLER_DISCOVERY_ROUNDS`, `OPENASSEMBLER_PREFLIGHT_MAX_PARAMS`) and [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md#assisted-model-discovery) for day-to-day CLI recipes.
 

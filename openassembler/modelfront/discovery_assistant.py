@@ -6,6 +6,7 @@ import inspect
 import json
 import math
 import os
+from pathlib import Path
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
@@ -18,6 +19,70 @@ DEFAULT_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b'
 OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/api/chat'
 DEFAULT_OLLAMA_MODEL = 'nemotron-mini:4b'
 ASSISTANTS = ('local', 'nemotron', 'ollama', 'hybrid')
+
+
+def _read_dotenv_var(path: Path, name: str) -> str | None:
+    """Safely read one key from a regular standalone .env file (never directories or symlinks)."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024:
+            return None
+        text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[7:].strip()
+        if '=' not in line:
+            continue
+        k, _, v = line.partition('=')
+        if k.strip() != name:
+            continue
+        val = v.strip()
+        if val and val[0] in ('"', "'"):
+            q = val[0]
+            end_q = val.find(q, 1)
+            val = (val[1:end_q] if end_q != -1 else val[1:]).strip()
+        elif ' #' in val:
+            val = val.split(' #', 1)[0].strip()
+        if val:
+            return val
+    return None
+
+
+def resolve_nvidia_api_key(root: Path | None = None) -> str | None:
+    """Resolve client-only NVIDIA_API_KEY from env vars or standalone .env files."""
+    env_val = (os.environ.get('NVIDIA_API_KEY') or '').strip()
+    if env_val:
+        return env_val
+
+    candidates: list[Path] = []
+    explicit = os.environ.get('OPENASSEMBLER_ENV_FILE')
+    if explicit is not None:
+        if not explicit.strip():
+            return None
+        candidates.append(Path(explicit).expanduser())
+    else:
+        if root is not None:
+            candidates.append(Path(root) / '.env')
+        candidates.append(Path.cwd() / '.env')
+        candidates.append(Path(__file__).resolve().parents[2] / '.env')
+
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            key_path = str(cand.resolve(strict=False))
+        except OSError:
+            key_path = str(cand)
+        if key_path in seen:
+            continue
+        seen.add(key_path)
+        found = _read_dotenv_var(cand, 'NVIDIA_API_KEY')
+        if found:
+            return found
+    return None
 _FIELDS = {'entrypoint', 'factory', 'input_shapes', 'input_dtypes', 'input_ranges',
            'factory_args', 'factory_kwargs', 'input_refs'}
 _INSTRUCTIONS = (
@@ -343,9 +408,9 @@ def _assist_ollama_or_baseline(root, files, report, *, entrypoint=None, input_sh
                                input_dtypes=None, assistant='ollama', explicit_constructor=False,
                                progress=None, baseline=False):
     local = assistant == 'ollama'
-    key = os.environ.get('NVIDIA_API_KEY') if not local else None
+    key = resolve_nvidia_api_key(root) if not local else None
     if not local and not key:
-        raise AssistError('set NVIDIA_API_KEY to use --discovery-assistant nemotron')
+        raise AssistError('set NVIDIA_API_KEY (or add it to .env) to use --discovery-assistant nemotron')
     model = os.environ.get('OPENASSEMBLER_OLLAMA_MODEL' if local else 'OPENASSEMBLER_NEMOTRON_MODEL',
                            DEFAULT_OLLAMA_MODEL if local else DEFAULT_MODEL)
     started = time.perf_counter()

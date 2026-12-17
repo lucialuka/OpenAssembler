@@ -6,11 +6,13 @@ Users install with Homebrew ([GETTING_STARTED.md](GETTING_STARTED.md)). For work
 on this checkout:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -e . pytest
+python3 -m venv .venv   # or: uv venv .venv
+.venv/bin/pip install -e . pytest   # or: uv pip install --python .venv/bin/python -e . pytest torch numpy pyyaml
 env/fetch_cuda.sh                 # downloads CUDA 12.8 tools and checks hashes
 env/cuda.sh ptxas --version       # on macOS this runs inside Colima (colima start)
 ```
+
+Keep `.venv/` as the working virtual environment and reserve `.env` strictly as a standalone gitignored secret file (`chmod 600 .env`, e.g. `NVIDIA_API_KEY=...`) rather than a virtualenv directory.
 
 On Linux the wrapper also uses a toolkit on `PATH` or `OPENASSEMBLER_CUDA_HOME`.
 Model tests need CPU PyTorch in the same environment (the GPU worker pins

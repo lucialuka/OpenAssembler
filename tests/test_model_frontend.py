@@ -418,6 +418,7 @@ def test_compile_discovery_assistant_local_and_hybrid_on_testcases(
 
     pytest.importorskip('torch')
     monkeypatch.delenv('NVIDIA_API_KEY', raising=False)
+    monkeypatch.setenv('OPENASSEMBLER_ENV_FILE', '')
     monkeypatch.setenv('OPENASSEMBLER_DISCOVERY_CACHE', '0')
 
     src_case = Path(__file__).resolve().parent.parent / 'testcases' / case_name
@@ -473,6 +474,7 @@ def test_compile_custom_ops_detail_shown_in_validate_stage(tmp_path, monkeypatch
 
     pytest.importorskip('torch')
     monkeypatch.delenv('NVIDIA_API_KEY', raising=False)
+    monkeypatch.setenv('OPENASSEMBLER_ENV_FILE', '')
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('TERM', 'xterm-256color')
     monkeypatch.setenv('OPENASSEMBLER_DISCOVERY_CACHE', '0')

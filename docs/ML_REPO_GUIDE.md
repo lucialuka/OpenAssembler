@@ -114,8 +114,9 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
   excerpts from the client to NVIDIA Nemotron (`nvidia/nemotron-3.5-lightning-30b-a3b` by default;
   override via `OPENASSEMBLER_NEMOTRON_MODEL`,
   [NVIDIA API reference](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer))
-  inside the 3-gate micro-repair + 3-round CEGIS loop. `NVIDIA_API_KEY` stays strictly on the
-  client (stripped from worker environments) and is never used during `--dry-run`.
+  inside the 3-gate micro-repair + 3-round CEGIS loop. `NVIDIA_API_KEY` can be set in your shell or
+  stored in a standalone gitignored `.env` file (`chmod 600 .env`); it stays strictly on the client
+  (never injected into worker subprocess environments or uploaded) and is never used during `--dry-run`.
 - **`hybrid`:** Runs `local` first and escalates to `nemotron` only when the local policy abstains
   or fails verification—cutting simulated API calls by **63.0%** (`27 → 10`) while matching
   `17/17` full-contract recovery (`--dry-run` stays offline-only).

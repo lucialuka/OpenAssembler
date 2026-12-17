@@ -360,10 +360,12 @@ def test_hybrid_escalates_to_nemotron_when_local_abstains(tmp_path, monkeypatch)
 
     # Without NVIDIA_API_KEY, hybrid raises clear actionable error
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setenv("OPENASSEMBLER_ENV_FILE", "")
     with pytest.raises(AssistError, match="NVIDIA_API_KEY"):
         discover_with_harness(repo, files, base, provider="hybrid", use_local_preflight=True)
 
     # With NVIDIA_API_KEY, hybrid escalates to Nemotron and verifies through Gate 3
+    monkeypatch.delenv("OPENASSEMBLER_ENV_FILE", raising=False)
     monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
     monkeypatch.setattr(
         discovery_assistant, "urlopen",
@@ -636,3 +638,52 @@ def test_cuda_extension_wrapper_pairing_with_guarded_import_and_comments(tmp_pat
     assert pairs[0]["cuda_file"] == "kernels/custom_scan.cu"
     assert "custom_scan_fwd_kernel" in pairs[0]["cuda_kernels"]
     assert pairs[0]["has_extern_c"] is False
+
+
+def test_dotenv_file_provides_nvidia_api_key_client_only(tmp_path, monkeypatch):
+    import os
+
+    repo = (tmp_path / "dotenv_repo").resolve()
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        "import torch\nfrom torch import nn\n"
+        "class M(nn.Module):\n"
+        "    def __init__(self): super().__init__(); self.fc = nn.Linear(4, 2)\n"
+        "    def forward(self, x): return self.fc(x)\n",
+        encoding="utf-8",
+    )
+    files = [repo / "model.py"]
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.delenv("OPENASSEMBLER_ENV_FILE", raising=False)
+    monkeypatch.chdir(repo)
+
+    # 1. Empty NVIDIA_API_KEY= placeholder in .env must count as unset
+    dotenv = repo / ".env"
+    dotenv.write_text("# comment\nNVIDIA_API_KEY=\n", encoding="utf-8")
+    assert discovery_assistant.resolve_nvidia_api_key(repo) is None
+
+    # 2. Populated .env key resolves client-side without mutating os.environ or prompts
+    dotenv.write_text('export NVIDIA_API_KEY="dotenv-secret-key" # inline\n', encoding="utf-8")
+    seen_auth = []
+
+    def fake_urlopen(req, timeout):
+        seen_auth.append(req.headers.get("Authorization"))
+        return _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "M", "input_shapes": [[2, 4]]}')
+
+    monkeypatch.setattr(discovery_assistant, "urlopen", fake_urlopen)
+    res = discover_with_harness(repo, files, {}, provider="nemotron", use_local_preflight=True, use_cache=False)
+    assert res["ready"] is True
+    assert seen_auth == ["Bearer dotenv-secret-key"]
+    assert "NVIDIA_API_KEY" not in os.environ
+
+    # 3. Symlink or directory named .env is ignored safely
+    sym_env = tmp_path / "sym.env"
+    sym_env.symlink_to(dotenv)
+    monkeypatch.setenv("OPENASSEMBLER_ENV_FILE", str(sym_env))
+    assert discovery_assistant.resolve_nvidia_api_key(repo) is None
+
+    dir_env = tmp_path / "dir_env"
+    dir_env.mkdir()
+    monkeypatch.setenv("OPENASSEMBLER_ENV_FILE", str(dir_env))
+    assert discovery_assistant.resolve_nvidia_api_key(repo) is None
