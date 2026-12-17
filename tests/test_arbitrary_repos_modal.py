@@ -93,6 +93,35 @@ example_inputs = (torch.randn(3, 8193), torch.zeros(3, 8193, dtype=torch.bool))
         assert len(report["checks"]) == report["iterations"] * 3
 
 
+def test_zero_toml_grouped_decode_appends_cache_on_a100(tmp_path):
+    repo = tmp_path / "cached_decode"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        """import torch
+from torch.nn.functional import scaled_dot_product_attention
+
+class CachedDecoder(torch.nn.Module):
+    def forward(self, query, past_key, past_value, new_key, new_value, mask):
+        key = torch.cat((past_key, new_key), dim=-2)
+        value = torch.cat((past_value, new_value), dim=-2)
+        result = scaled_dot_product_attention(query, key, value, attn_mask=mask, enable_gqa=True)
+        return result, key, value
+
+example_inputs = (torch.randn(1, 8, 1, 64), torch.randn(1, 2, 256, 64),
+                  torch.randn(1, 2, 256, 32), torch.randn(1, 2, 1, 64),
+                  torch.randn(1, 2, 1, 32), torch.ones(1, 1, 1, 257, dtype=torch.bool))
+"""
+    )
+    out = tmp_path / "output"
+    _assert_zero_toml_a100_roundtrip(repo, out)
+    plan = json.loads((out / "plan.json").read_text())
+    ops = [step["kernel"] for step in plan["steps"]]
+    assert plan["inference_only"] and "backward" not in plan
+    assert "decode_attention_partials" in ops and "decode_attention_merge" in ops
+    assert "masked_softmax" not in ops and "bmm" not in ops
+    assert plan["buffers"][plan["outputs"][1]]["shape"] == [1, 2, 257, 64]
+
+
 def test_dataloader_clip_grad_norm_zero_toml_a100(tmp_path):
     repo = tmp_path / "dl_trainer"
     repo.mkdir()

@@ -1263,3 +1263,76 @@ operator-level numerical results. [Bundle audit](../../../tools/model_operator_e
 PYTHONPATH=. python -m tools.model_operator_evidence \
   path/to/repo/output path/to/another/output --out /tmp/oa-operators.json
 ```
+
+## Fused short-query attention
+
+Native FP32 decode attention uses one launch for short caches and two for
+longer caches. Each block computes the scores and probabilities for up to
+64 keys, then writes either the final output or a weighted sum and its two
+normalization statistics. The merge rescales each tile to the row maximum
+before accumulating. This keeps the softmax stable and preserves a zero
+output for fully masked rows. Grouped-query heads read the original compact
+key and value buffers.
+
+The operator benchmark compares resident inputs on NVIDIA A100-SXM4-40GB.
+It uses paired CUDA graph replay and compares the tuned kernel with
+OpenAssembler's materialized forward, PyTorch 2.7.1, Inductor, and the fastest
+of three direct IEEE FP32 Triton tile sizes. All outputs passed the same
+independent PyTorch CPU comparison. Values below are medians in microseconds.
+
+| Batch × query heads × KV heads | Queries × keys | QK / V width | Mask | Materialized OA | Fused OA | PyTorch | Inductor | Direct Triton |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `1 × 8 × 2` | `1 × 33` | `64 / 64` | None | 22.02 | 7.81 | 26.88 | 18.56 | 5.12 |
+| `1 × 8 × 2` | `1 × 257` | `64 / 64` | None | 44.54 | 13.31 | 31.87 | 23.30 | 7.17 |
+| `1 × 8 × 2` | `1 × 2048` | `64 / 64` | None | 234.50 | 15.23 | 63.36 | 47.87 | 10.50 |
+| `1 × 8 × 2` | `1 × 8192` | `64 / 64` | None | 931.71 | 31.23 | 133.12 | 113.54 | 17.02 |
+| `4 × 16 × 4` | `1 × 2049` | `64 / 64` | None | 850.43 | 41.73 | 237.82 | 227.58 | 24.45 |
+| `1 × 32 × 8` | `1 × 4097` | `128 / 128` | None | 1626.62 | 138.50 | 419.97 | 412.93 | 54.78 |
+| `2 × 8 × 2` | `3 × 257` | `40 / 32` | Boolean | 51.71 | 14.98 | 49.66 | 27.39 | 7.94 |
+| `1 × 4 × 2` | `4 × 1025` | `64 / 96` | Additive | 113.92 | 16.77 | 71.81 | 44.93 | 12.54 |
+| `1 × 8 × 2` | `1 × 4097` | `64 / 64` | Causal | 493.18 | 2.69 | 103.30 | 80.51 | 4.99 |
+
+The last row uses PyTorch's upper-left causal mask. A single query sees only
+the first value, so the compiler emits a direct copy with grouped-head
+addressing. The unmasked rows exercise the whole cache. The wider 128-feature
+case still spends substantial time scanning and combining the values.
+
+For `1 × 8 × 2` heads and 8,192 cached tokens, the sum of logical forward
+temporaries dropped from 48.75 MiB to 264 KiB. The old forward produced
+expanded keys and values, transposed keys, scores, scaled scores, and
+probabilities. The fused forward produces tile statistics. These counts
+sum intermediate tensor sizes once per allocation root and exclude the
+model's inputs and outputs. [Timings, error bounds and workspace sizes](decode-attention-results.json)
+
+The cached decode benchmark includes both cache appends, attention, and the
+return of the updated caches. Every implementation returned bitwise-identical
+key and value caches, plus attention outputs within the FP32 tolerances.
+The Boolean row exercises a fully masked query. The timings are median
+microseconds per complete step on A100-SXM4-40GB.
+
+| Batch × query heads × KV heads | Cached keys after append | Mask | Materialized OA | Fused OA | PyTorch | Inductor | Direct Triton |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `1 × 8 × 2` | 257 | Boolean | 51.33 | 19.20 | 46.98 | 27.65 | 13.18 |
+| `1 × 8 × 2` | 2,048 | None | 247.17 | 24.58 | 72.96 | 53.50 | 18.94 |
+| `1 × 8 × 2` | 8,192 | None | 974.46 | 54.27 | 151.04 | 126.08 | 34.69 |
+| `4 × 16 × 4` | 2,049 | None | 894.34 | 90.50 | 271.49 | 248.45 | 56.83 |
+
+The zero-TOML cached decoder passed nine CPU-reference checks during build
+and nine during replay. The audit matched two `concat` launches and both
+fused attention phases to their native artifacts on each of three iterations.
+Memcheck, Racecheck and Synccheck each passed 16 operator cases with two
+forwards per case. The cases include equal and grouped heads, shifted input
+allocations, odd value widths, partial tiles and workspace reuse.
+All 23 zero-TOML tests in the A100 repository suite passed on Modal.
+[Cache-step samples, verification and sanitizer results](decode-attention-results.json)
+
+On an A100 with CUDA, PyTorch, Inductor, and Triton available, run the operator
+comparison or include the cache append and both returned cache tensors in
+each timed step.
+
+```bash
+PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_decode_attention \
+  --inductor --triton --out /tmp/oa-decode-attention.json
+PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_decode_attention \
+  --cache-step --inductor --triton --out /tmp/oa-cache-step.json
+```

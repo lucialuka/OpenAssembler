@@ -239,12 +239,15 @@ def _specialize_selected_linear_backward(backward, specs, shortlist_operands):
     backward["steps"] = kept[::-1]
 
 
-def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool = False) -> dict:
+def optimize_plan(plan: dict, *, storage_views: bool = True, reuse_storage: bool = False,
+                  inference: bool = False) -> dict:
     result = copy.deepcopy(plan)
     if result.get('aliases') or result.get('storage'):
         raise ValueError('optimize a captured plan before introducing storage metadata')
     _fuse_selected_linear(result)
-    from .optimization_attention import compact_attention_products
+    from .optimization_attention import compact_attention_products, fuse_decode_attention
+    if inference:
+        fuse_decode_attention(result)
     compact_attention_products(result)
     from .kernels_mse import parallel_mse_output
     loss_output = parallel_mse_output(result, result.get("buffers", {}))

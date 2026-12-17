@@ -55,6 +55,36 @@ def _philox_dropout_mask(count, p, seed, op_salt, rng_step, torch):
     return u >= float(p)
 
 
+def _decode_attention(torch, operands, attrs, partial):
+    query, key, value, *mask = operands
+    rows, depth = query.shape[-2:]
+    keys, values = value.shape[-2:]
+    q = query.reshape(-1, rows, depth)
+    k = key.reshape(-1, keys, depth).repeat_interleave(attrs["repeat"], dim=0)
+    v = value.reshape(-1, keys, values).repeat_interleave(attrs["repeat"], dim=0)
+    scores = (q @ k.transpose(-1, -2)) * attrs["scale"]
+    if mask:
+        scored = scores.reshape(*query.shape[:-1], keys)
+        scores = (scored.masked_fill(~mask[0], float("-inf")) if mask[0].dtype == torch.bool
+                  else scored + mask[0]).reshape_as(scores)
+    elif attrs["causal"]:
+        scores = scores.masked_fill(torch.arange(keys) > torch.arange(rows)[:, None], float("-inf"))
+    if not partial:
+        return torch.softmax(scores, -1).nan_to_num(nan=0.0) @ v
+    from .kernels_decode_attention import TILE_KEYS, decode_tile_count
+
+    tiles = decode_tile_count(rows, keys, attrs["causal"])
+    padded = tiles * TILE_KEYS
+    scores = torch.nn.functional.pad(scores[..., :padded], (0, max(0, padded - keys)), value=float("-inf"))
+    v = torch.nn.functional.pad(v[:, :padded], (0, 0, 0, max(0, padded - keys)))
+    score_tiles = scores.reshape(-1, rows, tiles, TILE_KEYS)
+    maximum = score_tiles.amax(dim=-1, keepdim=True)
+    weights = (score_tiles - maximum).exp().nan_to_num(nan=0.0)
+    denom = weights.sum(dim=-1, keepdim=True)
+    numerator = (weights.transpose(1, 2) @ v.reshape(-1, tiles, TILE_KEYS, values)).transpose(1, 2)
+    return torch.cat((maximum, denom, numerator), dim=-1).reshape(-1, tiles, values + 2)
+
+
 class CPUReference:
     def __init__(self, plan, weights):
         self.torch = _torch()
@@ -211,6 +241,14 @@ class CPUReference:
                         result = result.tril()
                 else:
                     result = self._matrix(xs[0], right)
+            elif op in ("decode_attention", "decode_attention_partials"):
+                result = _decode_attention(torch, xs, attrs, op == "decode_attention_partials")
+            elif op == "decode_attention_merge":
+                maximum, denom, numerator = xs[0].split((1, 1, xs[0].shape[-1] - 2), dim=-1)
+                scale = (maximum - maximum.amax(dim=1, keepdim=True)).exp().nan_to_num(nan=0.0)
+                length = (denom * scale).sum(dim=1)
+                combined = (numerator * scale).sum(dim=1)
+                result = torch.where(length > 0, combined / length, 0).reshape(dims)
             elif op == "bmm_dx":
                 result = self._matrix(xs[0], xs[1].transpose(-2, -1))
             elif op == "bmm_dw":

@@ -1039,6 +1039,8 @@ class Runtime:
             return self._train_step(inputs, target, lr)
 
     def _train_step(self, inputs, target, lr=None):
+        if self.plan.get("inference_only"):
+            raise ValueError("native model bundle was compiled for inference")
         if lr is not None:
             from .kernels import _float
             if type(lr) not in (int,float) or not math.isfinite(lr) or lr<0:

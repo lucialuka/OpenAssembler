@@ -186,6 +186,27 @@ tie. If a NaN reaches a reduction, the first NaN wins. A training graph can
 use the selected indices to update an embedding table. Gradients stop at the
 index selection. [Index reduction verification and A100 timings](../exp/triton_parity/a100_review/README.md#fp32-index-reductions)
 
+### Fused attention for short queries
+
+An inference build can fuse `torch.nn.functional.scaled_dot_product_attention`
+when each head has one to four query rows. The kernel accepts contiguous FP32
+rank-three or rank-four tensors, grouped-query heads, key widths from 8 to 128
+in multiples of 8, value widths up to 128, and up to 32,768 keys for an
+unmasked or explicitly masked cache. It supports broadcast Boolean and FP32
+additive masks, custom scale, and causal attention with dropout disabled.
+Fully masked rows return zero.
+
+Each block keeps the scores for its section of the cache in shared memory.
+For a long cache, a second kernel combines the per-section maximum, sum of
+exponentials, and weighted value sum. The forward stores these tile
+statistics and reads the grouped keys and values directly from the cache.
+Use a training build when you need backward and optimizer execution.
+
+`is_causal=True` follows PyTorch's upper-left mask. With one query row this
+admits the first key. A cached decoder that reads all available past tokens
+can pass its populated cache directly. A decoder with additional visibility
+rules can supply a Boolean or additive mask for those positions. [Decode benchmarks and verification](../exp/triton_parity/a100_review/README.md#fused-short-query-attention)
+
 For large gather gradients with matching non-gather dimensions, the compiler
 can keep independent FP32 sums in shared memory. Last-axis gathers can use one
 block per row. When there are at least 32 rows, at least 8,192 columns and four

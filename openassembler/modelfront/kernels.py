@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    from .kernels_decode_attention import DECODE_OPS, emit_decode_attention
+    if op in DECODE_OPS:
+        return emit_decode_attention(op, inputs, output, attrs)
     from .kernels_arg_extreme import ARG_EXTREME_OPS, emit_arg_extreme
     if op in ARG_EXTREME_OPS:
         return emit_arg_extreme(op, inputs, output, attrs)
@@ -335,6 +338,12 @@ def prepare(plan):
     """Return validated executable steps and unique kernel contracts, including training helpers."""
     if plan.get("schema") != 1 or plan.get("arch","sm_80") != "sm_80":
         raise ValueError("unsupported native model plan schema")
+    from .kernels_decode_attention import DECODE_OPS
+    inference_only = plan.get("inference_only", False)
+    if type(inference_only) is not bool or inference_only and (plan.get("backward") or plan.get("training")):
+        raise ValueError("invalid inference-only model plan")
+    if not inference_only and any(step.get("kernel") in DECODE_OPS for step in plan.get("steps", [])):
+        raise ValueError("fused decode attention requires an inference-only plan")
     specs = tensor_specs(plan)
     from .optimization import validate_aliases, validate_storage
     expected_domains=[]

@@ -34,6 +34,101 @@ def _compact_operand(name, producers, specs):
     return compact, right[-3], (name, expanded, broad_name, singleton)
 
 
+def _decode_operands(product, producers, specs):
+    """Match the complete SDPA expression emitted by graph capture."""
+    from .kernels_decode_attention import decode_geometry
+
+    weights, value = product["inputs"]
+    probabilities = _view_input(producers.get(weights))
+    softmax = producers.get(probabilities)
+    if not softmax or softmax["kernel"] != "masked_softmax" or set(softmax["attrs"]) != {"causal"}:
+        return None
+    scored, *mask = softmax["inputs"]
+    scores_with_mask = scored
+    add = producers.get(scored)
+    if not mask and add and add["kernel"] == "broadcast_add" and not add["attrs"]:
+        scored, mask_name = add["inputs"]
+        mask = [mask_name]
+    scaled = _view_input(producers.get(scored))
+    scale = producers.get(scaled)
+    if not scale or scale["kernel"] != "mul" or set(scale["attrs"]) != {"scalar"}:
+        return None
+    scores, = scale["inputs"]
+    dot = producers.get(scores)
+    if not dot or dot["kernel"] != "bmm":
+        return None
+    flat_query, transpose_name = dot["inputs"]
+    query = _view_input(producers.get(flat_query))
+    transpose = producers.get(transpose_name)
+    if query is None or not transpose or transpose["kernel"] != "permute" or transpose["attrs"] != {"axes": [0, 2, 1]}:
+        return None
+    key, = transpose["inputs"]
+    operands, expanded = [query], []
+    repeats = []
+    for name in (key, value):
+        compact, repeat, dead = _compact_operand(name, producers, specs)
+        if repeat == 1:
+            parent = _view_input(producers.get(name))
+            if parent is not None:
+                compact, dead = parent, (name,)
+        operands.append(compact)
+        repeats.append(repeat)
+        expanded.extend(dead)
+    if repeats[0] != repeats[1]:
+        return None
+    causal = softmax["attrs"]["causal"]
+    geometry = decode_geometry(*(specs[name]["shape"] for name in operands), repeats[0], causal)
+    if not geometry or any(specs[name].get("dtype", "f32") != "f32" for name in operands):
+        return None
+    heads, rows, _, keys, values, tiles = geometry
+    if specs[product["output"]]["shape"] != [heads, rows, values] or specs[scored]["shape"] != [
+            *specs[query]["shape"][:-1], keys]:
+        return None
+    if mask and (causal or specs[mask[0]].get("dtype", "f32") not in ("f32", "bool")):
+        return None
+    dead = {weights, probabilities, scored, scores_with_mask, scaled, scores, flat_query, transpose_name, *expanded}
+    attrs = {"repeat": repeats[0], "causal": causal, "scale": scale["attrs"]["scalar"]}
+    return [*operands, *mask], attrs, dead, heads * rows, values, tiles
+
+
+def fuse_decode_attention(plan):
+    """Fuse inference SDPA with short queries and retire the unused derivative graph."""
+    if plan.get("math", "fp32") != "fp32" or "training" in plan:
+        return
+    steps = plan.get("steps", [])
+    specs = plan.get("buffers", {})
+    producers = {step["output"]: step for step in steps}
+    obsolete, rewritten = set(), []
+    for step in steps:
+        match = _decode_operands(step, producers, specs) if step["kernel"] == "bmm" else None
+        if match is None:
+            rewritten.append(step)
+            continue
+        inputs, attrs, dead, fibers, values, tiles = match
+        output = step["output"]
+        if tiles == 1:
+            rewritten.append({**step, "kernel": "decode_attention", "inputs": inputs, "attrs": attrs})
+        else:
+            partials = f"{output}_decode_tiles"
+            while partials in specs:
+                partials += "_"
+            specs[partials] = {"shape": [fibers, tiles, values + 2], "dtype": "f32"}
+            rewritten += [{"kernel": "decode_attention_partials", "inputs": inputs, "output": partials, "attrs": attrs},
+                          {**step, "kernel": "decode_attention_merge", "inputs": [partials], "attrs": {}}]
+        obsolete.update(dead)
+    if not obsolete:
+        return
+    plan["steps"] = rewritten
+    backward = plan.pop("backward", {})
+    derivative_values = {step["output"] for step in backward.get("steps", [])}
+    derivative_values.update(backward.get("seed_grads", {}).values())
+    for name in derivative_values:
+        specs.pop(name, None)
+    plan["inference_only"] = True
+    exposed = set(plan.get("outputs", [])) | set(plan.get("state_updates", {}).values())
+    _defer_attention_operands(plan, obsolete, exposed, [])
+
+
 def compact_attention_products(plan):
     if plan.get("math", "fp32") not in ("fp32", TF32X3_MATH):
         return
