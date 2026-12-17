@@ -344,6 +344,8 @@ def prepare(plan):
         raise ValueError("invalid inference-only model plan")
     if not inference_only and any(step.get("kernel") in DECODE_OPS for step in plan.get("steps", [])):
         raise ValueError("fused decode attention requires an inference-only plan")
+    if plan.get("math", "fp32") != "fp32" and any(step.get("kernel") == "bmm_tiny" for step in plan.get("steps", [])):
+        raise ValueError("tiny BMM requires FP32 matrix math")
     specs = tensor_specs(plan)
     from .optimization import validate_aliases, validate_storage
     expected_domains=[]

@@ -404,7 +404,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.gather: "gather",
         torch.index_select: "index_select",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
-        operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm",
+        operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm", torch.einsum: "einsum",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
         functional.conv2d: "conv2d",
         functional.conv_transpose1d: "conv_transpose1d", functional.conv_transpose2d: "conv_transpose2d",
@@ -1825,6 +1825,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             emit("layernorm", [x], normalized, {"epsilon": float(epsilon)})
             if weight is not None:
                 emit("channel_affine", [normalized, weight] + ([] if bias is None else [bias]), name)
+        elif op == "einsum":
+            from .einsum import einsum_arguments, lower_einsum
+
+            try:
+                raw_operands, equation = einsum_arguments(node.args)
+                operands = [tensor(operand, node) for operand in raw_operands]
+                for operand in operands:
+                    require_f32(operand, node, "einsum requires FP32 tensor operands")
+                lower_einsum(equation, operands, name, plan["buffers"], emit, view, fresh, math_mode=math_mode)
+            except ModelGraphError:
+                raise
+            except ValueError as exc:
+                fail(node, str(exc))
         elif op in ("matmul", "bmm"):
             if node.kwargs.get("out") is not None:
                 fail(node, "matmul out= mutation is unsupported")
@@ -2317,6 +2330,14 @@ def _differentiate(plan, trainable):
         elif op == "bmm":
             accumulate(args[0], emit("bmm_dx", [dy, args[1]], shapes[0]))
             accumulate(args[1], emit("bmm_dw", [dy, args[0]], shapes[1]))
+        elif op == "bmm_tiny":
+            batch, columns, depth = shapes[1]
+            matrix_shape = [batch, depth, columns]
+            transpose = {"axes": [0, 2, 1]}
+            matrix = emit("permute", [args[1]], matrix_shape, transpose)
+            accumulate(args[0], emit("bmm_dx", [dy, matrix], shapes[0]))
+            weights = emit("bmm_dw", [dy, args[0]], matrix_shape)
+            accumulate(args[1], emit("permute", [weights], shapes[1], transpose))
         elif op == "conv2d":
             attrs = {key: value for key, value in attrs.items() if key != "forward_tile"}
             from .kernels_conv import input_gradient_tile

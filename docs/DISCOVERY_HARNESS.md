@@ -176,6 +176,12 @@ and recovered the same 17 contracts as the offline policy alone.
 
 Audited across all 10 repositories in `testcases/` (`01`–`05` tested on temporary copies with `openassembler.toml` removed; complex production repos `06`–`10` audited strictly read-only without modifying any testcase file; recorded in [`testcases-01-10-audit.json`](../compiler_exp/discovery_harness/testcases-01-10-audit.json)):
 
+This snapshot includes `einsum` notices from before the compiler gained
+static FP32 tensor contractions. The newer path covers real-valued projections
+such as the batched coordinate transform in the audit. Complex dtype storage
+and the dynamic graph requirements in the table still need separate support.
+[Current einsum coverage](MODELS.md#einstein-summation)
+
 | Repo | Det. (no TOML) | Local harness | CUDA pairs | Automated & diagnosed behavior | Remaining open model-capture items |
 |---|---:|---|---:|---|---|
 | `01_tabular_residual_regressor` | PASS | **PASS** (FX `ok`) | — | Static + harness both recover `model.py:create_model`, `[[32, 16]] f32`, `mse`, `sgd` | — |

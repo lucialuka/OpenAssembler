@@ -1336,3 +1336,46 @@ PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_decode_attention \
 PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_decode_attention \
   --cache-step --inductor --triton --out /tmp/oa-cache-step.json
 ```
+
+## Small batched einsum projections
+
+The benchmark uses `torch.einsum("bnkj,bnij->bnki", points, transforms)`.
+Each transform is applied to every point in its batch and view. The compiler
+reads the original coefficient rows directly and produces the output with
+one native kernel. The OpenAssembler materialized control uses a coefficient
+transpose and a batched matrix product.
+
+The table gives median CUDA-graph replay time in microseconds on
+A100-SXM4-40GB. Inputs and outputs stay on the device. All paths use FP32
+products and accumulation. The direct Triton column uses the fastest median
+of its 64-, 128-, and 256-row tiles for each workload.
+
+| Batch × views | Points per view | Output / input width | Materialized OA | Fused OA | PyTorch eager | Inductor | Direct Triton |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `2 × 5` | 19 | `3 / 3` | 4.99 | 3.20 | 4.48 | 4.48 | 2.82 |
+| `2 × 6` | 704 | `3 / 3` | 7.17 | 3.46 | 9.47 | 9.47 | 3.07 |
+| `2 × 6` | 16,385 | `3 / 3` | 48.38 | 8.96 | 73.60 | 73.47 | 8.19 |
+| `1 × 8` | 4,097 | `4 / 8` | 14.85 | 5.50 | 17.92 | 17.92 | 6.14 |
+| `2 × 4` | 1,025 | `8 / 8` | 7.55 | 6.27 | 9.09 | 9.22 | 5.89 |
+
+The fused path was faster than Inductor in all five cases and faster
+than direct Triton in the four-output, eight-input case. The paired block
+study selected blocks of 128 threads for the general path and 64 threads
+for medium-sized eight-by-eight projections. A separate experiment that
+shared coefficients with warp shuffles was slower for the eight-by-eight
+case.
+
+The repository test uses the offline discovery policy to find an example
+input with a scalar scale factor. It verifies three training iterations
+and replay without a TOML file, including gradients through a batched
+projection and a diagonal extraction.
+Memcheck, Racecheck, and Synccheck each passed two forwards on nine
+shapes with shifted input pointers and workspace reuse.
+[Timing samples, launch counts, and hardware checks](einsum-results.json)
+
+```bash
+PYTHONPATH=. python -m exp.triton_parity.a100_review.bench_einsum \
+  --inductor --triton --out /tmp/oa-einsum.json
+PYTHONPATH=. compute-sanitizer --tool memcheck --error-exitcode 73 \
+  python -m exp.triton_parity.a100_review.bench_einsum --check-only --out /tmp/oa-einsum-checks.json
+```

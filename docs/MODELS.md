@@ -165,7 +165,7 @@ fixed per compiled plan, with a limit of $2^{28}$ elements per tensor.
 
 | Family | Coverage |
 |---|---|
-| Matrix products | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches). Dense FP32 projections select a register tile at capture. Eligible layouts use vector loads for aligned pointers and scalar loads for unaligned contiguous views. |
+| Matrix products | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches), and static FP32 `torch.einsum` for tensors of rank zero through eight. Dense FP32 projections select a register tile at capture. Eligible layouts use vector loads for aligned pointers and scalar loads for unaligned contiguous views. |
 | Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch. Small depthwise filters use a direct spatial kernel. Backward includes tiled dense gradients, split-K weight gradients, and direct depthwise gradients for selected shapes. |
 | Transposed convolution | `ConvTranspose1d`, `ConvTranspose2d`, `F.conv_transpose1d` and `F.conv_transpose2d` accept batched and unbatched FP32 input, groups, stride, dilation, numeric zero padding and static output padding. Modules accept a static `output_size`. Input, weight and bias gradients are available. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
@@ -185,6 +185,33 @@ Index reductions keep the first equal value, including when `-0.0` and `0.0`
 tie. If a NaN reaches a reduction, the first NaN wins. A training graph can
 use the selected indices to update an embedding table. Gradients stop at the
 index selection. [Index reduction verification and A100 timings](../exp/triton_parity/a100_review/README.md#fp32-index-reductions)
+
+### Einstein summation
+
+`torch.einsum` accepts a static string equation or integer sublists. It
+supports implicit and explicit output order, broadcast labels, ellipses
+that can be retained or reduced, and repeated labels within an operand.
+Repeated labels read the diagonal and backpropagate only to those positions.
+Supported inputs have positive static dimensions and FP32 storage. Scalar
+operands and outputs use rank zero.
+[PyTorch equation and sublist syntax](https://docs.pytorch.org/docs/stable/generated/torch.einsum.html)
+
+The compiler reduces axes that belong to only one operand before forming a
+matrix product. It can fold broadcast batch axes into matrix dimensions so a
+shared weight stays compact. When more than two operands are provided, it
+chooses each pair using the size of the contraction and its result. Operands,
+results, and temporary tensors are subject to the native model size limits.
+
+```python
+# Points are [batch, views, points, in_features].
+# Transforms are [batch, views, out_features, in_features].
+projected = torch.einsum("bnkj,bnij->bnki", points, transforms)
+```
+
+In FP32 math mode, a batched projection with up to eight input and output
+features can read the coefficient rows directly in one kernel. The training
+plan builds input and weight gradients with the existing native batched
+matrix kernels.
 
 ### Fused attention for short queries
 

@@ -279,7 +279,7 @@ inspect my_repo --preflight --json
   `cppfront` host isolation.
 - **Hard blockers** (exit code 1): `while` loops in `forward`, data-dependent `if` conditions
   (`.item()`, `.any()`, `.sum()`, `.is_cuda`, ...), and known unsupported PyTorch ops (`cumsum`,
-  `topk`, `sort`, `einsum`, `grid_sample`, `interpolate`, `nn.LSTM`/`GRU`/`RNN`/`Transformer`).
+  `topk`, `sort`, `grid_sample`, `interpolate`, `nn.LSTM`/`GRU`/`RNN`/`Transformer`).
 - **Live CPU FX preflight** (`fx_preflight`): if `torch` is installed in your active Python
   environment, preflight also traces the model on CPU locally to surface graph issues or trainable
   parameters with zero gradient before any Modal upload.
@@ -383,7 +383,8 @@ backward pass, and CPU reference.
 |---|---|---|
 | Linear algebra | `nn.Linear`, `matmul`/`mm` (rank 2–5, batch broadcasting), `bmm` with equal batches | – |
 | Convolution & pooling | `Conv1d` and `Conv2d` (grouped/depthwise, numeric zero padding or `same`/`valid`), `ConvTranspose1d` and `ConvTranspose2d` (groups, static `output_padding` or module `output_size`), `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)` | 3D convolution and transposed convolution, pooling dilation/`ceil_mode`/indices |
-| Activations & arithmetic | ~20 activations (`ReLU`, `SiLU`, `GELU`, `LeakyReLU`, `Hardtanh`, …; `inplace=True` with `allow_inplace = true`), `+ - * /` (broadcast rank ≤ 8), `+= -= *= /=` (lowered in SSA form), `sin`/`cos`, comparisons, `where`, `masked_fill`, `tril`/`triu` (rank 2–5), `f32`/`i64`/`bool` casts | gather/scatter, advanced indexing, `einsum`, `cumsum`, `topk`, `sort` |
+| Activations & arithmetic | ~20 activations (`ReLU`, `SiLU`, `GELU`, `LeakyReLU`, `Hardtanh`, …; `inplace=True` with `allow_inplace = true`), `+ - * /` (broadcast rank ≤ 8), `+= -= *= /=` (lowered in SSA form), `sin`/`cos`, comparisons, `where`, `masked_fill`, `tril`/`triu` (rank 2–5), `f32`/`i64`/`bool` casts | General scatter, multiple-index advanced indexing, `cumsum`, `topk`, `sort` |
+| Tensor contractions | [Static FP32 `einsum`](MODELS.md#einstein-summation) with broadcasting, diagonal extraction, ellipses, and first-order gradients | Complex-valued contractions |
 | Reductions & norms | Static-axis `sum`/`mean`, `softmax`, `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d/3d` (training running-state updates and eval running stats) | arbitrary mutable buffers and eval InstanceNorm with running stats |
 | Shapes, padding & RNG | `reshape`/`view`/`permute`/`transpose`/`t` (rank 2–5), `cat`/`stack`/`repeat`/`repeat_interleave` (rank 1–5), `chunk`/`split`, basic indexing (`f32`/`i64`/`bool`), constant `F.pad` (rank 1–5), `Dropout` (`dropout = "rng"` Philox RNG or `"eval"`), forward constants (`arange`/`ones`/`zeros`/`full`, up to 1,048,576 ($2^{20}$) elements) | dynamic shapes, data-dependent `if`/`while`, non-constant `F.pad` modes |
 | Embeddings & attention | `nn.Embedding`, `nn.EmbeddingBag` (sum/mean, 1-D ids + offsets), `nn.MultiheadAttention` (rank 2/3, masks, causal), `F.scaled_dot_product_attention` (incl. `enable_gqa=True`, `is_causal`, Boolean masks) | `MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`; fused FlashAttention kernel |
@@ -418,7 +419,7 @@ still needs a config option or a source change:
 | `nn.BatchNorm2d` in training | Updates running mean, variance and batch count in the compiled step | Keep the PyTorch layer and its momentum settings. See [BatchNorm running state](MODELS.md#batchnorm-running-state) for evaluating trained state. |
 | `if tensor.sum() > 0:` or `while` in `forward` | Blocked by preflight / FX control-flow error | Replace with `torch.where(...)` or fixed-length operations |
 | Call to a compiled CUDA extension / Triton / Numba kernel in `forward` | Not FX-traceable directly | Register the call as a [custom op](#6e-calling-your-kernels-from-the-model) pointing at your `.cu` (auto-isolated) or `@kernel` implementation + CPU PyTorch reference |
-| Unsupported PyTorch op (e.g. `einsum`, `topk`, gather/scatter, `LSTM`) | Build fails naming file and line | Rewrite with supported ops, or register a `custom_op` |
+| Unsupported PyTorch op (e.g. `topk`, general scatter, `LSTM`) | Build fails naming file and line | Rewrite with supported ops, or register a `custom_op` |
 | Multiple models or ambiguous input shapes in repo | Discovery asks you to disambiguate | Select the factory with `--entrypoint FILE:FACTORY` and provide `--input-shapes '[[...]]'` or an example batch |
 
 ### E. Input data and what "training" means here

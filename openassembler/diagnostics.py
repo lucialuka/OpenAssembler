@@ -165,7 +165,7 @@ def save_failure(args, error: str, rc: int = 1, details: dict | None = None) -> 
 
 _UNSUPPORTED_PYTORCH_OPS = {
     "torch.cumsum", "torch.cumprod", "torch.unique", "torch.nonzero",
-    "torch.sort", "torch.topk", "torch.argsort", "torch.einsum",
+    "torch.sort", "torch.topk", "torch.argsort",
     "torch.cdist", "torch.bincount", "torch.scatter_add",
     "torch.view_as_complex", "torch.view_as_real",
     "torch.fft.rfftn", "torch.fft.irfftn", "torch.fft.fftn", "torch.fft.ifftn",

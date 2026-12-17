@@ -122,6 +122,47 @@ example_inputs = (torch.randn(1, 8, 1, 64), torch.randn(1, 2, 256, 64),
     assert plan["buffers"][plan["outputs"][1]]["shape"] == [1, 2, 257, 64]
 
 
+def test_zero_toml_einsum_training_and_replay_on_a100(tmp_path):
+    repo = tmp_path / "coordinate_projection"
+    repo.mkdir()
+    (repo / "model.py").write_text(
+        """import torch
+
+class CoordinateProjection(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.transforms = torch.nn.Parameter(torch.randn(2, 5, 3, 3) * 0.2)
+        self.channel_control = torch.nn.Parameter(torch.eye(3))
+
+    def forward(self, points):
+        mapped = torch.einsum("bnij,bnkj->bnki", self.transforms, points)
+        scale = torch.einsum("ii->i", self.channel_control)
+        return torch.einsum("...i,i->...i", mapped, scale)
+
+def create_model():
+    return CoordinateProjection()
+
+example_inputs = (torch.randn(2, 5, 259, 3) * 0.25,)
+"""
+    )
+    out = tmp_path / "compiled"
+    assert main(["cnr", str(repo), "--out-dir", str(out), "--backend", A100_BACKEND,
+                 "--discovery-assistant", "local", "--train", "--verify"]) == 0
+    assert not (repo / "openassembler.toml").exists()
+    assert (out / "inferred-openassembler.toml").is_file()
+    plan = json.loads((out / "plan.json").read_text())
+    assert {"bmm_tiny", "basic_slice", "broadcast_mul"} <= {step["kernel"] for step in plan["steps"]}
+    assert {"bmm_dx", "bmm_dw", "basic_slice_backward"} <= {
+        step["kernel"] for step in plan["backward"]["steps"]
+    }
+    for name in ("model-build-report", "model-run"):
+        report = json.loads((out / f"{name}.json").read_text())
+        assert report["passed"] and report["verified"] and report["vendor_compute_launches"] == 0
+        checks = [check["name"] for check in report["checks"]]
+        assert any("/input_gradient/" in key for key in checks)
+        assert any("/gradient/" in key and "channel_control" in key for key in checks)
+
+
 def test_dataloader_clip_grad_norm_zero_toml_a100(tmp_path):
     repo = tmp_path / "dl_trainer"
     repo.mkdir()
