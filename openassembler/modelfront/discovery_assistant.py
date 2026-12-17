@@ -8,7 +8,7 @@ import math
 import os
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .discovery import _apply_model_policy, _json_value
 
@@ -81,9 +81,11 @@ def _dumps(value):
 def _send(endpoint, payload, *, headers=None):
     request = Request(endpoint, _dumps(payload).encode(), method='POST',
                       headers={'Content-Type': 'application/json', 'Accept': 'application/json', **(headers or {})})
-    provider = 'Ollama' if endpoint == OLLAMA_ENDPOINT else 'NVIDIA'
+    local = endpoint == OLLAMA_ENDPOINT
+    provider = 'Ollama' if local else 'NVIDIA'
+    open_request = build_opener(ProxyHandler({})).open if local else urlopen
     try:
-        with urlopen(request, timeout=45) as response:
+        with open_request(request, timeout=45) as response:
             raw = response.read(256 * 1024 + 1)
         if len(raw) > 256 * 1024:
             raise ValueError('response too large')

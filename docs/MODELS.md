@@ -195,6 +195,8 @@ in multiples of 8, value widths up to 128, and up to 32,768 keys for an
 unmasked or explicitly masked cache. It supports broadcast Boolean and FP32
 additive masks, custom scale, and causal attention with dropout disabled.
 Fully masked rows return zero.
+The A100 verification uses finite queries, keys and values. The mask cases
+include `-inf` additive entries to exclude positions.
 
 Each block keeps the scores for its section of the cache in shared memory.
 For a long cache, a second kernel combines the per-section maximum, sum of

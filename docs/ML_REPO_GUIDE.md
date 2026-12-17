@@ -80,9 +80,8 @@ the checklist degrades automatically to sequential plain-text lines (`[…]`, `[
 
 See [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for the full architecture (pure-stdlib AST Context Compiler, Method 1 offline ML/RL policy, 3-Gate CEGIS verification, deterministic micro-repair, security allowlist, CPU preflight memory guard, and content-addressed cache) and measured benchmarks across G55 and `testcases/01`–`10`.
 
-Choose one of four modes via `--discovery-assistant` on `compile`, `compiler`, `cnr`, `inspect`,
-or `init` (`ollama` is also supported on `compile`, `compiler`, `cnr`, `inspect`, and `init` with
-local Ollama):
+Use `--discovery-assistant` with `compile`, `compiler`, `cnr`, `inspect`, or `init` to choose
+how OpenAssembler fills in a missing model contract.
 
 ```bash
 # 1. Offline local ML/RL policy + 3-gate CPU FX verification (zero API keys, zero network calls)
@@ -102,11 +101,13 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
 - **`local` (Method 1):** Pure-stdlib calibrated linear/sigmoid policy (`discovery_policy.json`,
   20 AST/config features trained on a strictly disjoint 54-repo synthetic corpus under a compiler
   reward schedule and threshold-calibrated for `0%` incorrect proposals) plus 3-gate verification.
+  It reads nested dataclass defaults and verifies the recovered shapes in CPU FX.
   No API key or network access required.
 - **`ollama` (On-device Ollama):** Sends targeted AST excerpts and `tensor_evidence` references to a
   local Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default
   `nemotron-mini:4b`; [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs))
-  with local signature/dtype validation and 1-retry feedback (`--dry-run` skips network calls). See
+  with local signature and dtype validation and one retry. The client connects over loopback
+  directly (`--dry-run` skips network calls). See
   the [7-case local Nemotron benchmark](../exp/model_discovery/README.md) (`5/5` exact capture,
   `2/2` abstentions, two Modal A100 builds verified).
 - **`nemotron` (Method 2):** Sends the AST repo map, extracted symbols, and bounded symbol-span
@@ -119,7 +120,31 @@ NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant nemotron --ve
   or fails verification—cutting simulated API calls by **63.0%** (`27 → 10`) while matching
   `17/17` full-contract recovery (`--dry-run` stays offline-only).
 
-**Measured evaluation & `testcases/01`–`10` audit:** Full 21-repo Gap G55 ablation tables (`local` **15/17 / 88.2%**, `nemotron` and `hybrid` **17/17 / 100.0%**, **`0/21`** incorrect proposals across all harness modes, `-63.0%` API calls in `hybrid`, **4/4** Security Gate 1 blocks), Method 1 disjoint 54-repo training metrics, on-device Ollama `nemotron-mini:4b` measurements (`5/5` exact capture, `2/2` abstentions), and the read-only `testcases/01`–`10` gap audit (`01`–`05` `5/5` without TOML; `06`–`10` automated nested YAML `Model(cfg)`/`Model(cfg["model"])` binding, `*Loss` filtering, `5/5` CUDA extension wrapper pairs, `OPENASSEMBLER_PREFLIGHT_MAX_PARAMS` CPU memory guard, and `host_notices` vs. model blocker separation) live in [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md#4-measured-benchmark--empirical-audit-results) and [discovery harness evaluation](../compiler_exp/discovery_harness/README.md).
+The offline policy recovered all 17 solvable contracts on the held-out corpus
+and rejected all four negative cases. The benchmark includes CPU preflight
+and two A100 builds for the newly recovered cases. See the [discovery measurements and repository audit](DISCOVERY_HARNESS.md#4-measured-benchmark--empirical-audit-results) and [evaluation commands](../compiler_exp/discovery_harness/README.md).
+
+For a repository that constructs inputs from nested defaults, discovery can
+read the same dimensions the training script uses. For example, the following
+configuration supplies a batch shape of `[8, 20]` to the observed model call.
+
+```python
+from dataclasses import dataclass, field
+import torch
+
+@dataclass
+class DataConfig:
+    batch_size: int = 8
+    in_dim: int = 20
+
+@dataclass
+class Config:
+    data: DataConfig = field(default_factory=DataConfig)
+
+cfg = Config()
+x = torch.randn(cfg.data.batch_size, cfg.data.in_dim)
+result = build_model(cfg)(x)
+```
 
 Your explicit CLI options, `openassembler.toml` fields, and `--example-batch` archives always take
 precedence. Assisted discovery runs strictly before CPU FX capture and has **zero impact on

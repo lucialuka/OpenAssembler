@@ -975,6 +975,17 @@ def _verify_through_gates(
     return False, cfg, err_msg, gates, repairs, fx
 
 
+def _parse_contract_response(content: str):
+    from . import discovery_assistant as da
+
+    try:
+        return extract_json_payload(content), content
+    except ValueError:
+        raise da.AssistError(
+            "the model returned incomplete or invalid contract JSON", code="invalid_json", repairable=True,
+        ) from None
+
+
 def _call_nemotron_messages(
     key: str,
     model: str,
@@ -987,7 +998,7 @@ def _call_nemotron_messages(
     if call_fn is not None:
         raw = call_fn(messages, model)
         if isinstance(raw, str):
-            return extract_json_payload(raw), raw
+            return _parse_contract_response(raw)
         return raw, json.dumps(raw)
 
     endpoint = os.environ.get("OPENASSEMBLER_NEMOTRON_ENDPOINT", da.ENDPOINT)
@@ -1012,7 +1023,6 @@ def _call_nemotron_messages(
             with da.urlopen(req, timeout=45) as response:
                 envelope = json.loads(response.read(256 * 1024))
             content = envelope["choices"][0]["message"]["content"]
-            return extract_json_payload(content), str(content)
         except HTTPError as exc:
             last_err = exc
             if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
@@ -1027,6 +1037,8 @@ def _call_nemotron_messages(
             raise da.AssistError("could not reach the NVIDIA API within the request timeout") from None
         except (KeyError, IndexError, ValueError, TypeError, RecursionError):
             raise da.AssistError("NVIDIA API did not return a valid JSON model contract") from None
+        else:
+            return _parse_contract_response(content)
     raise da.AssistError(f"NVIDIA API call failed: {last_err}")
 
 
@@ -1228,17 +1240,32 @@ def discover_with_harness(
     t_nem = time.perf_counter()
     all_repairs: list[str] = []
     last_error = "the source excerpts did not establish a unique model contract"
+    announced_verification = False
 
     for rnd in range(1, eff_rounds + 1):
         _stage_detail(progress, "discover_nemotron", f"round {rnd}/{eff_rounds}")
-        proposal, raw_text = _call_nemotron_messages(key or "", nemotron_model, messages, call_fn=call_fn)
+        try:
+            proposal, raw_text = _call_nemotron_messages(key or "", nemotron_model, messages, call_fn=call_fn)
+        except da.AssistError as error:
+            if error.code != "invalid_json":
+                raise
+            last_error = str(error)
+            if rnd == eff_rounds:
+                break
+            messages.extend([
+                {"role": "assistant", "content": "[Incomplete JSON response]"},
+                {"role": "user", "content": "Return one complete JSON model contract using only the required "
+                                            "fields, or JSON null if the evidence is insufficient."},
+            ])
+            continue
         if proposal is None:
             stage_ms["nemotron_ms"] = round((time.perf_counter() - t_nem) * 1000, 2)
             _stage_fail(progress, "discover_nemotron", detail="abstained (null)", ms=stage_ms["nemotron_ms"])
             raise da.AssistError("the source excerpts did not establish a unique model contract")
 
-        if rnd == 1 and progress is not None and not _is_rich_tracker(progress):
+        if not announced_verification and progress is not None and not _is_rich_tracker(progress):
             progress("Checking the proposed model contract locally")
+            announced_verification = True
 
         ok, cfg, err, gates, reps, fx = _verify_through_gates(
             proposal, root, inspected_py, context,

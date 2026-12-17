@@ -99,7 +99,8 @@ def test_extract_json_payload_handles_think_blocks_fences_and_null():
         extract_json_payload("<think>oops</think> no json anywhere")
 
 
-def test_nemotron_cegis_counterexample_repair_across_rounds(tmp_path, monkeypatch):
+@pytest.mark.parametrize("truncated", [False, True])
+def test_nemotron_cegis_counterexample_repair_across_rounds(tmp_path, monkeypatch, truncated):
     repo = (tmp_path / "cegis_repo").resolve()
     repo.mkdir()
     (repo / "model.py").write_text(
@@ -120,15 +121,20 @@ def test_nemotron_cegis_counterexample_repair_across_rounds(tmp_path, monkeypatc
         body = json.loads(request.data.decode("utf-8"))
         seen_requests.append(body)
         if len(seen_requests) == 1:
+            if truncated:
+                return _FakeHTTPResponse('{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [')
             # Round 1: wrong input dim [4, 12] -> fails Gate 3 FX preflight
             return _FakeHTTPResponse(
                 "<think>Trying width 12 first.</think>\n```json\n"
                 '{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [[4, 12]]}\n```'
             )
-        # Round 2: reads counterexample feedback and returns corrected shape [4, 8]
-        last_msg = json.loads(body["messages"][-1]["content"])
-        assert last_msg["verification_failed"] is True
-        assert last_msg["round"] == 1
+        feedback = body["messages"][-1]["content"]
+        if truncated:
+            assert "one complete JSON model contract" in feedback
+            assert body["messages"][-2]["content"] == "[Incomplete JSON response]"
+        else:
+            assert json.loads(feedback)["verification_failed"] is True
+            assert json.loads(feedback)["round"] == 1
         return _FakeHTTPResponse(
             '{"entrypoint": "model.py", "factory": "Tiny", "input_shapes": [[4, 8]]}'
         )
@@ -428,6 +434,59 @@ def test_rich_stage_tracker_integration(tmp_path):
     assert "▄" not in out
     assert len(FEATURE_NAMES) == 20 and set(ASSIST_MODES) == {"local", "nemotron", "ollama", "hybrid"}
     assert LocalDiscoveryPolicy().score({k: 0.0 for k in FEATURE_NAMES}) < 0.5
+
+
+def test_nested_dataclass_factory_shapes_without_toml(tmp_path):
+    (tmp_path / "data_cfg.py").write_text(
+        "from dataclasses import dataclass as config, field\n"
+        "@config\nclass Data:\n"
+        "    batch: int = field(default=7)\n"
+        "    features: int = 11\n"
+    )
+    (tmp_path / "cfg.py").write_text(
+        "import dataclasses as dc\nfrom data_cfg import Data as Dimensions\n"
+        "@dc.dataclass\nclass AppConfig:\n"
+        "    data: Dimensions = dc.field(default_factory=Dimensions)\n"
+    )
+    (tmp_path / "model.py").write_text(
+        "from torch import nn\nfrom cfg import AppConfig\n"
+        "class Projection(nn.Module):\n"
+        "    def __init__(self, cfg):\n"
+        "        super().__init__()\n"
+        "        self.fc = nn.Linear(cfg.data.features, 2)\n"
+        "    def forward(self, x): return self.fc(x)\n"
+        "def create_model(cfg: AppConfig): return Projection(cfg)\n"
+    )
+    (tmp_path / "runner.py").write_text(
+        "import torch\nfrom cfg import AppConfig\nfrom model import create_model\n"
+        "def run():\n"
+        "    cfg = AppConfig()\n"
+        "    x = torch.randn(cfg.data.batch, cfg.data.features)\n"
+        "    model = create_model(cfg)\n"
+        "    return model(x)\n"
+    )
+    files = list(tmp_path.glob("*.py"))
+    result = discover_with_harness(tmp_path, files, discover_model(tmp_path, files),
+                                   provider="local", use_cache=False)
+    assert result["model"]["input_shapes"] == [[7, 11]]
+    assert result["model"]["factory_config"] == {"class": "AppConfig", "module": "cfg", "kwargs": {}}
+    assert result["assistance"]["gates"]["fx_preflight"] == "ok"
+
+
+def test_while_resolution_uses_the_bound_helper(tmp_path):
+    (tmp_path / "kernels.py").write_text(
+        "def transform(x):\n    while x.mean() > 1: x = x / 2\n    return x\n"
+    )
+    (tmp_path / "model.py").write_text(
+        "from torch import nn\nfrom kernels import transform as imported_loop\n"
+        "def transform(x): return x.relu()\n"
+        "class ValidModel(nn.Module):\n    def forward(self, x): return transform(x)\n"
+        "class LoopModel(nn.Module):\n    def forward(self, x): return imported_loop(x)\n"
+    )
+    modules = build_repo_context(tmp_path, None, {})["symbols"]["modules"]
+    assert {module["name"]: module["has_while_loop"] for module in modules} == {
+        "ValidModel": False, "LoopModel": True,
+    }
 
 
 def test_nested_yaml_config_dict_binding_filters_loss_and_kwarg_forward_passes_fx(tmp_path):

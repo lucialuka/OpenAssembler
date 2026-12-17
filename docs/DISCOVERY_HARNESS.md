@@ -43,7 +43,7 @@ Rather than feeding truncated raw files into an unconstrained LLM, OpenAssembler
           ▼                                                                  │
   [2] Pure-Stdlib AST Context Compiler (modelfront/discovery_context.py)     │
       • Filters secrets (.env, *.pem, weights), binaries, symlinks           │
-      • Resolves constants (incl. nested tuple unpacking & cross-file imports│
+      • Resolves constants, tuple unpacking and nested dataclass defaults    │
       • Preserves full nested YAML/JSON/TOML trees & binds open()/yaml.load  │
       • Filters *Loss / *Criterion / losses/*.py modules from model ranking  │
       • Traces positional & keyword-arg model(...) call sites, FSDP/DDP,     │
@@ -90,9 +90,14 @@ Rather than feeding truncated raw files into an unconstrained LLM, OpenAssembler
 | Mode | Offline? | API key needed? | How it works |
 |---|---|---|---|
 | `--discovery-assistant local` | **Yes** | No | Method 1 calibrated linear/sigmoid policy (`discovery_policy.json`) + Gates 1–3 + micro-repair; fails closed on low confidence, ambiguity, missing shapes, or memory limit |
-| `--discovery-assistant ollama` | **Yes** (localhost) | No | Structured JSON output over local Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default `nemotron-mini:4b`) with 1 retry; skipped on `--dry-run` |
+| `--discovery-assistant ollama` | **Yes** (localhost) | No | Connects directly to the Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default `nemotron-mini:4b`). Validates structured proposals locally and can retry once. The request bypasses system HTTP proxies and is skipped on `--dry-run`. |
 | `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (client-only) | Method 2 3-round CEGIS loop targeting NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
 | `--discovery-assistant hybrid` | Escalates only when needed | Optional `NVIDIA_API_KEY` | Runs `local` first (`0` API calls when verified); escalates to `nemotron` only on abstention/failure (`--dry-run` stays offline) |
+
+If Nemotron returns an incomplete JSON contract, the compiler spends one
+of its configured rounds asking for a complete response. It omits the
+incomplete text from the next request. Any recovered contract still passes
+the same validation and CPU FX preflight.
 
 See [COMMANDS.md](COMMANDS.md) for all flags (`OPENASSEMBLER_DISCOVERY_CACHE`, `OPENASSEMBLER_DISCOVERY_ROUNDS`, `OPENASSEMBLER_PREFLIGHT_MAX_PARAMS`) and [ML_REPO_GUIDE.md](ML_REPO_GUIDE.md#assisted-model-discovery) for day-to-day CLI recipes.
 
@@ -131,6 +136,25 @@ Corpus: `17` solvable repositories (`5` real `testcases/01..05` without `openass
 
 - **Security Gate 1 probe:** **4/4 (100.0%)** injection/traversal probes blocked (`build_backend="ssh"`, `host`, `../etc/passwd`, `../../escape.cu`).
 - **Discovery cache latency:** Warm cache hits in `local_ml_cegis` median **3.78 ms** (`547×` faster than cold subprocess preflight).
+
+The table above records the initial evaluation. After the source analysis
+changes below, the same offline policy recovered **17/17** full contracts,
+accepted **0/21** incorrect proposals and rejected **4/4** negative cases.
+The model weights and thresholds came from the same disjoint training run.
+
+- Shape discovery follows dimensions such as `cfg.data.batch_size` through
+  literal defaults and `dataclasses.field(default_factory=ConfigClass)`.
+  The AST pass resolves default dataclasses by file and import, including
+  aliases. CPU FX preflight checks the resulting model contract.
+- Model control-flow analysis resolves a bare helper call in the model's
+  own file or through its import binding. A separate typed kernel with
+  the same name can now contain loops while the Python wrapper is captured.
+
+Both recovered repositories ran three training iterations on A100 with
+`cnr --discovery-assistant local --train --verify --backend modal`.
+The nested configuration case passed 60 checks in each phase. The typed
+kernel case passed 73 build checks and 72 replay checks.
+[Nested configuration replay](https://modal.com/apps/qingyang-lucas-fang/main/ap-M1NH3uPDWBR6ODn3woDg62) · [Typed kernel replay](https://modal.com/apps/qingyang-lucas-fang/main/ap-hfYzCfeuI708xxbA4lbwyc)
 
 ### 4B. On-Device Ollama `nemotron-mini:4b` 7-Case Benchmark ([`exp/model_discovery/README.md`](../exp/model_discovery/README.md))
 

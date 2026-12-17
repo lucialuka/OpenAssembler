@@ -541,10 +541,15 @@ def _is_autograd_function(cls_node: ast.ClassDef, imports: dict[str, str]) -> bo
     return False
 
 
-def _is_dataclass_node(cls_node: ast.ClassDef) -> bool:
+def _import_target(name: str, imports: dict[str, str]) -> str:
+    first, sep, tail = name.partition(".")
+    return imports.get(first, first) + sep + tail
+
+
+def _is_dataclass_node(cls_node: ast.ClassDef, imports: dict[str, str]) -> bool:
     for dec in cls_node.decorator_list:
         d = _dotted(dec.func if isinstance(dec, ast.Call) else dec)
-        if d.endswith("dataclass"):
+        if _import_target(d, imports).endswith("dataclass"):
             return True
     return False
 
@@ -631,14 +636,23 @@ def _extract_dataclasses(rel: str, tree: ast.Module, imports: dict[str, str], en
             continue
         if _is_nn_module(node, imports, known_modules) or _is_autograd_function(node, imports):
             continue
-        is_dc = _is_dataclass_node(node)
+        is_dc = _is_dataclass_node(node, imports)
         is_cfg_name = bool(_CONFIG_NAME_RE.search(node.name))
         fields: dict = {}
+        field_factories: dict[str, str] = {}
         local_env = dict(env)
         for stmt in node.body:
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 if stmt.value is not None:
-                    val = _eval_const(stmt.value, local_env)
+                    value = stmt.value
+                    if is_dc and isinstance(value, ast.Call):
+                        if _import_target(_dotted(value.func), imports) == "dataclasses.field":
+                            factory = next((kw.value for kw in value.keywords if kw.arg == "default_factory"), None)
+                            factory_name = _dotted(factory)
+                            if factory_name:
+                                field_factories[stmt.target.id] = factory_name
+                            value = next((kw.value for kw in value.keywords if kw.arg == "default"), None)
+                    val = _eval_const(value, local_env)
                     if val is not _UNKNOWN and _is_json_primitive(val):
                         fields[stmt.target.id] = _to_json_value(val)
                         local_env[stmt.target.id] = val
@@ -664,8 +678,35 @@ def _extract_dataclasses(rel: str, tree: ast.Module, imports: dict[str, str], en
                 "name": node.name,
                 "is_dataclass": is_dc,
                 "fields": fields,
+                "field_factories": field_factories,
             })
     return found
+
+
+def _resolve_dataclass_defaults(dataclasses_list, units, module_to_rel):
+    """Follow repository dataclass factories without importing them or calling arbitrary functions."""
+    definitions = {}
+    for entry in dataclasses_list:
+        factories = entry.pop("field_factories")
+        if entry["is_dataclass"]:
+            definitions[entry["file"], entry["name"]] = entry["fields"], factories
+
+    def read_fields(key, active, budget):
+        fields, factories = definitions[key]
+        result = dict(fields)
+        imports = units[key[0]]["imports"]
+        for field, factory in factories.items():
+            module, _, name = _import_target(factory, imports).rpartition(".")
+            target = (module_to_rel.get(module) if module else key[0], name)
+            if target in definitions and target not in active and budget[0] and len(active) < 16:
+                budget[0] -= 1
+                result[field] = read_fields(target, active | {target}, budget)
+        return result
+
+    for entry in dataclasses_list:
+        if entry["is_dataclass"]:
+            key = entry["file"], entry["name"]
+            entry["fields"] = read_fields(key, {key}, [64])
 
 
 def _analyze_module_class(
@@ -677,7 +718,7 @@ def _analyze_module_class(
     autograd_names: set[str],
     dataclasses_by_name: dict[str, dict],
     top_func_names: set[str],
-    helper_has_while: dict[str, bool],
+    helpers_with_while: set[str],
 ) -> dict:
     init_fn: ast.FunctionDef | None = None
     fwd_fn: ast.FunctionDef | None = None
@@ -902,10 +943,10 @@ def _analyze_module_class(
                 for kw in node.keywords:
                     if kw.arg == "inplace" and _eval_const(kw.value, init_env) is True:
                         has_inplace = True
-                if isinstance(node.func, ast.Name) and node.func.id in top_func_names:
-                    if node.func.id not in called_helpers:
+                if isinstance(node.func, ast.Name):
+                    if node.func.id in top_func_names and node.func.id not in called_helpers:
                         called_helpers.append(node.func.id)
-                    if helper_has_while.get(node.func.id):
+                    if node.func.id in helpers_with_while:
                         has_while_loop = True
             elif isinstance(node, ast.Return) and node.value is not None:
                 if isinstance(node.value, ast.Dict):
@@ -2426,27 +2467,34 @@ def build_repo_context(
         for dc in dcs:
             dataclasses_list.append(dc)
             dataclasses_by_name[dc["name"]] = dc
+    _resolve_dataclass_defaults(dataclasses_list, units, module_to_rel)
 
     # Extract top-level helper functions (for custom op matching & while-loop propagation)
     top_func_names: set[str] = set()
-    helper_has_while: dict[str, bool] = {}
+    helpers_by_file: dict[str, dict[str, bool]] = {}
     for rel, unit in units.items():
-        for node in unit["tree"].body:
-            if isinstance(node, ast.FunctionDef):
-                top_func_names.add(node.name)
-                if any(isinstance(sub, ast.While) for sub in ast.walk(node)):
-                    helper_has_while[node.name] = True
+        helpers_by_file[rel] = {
+            node.name: any(isinstance(sub, ast.While) for sub in ast.walk(node))
+            for node in unit["tree"].body if isinstance(node, ast.FunctionDef)
+        }
+        top_func_names.update(helpers_by_file[rel])
 
     # Extract nn.Module metadata
     modules: list[dict] = []
     modules_by_name: dict[str, dict] = {}
     for rel, unit in units.items():
+        local_helpers = helpers_by_file[rel]
+        helpers_with_while = {name for name, has_while in local_helpers.items() if has_while}
+        for alias, target in unit["imports"].items():
+            module, _, name = target.rpartition(".")
+            if alias not in local_helpers and helpers_by_file.get(module_to_rel.get(module), {}).get(name):
+                helpers_with_while.add(alias)
         for node in unit["tree"].body:
             if isinstance(node, ast.ClassDef) and node.name in all_module_names:
                 info = _analyze_module_class(
                     rel, node, unit["imports"], file_envs[rel],
                     all_module_names, autograd_names, dataclasses_by_name,
-                    top_func_names, helper_has_while,
+                    top_func_names, helpers_with_while,
                 )
                 modules.append(info)
                 modules_by_name[info["name"]] = info

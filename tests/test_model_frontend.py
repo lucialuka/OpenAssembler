@@ -107,6 +107,33 @@ def test_ollama_assisted_discovery_repairs_a_conflicting_proposal(tmp_path, monk
     assert any(stage.startswith('Retrying Ollama') for stage in stages)
 
 
+def test_ollama_request_bypasses_system_proxy(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from openassembler.modelfront import discovery_assistant
+
+    class OllamaHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            response = json.dumps({'received': payload}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    monkeypatch.setenv('http_proxy', 'http://127.0.0.1:1')
+    monkeypatch.setenv('no_proxy', '')
+    with HTTPServer(('127.0.0.1', 0), OllamaHandler) as server:
+        server.timeout = 3
+        endpoint = f'http://127.0.0.1:{server.server_port}/api/chat'
+        monkeypatch.setattr(discovery_assistant, 'OLLAMA_ENDPOINT', endpoint)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            served = pool.submit(server.handle_request)
+            assert discovery_assistant._send(endpoint, {'model': 'local'}) == {'received': {'model': 'local'}}
+            served.result(timeout=3)
+
+
 @pytest.mark.parametrize('source', [
     'class Model(torch.nn.Module):\n    def forward(self, x): return x.relu()\n',
     'class Model(torch.nn.Module):\n    def forward(self, x): return x.relu()\n'
