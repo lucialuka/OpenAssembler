@@ -10,7 +10,7 @@ SEMANTIC_OPS=frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
 # Checked indexing and guarded commits take a trailing ``status`` pointer.
-STATUS_OPS=frozenset({'embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked'})
+STATUS_OPS=frozenset({'index_sum','embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked'})
 
 
 def checked_index(lines,value,bound):

@@ -6,12 +6,14 @@ Unsupported operations fail with their FX node instead of falling back.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import copy
 import inspect
 import math
 import operator
 from pathlib import Path
 
+from .fx_scratch import capture_scratch, index_sum
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
 
 
@@ -158,6 +160,11 @@ def _make_oa_tracer(torch, example_inputs, root_module):
             return super().__getattr__("dim")()
 
         @property
+        def T(self):
+            # Route the matrix property through the checked rank-two t() path.
+            return self.t()
+
+        @property
         def shape(self):
             if self._oa_meta is not None:
                 return self._oa_meta.shape
@@ -184,6 +191,7 @@ def _make_oa_tracer(torch, example_inputs, root_module):
             super().__init__()
             self.record_stack_traces = True
             self.proxy_buffer_attributes = True
+            self.scratch_results = {}
             self._example_inputs = example_inputs
             self._placeholder_idx = 0
             self._meta_root = copy.deepcopy(root_module).to("meta")
@@ -192,6 +200,11 @@ def _make_oa_tracer(torch, example_inputs, root_module):
                     # Cumulative normalization reads the counter as a host int.
                     # Its momentum does not affect the output shape or dtype.
                     module.momentum = 0.1
+
+        def create_arg(self, value):
+            if id(value) in self.scratch_results:
+                return self.scratch_results[id(value)][1].node
+            return super().create_arg(value)
 
         def is_leaf_module(self, m, module_qualified_name):
             if isinstance(m, torch.nn.MultiheadAttention):
@@ -364,7 +377,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         tracer = _make_oa_tracer(torch, example_inputs, captured)
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
-            traced = torch.fx.GraphModule(captured, tracer.trace(captured, concrete_args=concrete))
+            with capture_scratch(torch, tracer) if allow_inplace else nullcontext():
+                graph = tracer.trace(captured, concrete_args=concrete)
+            traced = torch.fx.GraphModule(captured, graph)
         finally:
             torch.autograd.Function.apply = raw_apply if original_apply is None else classmethod(original_apply)
     except Exception as exc:
@@ -402,7 +417,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
         torch.gather: "gather",
-        torch.index_select: "index_select",
+        torch.index_select: "index_select", index_sum: "index_sum",
+        torch.norm: "norm", torch.linalg.vector_norm: "norm", torch.linalg.norm: "norm",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm", torch.einsum: "einsum",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
@@ -440,7 +456,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.ConvTranspose1d, torch.nn.ConvTranspose2d,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
-    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
+    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
@@ -1236,6 +1252,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if _has_tensor_ref(key):
                     parts = key if isinstance(key, tuple) else (key,)
                     indexed = [i for i, part in enumerate(parts) if _has_tensor_ref(part)]
+                    # x[batch, ids] first selects a static prefix, then
+                    # applies the ordinary checked vector selection.
+                    if (len(indexed) == 1 and indexed[0] > 0 and all(type(v) is int for v in parts[:indexed[0]])):
+                        prefix, parts = parts[:indexed[0]], parts[indexed[0]:]
+                        try:
+                            selected, spec = normalize_index(plan["buffers"][source]["shape"], prefix)
+                        except ValueError as error:
+                            fail(node, str(error))
+                        source = emit("basic_slice", [source], fresh("indexed_prefix", selected, src_dtype),
+                                      {"index": spec})
+                        indexed = [0]
                     if (len(indexed) != 1 or sum(part is Ellipsis for part in parts) > 1
                             or any(i != indexed[0] and part is not Ellipsis and part != slice(None)
                                    for i, part in enumerate(parts))):
@@ -1521,6 +1548,26 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if node.op == "call_function" and isinstance(node.target, CustomOp):
             values[node] = lower_custom(node)
             continue
+        if op == "index_sum":
+            from .kernels_indexing import index_select_axis
+            messages, index = [tensor(v, node) for v in node.args[:2]]
+            require_f32(messages, node)
+            dims = shape(node)
+            ids = plan["buffers"][index]
+            if ids["dtype"] != "i64":
+                fail(node, "indexed accumulation requires an int64 vector")
+            try:
+                axis = index_select_axis(dims, ids["shape"], resolve(node.args[2]))
+            except ValueError as error:
+                fail(node, str(error))
+            if plan["buffers"][messages]["shape"] != [*dims[:axis], *ids["shape"], *dims[axis + 1:]]:
+                fail(node, "indexed accumulation source shape mismatch")
+            if index in {v["name"] for v in plan["inputs"]}:
+                domain = {"name": index, "lower": 0, "upper": dims[axis]}
+                if domain not in plan.setdefault("index_domains", []):
+                    plan["index_domains"].append(domain)
+            values[node] = emit("index_sum", [messages, index], buffer(node.name, dims), {"dim": axis})
+            continue
         if op == "index_select":
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             if get(3, "out") is not None:
@@ -1619,6 +1666,31 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 emit("arg_extreme_finish", [winners], name, {"width": width})
             else:
                 emit(op, [x], name, attrs)
+        elif op == "norm":
+            get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
+            x = tensor(get(0, "input"), node)
+            require_f32(x, node)
+            xs = plan["buffers"][x]["shape"]
+            p = resolve(get(1, "p", node.kwargs.get("ord")))
+            dim = resolve(get(2, "dim"))
+            keep = resolve(get(3, "keepdim", False))
+            if (len(node.args) > 4 or set(node.kwargs) - {"input", "ord", "p", "dim", "keepdim", "dtype", "out"}
+                    or node.kwargs.get("out") is not None or node.kwargs.get("dtype") not in (None, torch.float32)
+                    or p not in (2, "fro", None) or type(keep) is not bool or type(dim) is not int
+                    or not 1 <= len(xs) <= 4 or not -len(xs) <= dim < len(xs)):
+                fail(node, "norm requires FP32 Euclidean distance along one static axis of rank 1–4")
+            axis = dim % len(xs)
+            kept = [1 if i == axis else n for i, n in enumerate(xs)]
+            squares = emit("mul", [x, x], fresh("norm_squares", xs))
+            total = emit("sum_to", [squares], fresh("norm_sum", kept))
+            # PyTorch defines the derivative at zero to be zero. Keep the
+            # inactive sqrt branch finite in both forward and backward.
+            zero = emit("fill", [], fresh("zeros", kept), {"value": 0.0})
+            one = emit("fill", [], fresh("ones", kept), {"value": 1.0})
+            mask = emit("eq", [total, zero], fresh("empty_norm", kept))
+            safe = emit("select", [mask, one, total], fresh("safe_norm", kept))
+            length = emit("sqrt", [safe], fresh("norm_root", kept))
+            view([emit("select", [mask, zero, length], fresh("norm_value", kept))], name)
         elif op in ("sum", "mean"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             xs = plan["buffers"][x]["shape"]
@@ -2413,6 +2485,9 @@ def _differentiate(plan, trainable):
             from .kernels_indexing import gather_backward_policy
             policy = gather_backward_policy(shapes[0], shapes[1], attrs["dim"])
             accumulate(args[0], emit("gather_backward", [dy, args[1]], shapes[0], {**attrs, **policy}))
+        elif op == "index_sum":
+            accumulate(args[0], emit("index_select", [dy, args[1]], shapes[0],
+                                     {"dim": attrs["dim"], "wrap_negative": False}))
         elif op == "index_select":
             from .kernels_indexing import index_select_mask_shape
 

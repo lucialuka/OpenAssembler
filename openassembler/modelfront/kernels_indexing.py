@@ -8,7 +8,7 @@ from .kernels import KernelSpec, canonical, shape_of
 from .kernels_semantics import AUX_DTYPES, checked_index
 
 
-INDEXING_OPS = frozenset({"gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
+INDEXING_OPS = frozenset({"index_sum", "gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
                           "shortlist_grad"})
 _STORAGE = {"f32": (4, "f32", "%f0"), "i64": (8, "u64", "%d5"), "bool": (1, "u8", "%r9")}
 COLUMN_TILES = (8, 16, 32)
@@ -411,8 +411,10 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         return _emit_index_select_mask(inputs, output, attrs)
     if op == "shortlist_grad":
         return _emit_shortlist_grad(inputs, output, attrs)
-    select = op in ("index_select", "index_select_backward")
+    select = op in ("index_select", "index_select_backward", "index_sum")
     wrap = attrs.pop("wrap_negative", False) if select else False
+    if op == "index_sum" and (wrap is not False or set(attrs) != {"dim"}):
+        raise ValueError("indexed accumulation requires one axis and nonnegative indices")
     mapped = op == "index_select_backward" and len(inputs) == 3
     shared = attrs.pop("shared_fiber", None)
     wide = attrs.pop("wide_fiber", None)
@@ -423,7 +425,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         raise ValueError(f"invalid {op} operands or attributes")
     if unroll is not None and (columns is None or type(unroll) is not int or unroll != 4):
         raise ValueError("gather column unrolling requires shared columns and a group size of four")
-    backward = op in ("gather_backward", "index_select_backward")
+    backward = op in ("gather_backward", "index_select_backward", "index_sum")
     dtypes = ("f32",) if backward else AUX_DTYPES
     first, indices = shape_of(inputs[0], dtypes=dtypes), shape_of(inputs[1], dtypes=("i64",))
     out = shape_of(output, dtypes=dtypes)
@@ -473,7 +475,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     if mapped:
         params += ",.param .u64 a2"
     params += ",.param .u64 output"
-    if not backward:
+    if not backward or op == "index_sum":
         params += ",.param .u64 status"
     count = math.prod(out)
     lines = [f".visible .entry {name}({params}) {{",
@@ -501,6 +503,9 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
                   "index_loop: ld.global.u64 %d12,[%d3];"]
         if wrap:
             wrap_negative_index(lines, source[axis])
+        if op == "index_sum":
+            checked_index(lines, "%d12", source[axis])
+            lines.append("@!%p7 mov.f32 %f0,0f7fc00000;")
         lines += ["setp.eq.u64 %p2,%d12,%d5;",
                   "@%p2 ld.global.f32 %f1,[%d4]; @%p2 add.rn.f32 %f0,%f0,%f1;",
                   f"add.u64 %d3,%d3,{8 if select else seed_stride * 8}; add.u64 %d4,%d4,{seed_stride * 4};",

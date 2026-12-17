@@ -328,6 +328,8 @@ class CPUReference:
                 seeds = seeds.reshape(dims)
                 dense = seeds.new_zeros((dims[0], width)).index_add_(1, index, seeds)
                 result = dense.index_select(1, index)
+            elif op == "index_sum":
+                result = xs[0].new_zeros(dims).index_add_(attrs["dim"], xs[1], xs[0])
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

@@ -149,7 +149,7 @@ Method 1 ([`compiler_exp/discovery_harness/train_policy.py`](../../compiler_exp/
 ### Current binding protocol
 
 A [read-only audit](../../compiler_exp/discovery_harness/bindings-audit.json) ran the static
-and hybrid paths on cases 06–17. Cases 11–17 were available locally. Reproduce with
+and hybrid paths on cases 06–17. The current checkout includes all 17 repositories. Reproduce with
 `python compiler_exp/discovery_harness/audit_bindings.py /path/to/testcases`. The callback
 records requests and would abstain. All 12 cases identified the primary class, made zero
 requests and stopped before a worker. None completed whole-model compilation.
@@ -212,10 +212,42 @@ one output tensor with the CPU reference on an A100-SXM4-40GB.
 
 Case 09 uses static `unbind` to separate query, key and value. Native lowering selects
 one slice per output and removes the selected axis. Local forward and gradient tests cover
-both APIs, negative dimensions, scalars and storage reuse. Case 10 recovered the mesh layer
-width of 96, but CPU capture stopped at `torch.norm`. Cases 11 and 17 passed CPU FX preflight
-for the temporal block and wavelength encoder, respectively. These component results leave
-the whole-model counts above unchanged.
+both APIs, negative dimensions, scalars and storage reuse.
+
+Case 10 used a separate typed input test on the original
+`models/hybrid_fno_meshnet.py:MeshMessagePassingLayer`. The configured width was 96.
+The 77-step native plan passed 3/3 output checks on a Modal A100 with three generated
+batches containing repeated destinations and self-edges. The graph reads each batch's
+indices at execution time. The following commands reproduce the test.
+
+```bash
+python - <<'PYTHON'
+import numpy as np
+rng = np.random.default_rng(10)
+edges = np.array([[[0,1,2,1,0],[1,1,3,0,2]], [[3,0,2,0,1],[2,2,0,3,1]]], dtype=np.int64)
+for i in range(3):
+    np.savez(f"/tmp/mesh{i}.npz",
+             input_0=rng.standard_normal((2,4,96), dtype=np.float32),
+             input_1=rng.standard_normal((2,4,3), dtype=np.float32),
+             input_2=(edges+i)%4)
+PYTHON
+python -m openassembler compile testcases/10_pino_fluid_surrogate \
+  --entrypoint models/hybrid_fno_meshnet.py:MeshMessagePassingLayer \
+  --example-batch /tmp/mesh0.npz --example-batch /tmp/mesh1.npz --example-batch /tmp/mesh2.npz \
+  --allow-inplace --model-only --discovery-assistant hybrid \
+  --backend modal --verify --out-dir /tmp/oa-mesh
+```
+
+With `--allow-inplace`, capture tracks fresh zero tensors during tracing and replaces a
+single indexed accumulation with a functional sum before shape propagation. Each output
+has one writer. The kernel checks the full int64 destination on the device, and the
+derivative selects the gradient at each destination. Updates to model state, inputs,
+nonzero initializers and repeated mutations remain unsupported.
+
+Cases 11, 13 and 17 passed local CPU FX preflight for the temporal block, SPD projection
+(with `--prepare auto_cpu_fp32` to make the QR-initialized matrix contiguous) and
+wavelength encoder, respectively. The five GPU component results and three local
+capture results leave the whole-model counts above unchanged.
 
 ### 4A. Held-Out 21-Repository Gap G55 Ablation ([`compiler_exp/discovery_harness/README.md`](../../compiler_exp/discovery_harness/README.md))
 

@@ -817,7 +817,7 @@ class Runtime:
         """
         if self._status is not None and self._status[0].item():
             self._status.zero_()
-            raise ValueError("gather index, index_select index, embedding index or cross_entropy label outside its valid range "
+            raise ValueError("gather index, index_select index, index_add_ destination, embedding index or cross_entropy label outside its valid range "
                              "(checked on the device)")
 
     def backward(self, seeds=None, *, zero_missing=False):
