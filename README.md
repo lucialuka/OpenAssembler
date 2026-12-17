@@ -21,6 +21,11 @@ Production execution loads OpenAssembler-owned cubins through the CUDA driver.
  </a>
 </p>
 
+## CLI Demo
+<p align="center">
+  <video controls src="figs/demo.mp4" width="800" title="OpenAssembler CLI Demo"></video>
+</p>
+
 ## Quick start
 
 Install with Homebrew and authenticate Modal once:
