@@ -22,7 +22,7 @@ python -m exp.model_discovery.evaluate --out /tmp/oa-discovery.json
 Use `--static-only` to run with no provider. Use `--case late_batch` to limit
 the run to one fixture. Select `--assistant nemotron` with `NVIDIA_API_KEY` set
 to run the same comparison on hosted NVIDIA Nemotron. The model overrides
-described in the [repository guide](../../docs/ML_REPO_GUIDE.md#assisted-model-discovery)
+described in the [repository guide](../../docs/guides/ML_REPO_GUIDE.md#assisted-model-discovery)
 apply here as well.
 
 The evaluator compares three methods.

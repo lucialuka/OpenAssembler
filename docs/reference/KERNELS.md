@@ -1,12 +1,12 @@
 # Compiling standalone kernels
 
 OpenAssembler compiles three kernel languages to SM80 SASS with its own
-instruction selection, register allocation, scheduling and encoder:
+instruction selection, register allocation, scheduling, and 128-bit encoder:
 
 | Input | How it is compiled |
 |---|---|
 | PTX (`.ptx`) | Parsed directly (requires `.entry`) |
-| Typed Python (`@kernel` functions in `.py` files) | OA's Python frontend emits PTX; the file is parsed, never imported or executed |
+| Typed Python (`@kernel` functions in `.py` files) | OA's Python frontend emits PTX; the file is parsed statically, never imported or executed |
 | CUDA C/C++ (`__global__` in `.cu`, `.cuh`, `.cpp`, `.cc`, `.cxx`, `.c`) | `nvcc --ptx` emits PTX; OA compiles that PTX |
 
 Note on CUDA discovery: `.cuh` files are picked up only if they directly contain `__global__`, whereas `.cu`/`.cpp`/`.cc`/`.cxx`/`.c` sources qualify via direct `__global__` or bounded local header inclusion (up to 128 headers / 8 MiB). Static `compile_commands.json` flags (`-I`, `-D`, SM80) are also honored via `--compile-commands`.
@@ -20,7 +20,7 @@ run output/first-kernel --spec examples/run_spec.json --backend modal
 ```
 
 `--verify` runs the compiled SASS in OA's emulator and compares it bit for bit
-with the PTX interpreter; it does not need a GPU. `run` launches on a real A100.
+with the PTX interpreter without needing a GPU. `run` launches on a real A100.
 
 ## Typed Python kernels
 
@@ -37,9 +37,9 @@ def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
 **Supported**
 
 - Parameters: `Array(f32|i32|u32|i64|u64|bool)`, storage arrays
-  `Array(f16|bf16|i8|u8|i16|u16)` (values load as f32/i32; stores round to nearest
+  `Array(f16|bf16|i8|u8|i16|u16)` (values load as `f32`/`i32`; stores round to nearest
   even like PyTorch, integers wrap), shaped `Buffer`s with checked layouts, and
-  `i32/u32/i64/u64/f32/bool` scalars (bool and 8/16-bit values use byte slots).
+  `i32`/`u32`/`i64`/`u64`/`f32`/`bool` scalars (`bool` and 8/16-bit values use byte slots).
 - Integer and float arithmetic, comparisons (including chains such as
   `0 <= i < n`), bitwise operations, casts, `float()`/`int()`, `min`/`max`/`abs`.
 - Conditional expressions (`a if c else b`), tuple assignment (`a, b = b, a`),
@@ -49,15 +49,15 @@ def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
   `for ... in range(...)` with constant nonzero steps, `while`, `break`,
   `continue`, loop `else`, early returns.
 - `sqrt` (correctly rounded); `exp`, `log`, `tanh`, `rsqrt`, `exp2`, `log2`,
-  `log10` (GPU approximations); `sin`, `cos`, `tan` (within 2 ulp for |x| ≤ 1e5) and
-  `erf` (within 3 ulp); `math.floor/ceil/trunc` (ints, as in Python), `fabs`, `pow`,
-  `isnan/isinf/isfinite`, `math.pi/e/tau/inf/nan` and `float("inf")`.
+  `log10` (GPU approximations); `sin`, `cos`, `tan` (within 2 ulp for $|x| \le 10^5$) and
+  `erf` (within 3 ulp); `math.floor`/`ceil`/`trunc` (ints, as in Python), `fabs`, `pow`,
+  `isnan`/`isinf`/`isfinite`, `math.pi`/`e`/`tau`/`inf`/`nan` and `float("inf")`.
 - `shared_array(TYPE, SIZE)` or `shared_array(TYPE, (ROWS, COLS))` indexed `s[r, c]`,
   and `syncthreads()`; thread-dependent barriers are rejected.
-- `atomic_add` (i32/u32/f32), `atomic_max`, `atomic_min`, `atomic_exchange`,
+- `atomic_add` (`i32`/`u32`/`f32`), `atomic_max`, `atomic_min`, `atomic_exchange`,
   `atomic_compare_exchange` (32-bit, returning the old value).
 - Full-warp `shfl_down`, `shfl_up`, `shfl_xor`, `shfl_idx` on 32-bit values,
-  `laneid()`, and the grid size `nctaid_x/y/z()`.
+  `laneid()`, and grid size `nctaid_x/y/z()`.
 - `@device` helpers: pure, typed scalar functions in the same file or a local
   package (`SourceGraph`, capped at 64 files / 8 MiB / depth 32), inlined at each call.
 - `Final` numeric and tuple constants, evaluated at compile time, and loops over
@@ -72,19 +72,19 @@ def add(a: Array(f32), b: Array(f32), out: Array(f32), n: i32):
   rules; float `//` and `%` are rejected.
 - Integer division by zero follows the GPU's result instead of raising; float
   division by zero gives IEEE Inf/NaN; `int(f32)` truncates and saturates, with
-  NaN mapping to 0.
+  NaN mapping to `0`.
 
 **Not supported:** classes, arbitrary function or library calls, recursion,
 dynamic allocation, containers at runtime, f16/f64 scalar arithmetic, dynamic
-`range` steps, and automatic parallelization. A function that uses `tid_x()` and
-friends without `@kernel` is reported by `inspect` and `compile`, as are Numba
-(`@cuda.jit`) and Triton (`@triton.jit`) kernels (`openassembler init REPO --scaffold-kernels`
-writes starter `@kernel` stubs under `oa_kernels/` to translate them).
+`range` steps, and automatic parallelization. Functions using `tid_x()` without
+`@kernel`, Numba (`@cuda.jit`), and Triton (`@triton.jit`) kernels are reported
+by `inspect` and `compile` (`openassembler init REPO --scaffold-kernels` writes
+starter `@kernel` stubs under `oa_kernels/`).
 
 ## PTX
 
 PTX containing only scalar code uses the scalar backend; PTX with `ldmatrix`,
-`mma.sync` or `cp.async` uses the restricted tensor backend, whose layout and
+`mma.sync`, or `cp.async` uses the restricted tensor backend, whose layout and
 synchronization rules are stricter than "contains an MMA".
 
 On SM80, the tensor backend lowers dense
@@ -95,38 +95,36 @@ instructions to preserve dependent results on A100.
 [NVIDIA PTX fragment layout](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#warp-level-matrix-fragment-mma-1688)
 
 FP32 `copysign.f32 dst, sign, magnitude` operations copy the sign bit and keep the
-remaining bits of the magnitude operand, including signed zero, subnormals and
-NaN payloads. For example, this covers the sign-copy instruction emitted by
-nvcc in some inline CUDA math functions.
+remaining bits of the magnitude operand, including signed zero, subnormals, and
+NaN payloads.
 
-**Supported**: bare, `.visible` and `.weak` entries with launch directives
+**Supported**: bare, `.visible`, and `.weak` entries with launch directives
 (`.reqntid`, `.maxntid` are enforced at launch); scalar and pointer parameters
-including 8/16-bit slots; integer, FP32 and conversion arithmetic, with recorded
-ptxas sequences for division, reciprocal, square root and special cases; 64-bit
+including 8/16-bit slots; integer, FP32, and conversion arithmetic, with recorded
+ptxas sequences for division, reciprocal, square root, and special cases; 64-bit
 `selp` and low-64 `mul`; global loads/stores at 8/16/32/64 bits and vectors;
 shared loads/stores at 8/16/32/64 bits; static per-thread local storage;
 32-bit global atomics (add, exchange, CAS, max/min, and/or/xor) with GPU
 acquire/release and CTA-scope shared atomics; full-warp shuffles (`idx`, `up`,
 `down`, `bfly`, with the lane-valid predicate), `vote.sync` ballot/any/all,
 `bar.warp.sync`, `popc`/`clz`/`brev`; `bar.sync`; dynamic shared memory
-(`.extern .shared`); rounding-mode (`.rz/.rm/.rp`), flush-to-zero and saturating
-FP32 arithmetic (what `expf`, `floorf` and `--use_fast_math` produce); 16-bit values:
-f16/bf16 conversions, s8/u8/s16/u16 widening, `.f16`/`.f16x2` add/sub/mul/fma and
-half-pair packing; direct scalar device functions (inlined by static specialization,
-depth ≤ 32, params ≤ 32, ≤ 100,000 statements) and source libraries passed
-with `--device-library` (up to 64 files); register and predicate spilling when
-allocation runs out.
+(`.extern .shared`); rounding-mode (`.rz/.rm/.rp`), flush-to-zero, and saturating
+FP32 arithmetic; 16-bit values: f16/bf16 conversions, s8/u8/s16/u16 widening,
+`.f16`/`.f16x2` add/sub/mul/fma, and half-pair packing; direct scalar device
+functions (inlined by static specialization, depth ≤ 32, params ≤ 32, ≤ 100,000 statements)
+and source libraries passed with `--device-library` (up to 64 files); register and
+predicate spilling when allocation runs out.
 
 **Not supported**: f64 arithmetic, aggregate parameters, partial-warp
 vote/shuffle forms, general memory-ordering and atomic widths, generic (64-bit)
 local addressing and initialized global tables (the precise `sinf`/`cosf` slow
-path; use `__sinf`, `--use_fast_math` or the Python kernel's `sin`), indirect calls
+path; use `__sinf`, `--use_fast_math`, or Python `@kernel` `sin`), indirect calls
 and a real call ABI (`printf`/`vprintf` is rejected; guard it with `#ifndef OPENASSEMBLER`),
 cross-module device linking, `wmma`, and arbitrary tensor/async pipelines.
 
 ## CUDA C/C++
 
-nvcc parses and optimizes the source (OA does not replace nvcc's C++ frontend);
+`nvcc` parses and optimizes the source (OA does not replace `nvcc`'s C++ frontend);
 the resulting PTX must stay within the PTX subset above. The source's directory is
 on the include path; add `-I DIR` and `--nvcc-flag=...` as needed. Use
 `extern "C"` for predictable entry names or pass the mangled name with `--kernel`.
@@ -135,8 +133,8 @@ PyTorch C++ extension `.cu` files (`#include <torch/extension.h>`, `ATen/...`,
 `PYBIND11_MODULE`) are supported automatically: `cppfront` supplies 14 stub headers
 and masks host-only blocks in `#if 0 ... #endif` with `#line` preserved so
 `__global__`/`__device__` kernels compile directly and report exact original line
-numbers on errors. Host code, CMake projects and launch sites are not compiled or
-rewritten. OpenAssembler defines `OPENASSEMBLER=1` for nvcc. `--verify` compares
+numbers on errors. Host code, CMake projects, and launch sites are not compiled or
+rewritten. OpenAssembler defines `OPENASSEMBLER=1` for `nvcc`. `--verify` compares
 the SASS with the PTX interpreter bit for bit, except that kernels using
 approximate instructions (`.approx`, `div.full`) may differ by a few ulps.
 
@@ -146,7 +144,7 @@ approximate instructions (`.approx`, `div.full`) may differ by a few ulps.
 elementwise kernels work with the built-in harness; anything else needs a launch
 spec (`--spec launch.json`, draftable with `openassembler spec ... --with-reference`)
 naming typed buffers, initialization, arguments in ABI order, grid, block, dynamic
-shared memory and which outputs to compare. The format is in
+shared memory, and which outputs to compare. See
 [COMMANDS.md](COMMANDS.md#describe-an-actual-launch-with---spec).
 
 ## Generated kernels
@@ -155,9 +153,9 @@ Two production generators produce tuned kernels from an explicit shape contract,
 alongside an experimental low-rank research command:
 
 - `gemm`: FP16/BF16 tensor-core `C = A @ B.T` with FP32 accumulation, full tiles
-  (M, N multiples of 128 or 64; K a multiple of 128), optional bias/residual/ReLU
+  (M, N multiples of 128 or 64; K a multiple of 128), and optional bias/residual/ReLU
   epilogue. An exact table (`sm80_gemm_dispatch.json`) selects measured tile, pointer,
-  address and CTA-order policies across **44 contracts** (**36** tuned policies and
+  address, and CTA-order policies across **44 contracts** (**36** tuned policies and
   **8** baseline retentions); `--autotune local|modal` measures alternatives on your A100.
 - `rowwise`: FP32 softmax and population LayerNorm for widths 1–1024 with
   measured warps-per-CTA for **5 contracts** (`sm80_rowwise_dispatch.json`).
@@ -169,9 +167,9 @@ automatically replace operations inside model graphs.
 
 ## Directory builds
 
-`compile REPO` discovers `.ptx` entries, `__global__` CUDA kernels and `@kernel`
+`compile REPO` discovers `.ptx` entries, `__global__` CUDA kernels, and `@kernel`
 functions in tracked, non-ignored files, mirrors their paths into `output/`, and
-records source hashes, kernels and resources in `output/manifest.json`. A failed
+records source hashes, kernels, and resources in `output/manifest.json`. A failed
 build writes `compile-error.json`. Directory builds run up to four sources in
 parallel (`OPENASSEMBLER_BUILD_JOBS`, capped at 8). A repository that also
 contains a model compiles both; see [MODELS.md](MODELS.md).

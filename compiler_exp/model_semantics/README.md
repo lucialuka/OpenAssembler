@@ -1,7 +1,7 @@
 # Model semantics experiment and promotion evidence
 
 Canonical methods, supported contracts, results and limits are in the
-[compiler dossier](../../docs/MODELS.md). The pre-execution
+[compiler dossier](../../docs/reference/MODELS.md). The pre-execution
 [protocol](PROTOCOL.md) and [upstream source audit](sources.json) distinguish
 implemented candidates from deferred optimization proposals.
 

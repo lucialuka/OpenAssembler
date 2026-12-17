@@ -5,7 +5,7 @@ Status: implemented for bounded typed scalar operand expressions.
 The preceding [literal cycle](../float_literals/README.md) retained seven valid
 ptxas expressions rejected by OA. `baseline-parse.py` freezes that production
 parser, and `baseline.json` retains rejection of all six new source families.
-The canonical dossier is [scalar/literal semantics](../../../docs/KERNELS.md).
+The canonical dossier is [scalar/literal semantics](../../../docs/reference/KERNELS.md).
 
 `expression_helpers.py` implements tokenization and a Pratt parser over typed
 s64/u64/f64 values; it never evaluates host-language source. Integer expressions

@@ -25,7 +25,7 @@ independent complete-byte references, then actual ptxas/A100 and integration gat
 
 ## Validation
 
-The [canonical dossier](../../../../docs/KERNELS.md) records
+The [canonical dossier](../../../../docs/reference/KERNELS.md) records
 this exact logical signature contract. The original [A100 report audit](candidate-audit.json)
 passes 2,400 launches; the independent [production audit](promotion-audit.json)
 checks 16,220,160 complete bytes and 240 exact native word/register/frame outputs.

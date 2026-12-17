@@ -14,12 +14,12 @@ their original experiment-only admission; successful unrelated shape tuning
 does not promote a failed full-state network.
 
 The canonical methods, results, exclusions and reproduction commands are in the
-[campaign dossier](../../docs/RESEARCH.md#nn-arithmetic-campaign). Individual
-new ideas have their own dossiers: [backward FMA reductions](../../docs/RESEARCH.md#fused-backward-reductions),
-[stable GELU backward](../../docs/RESEARCH.md#stable-gelu-backward),
-[early tensor pointer updates](../../docs/RESEARCH.md#early-gemm-pointer-advance),
-[joint tensor options](../../docs/RESEARCH.md#joint-tensor-options), and
-[inference weight packing](../../docs/RESEARCH.md#inference-weight-packing-cache).
+[campaign dossier](../../docs/research/RESEARCH.md#nn-arithmetic-campaign). Individual
+new ideas have their own dossiers: [backward FMA reductions](../../docs/research/RESEARCH.md#fused-backward-reductions),
+[stable GELU backward](../../docs/research/RESEARCH.md#stable-gelu-backward),
+[early tensor pointer updates](../../docs/research/RESEARCH.md#early-gemm-pointer-advance),
+[joint tensor options](../../docs/research/RESEARCH.md#joint-tensor-options), and
+[inference weight packing](../../docs/research/RESEARCH.md#inference-weight-packing-cache).
 
 | Files | Responsibility |
 |---|---|

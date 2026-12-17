@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenAssembler v1.0.0 Architecture, Benchmarks &amp; Docs Explorer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #0b0d12;
+      --foreground: #f4f4f5;
+      --card: #131722;
+      --border: #262b38;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --secondary: #1e2433;
+      --secondary-foreground: #d4d4d8;
+      --muted-foreground: #9ca3af;
+      --success: #34d399;
+      --warning: #fbbf24;
+      --link: #60a5fa;
+      --chart-1: #60a5fa;
+      --chart-2: #34d399;
+      --chart-3: #a78bfa;
+      --chart-4: #fbbf24;
+      --chart-5: #f472b6;
+      --chart-6: #22d3ee;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+    <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[var(--border)]">
+      <div>
+        <div class="text-xs font-mono uppercase tracking-wider text-[var(--muted-foreground)]">
+          OpenAssembler v1.0.0 · Target SM80 (NVIDIA A100) · Updated 2026-12-17
+        </div>
+        <h1 class="text-xl sm:text-2xl font-bold mt-1">Compiler Architecture, A100 Benchmarks &amp; Docs Explorer</h1>
+      </div>
+      <div class="flex flex-wrap gap-2 text-xs font-mono">
+        <span class="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)]">5,862 Local Tests</span>
+        <span class="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)]">24/24 Zero-TOML Modal</span>
+        <span class="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)]">17/17 Assisted Discovery</span>
+        <span class="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)]">0 Vendor GPU Fallbacks</span>
+      </div>
+    </header>
+
+    <nav class="flex gap-2 overflow-x-auto whitespace-nowrap pb-1 border-b border-[var(--border)] text-xs sm:text-sm" id="tabs">
+      <button data-tab="arch" class="tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Compiler &amp; Discovery Pipeline</button>
+      <button data-tab="results" class="tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">A100 Benchmarks &amp; NCU</button>
+      <button data-tab="sm80" class="tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">SM80 ISA &amp; Latencies</button>
+      <button data-tab="docs" class="tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">Structured Docs Map &amp; G01–G59</button>
+    </nav>
+
+    <!-- TAB 1: COMPILER ARCHITECTURE -->
+    <section id="tab-arch" class="space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold">Interactive Dual-Route &amp; Assisted Discovery Pipeline</h2>
+          <span class="text-xs text-[var(--muted-foreground)]">Canonical docs: <code>docs/architecture/ARCHITECTURE.md</code> · <code>docs/guides/DISCOVERY_HARNESS.md</code></span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5" id="pipeline-nodes"></div>
+      </div>
+
+      <div id="stage-detail" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3"></div>
+    </section>
+
+    <!-- TAB 2: A100 BENCHMARKS & NCU -->
+    <section id="tab-results" class="hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="lg:col-span-2 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-base font-semibold">A100 Benchmarks (100% OpenAssembler SASS)</h2>
+            <div class="flex flex-wrap gap-1.5 text-xs">
+              <button data-bench="kernels" class="bench-btn px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">Latest Fused Kernels</button>
+              <button data-bench="models" class="bench-btn px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">Whole Models (Dec 14–17)</button>
+              <button data-bench="colab" class="bench-btn px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">6-Repo Colab Suite</button>
+            </div>
+          </div>
+          <div id="bench-table" class="overflow-x-auto"></div>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+          <h2 class="text-base font-semibold">Campaign &amp; Verification Summary</h2>
+          <div class="space-y-2.5 text-xs">
+            <div class="p-2.5 rounded-lg border border-[var(--border)]">
+              <div class="font-semibold">10-Repo × 3-Scale Suite</div>
+              <div class="text-[var(--muted-foreground)] mt-0.5">Initial <code>54/60</code> checks (<code>9/10</code> Small/Std inf parity, <code>9/10</code> Small train); follow-up large inference rerun passed <code>10/10</code> OA correctness gates.</div>
+            </div>
+            <div class="p-2.5 rounded-lg border border-[var(--border)]">
+              <div class="font-semibold">Assisted Discovery (G55)</div>
+              <div class="text-[var(--muted-foreground)] mt-0.5"><code>--discovery-assistant local</code> hits <strong>17/17</strong> held-out recovery, <strong>4/4</strong> negative rejections, <strong>0/21</strong> errors, <code>3.78 ms</code> warm cache.</div>
+            </div>
+            <div class="p-2.5 rounded-lg border border-[var(--border)]">
+              <div class="font-semibold">Compute Sanitizer Clean</div>
+              <div class="text-[var(--muted-foreground)] mt-0.5"><code>memcheck</code>/<code>racecheck</code>/<code>synccheck</code> passed 9 projection, 16 decode, 64 index-reduction, 36 conv, and 32 <code>argmax</code> workloads.</div>
+            </div>
+            <div class="p-2.5 rounded-lg border border-[var(--border)]">
+              <div class="font-semibold">44 Tensor GEMM · 58 Rowwise</div>
+              <div class="text-[var(--muted-foreground)] mt-0.5">36 tuned GEMM policies + 5 rowwise CTA geometries; <code>ptxas</code> leads 42/42 fwd (1.148×) &amp; 34/34 bwd (1.299×) due to non-tensor overhead.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold">NCU 2025.3.1 Hardware Counter Attribution (A100-SXM4-40GB)</h2>
+          <span class="text-xs text-[var(--muted-foreground)]"><code>docs/architecture/SM80_NOTES.md</code></span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+                <th class="py-2 pr-3">Kernel / Shape</th>
+                <th class="py-2 pr-3">Impl</th>
+                <th class="py-2 pr-3">Time (ns)</th>
+                <th class="py-2 pr-3">Regs</th>
+                <th class="py-2 pr-3">Pipe Active</th>
+                <th class="py-2 pr-3">Wait Stall</th>
+                <th class="py-2">Key Finding</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border)] font-mono">
+              <tr>
+                <td class="py-2 pr-3">FP32 516×4096×192</td>
+                <td class="py-2 pr-3">OA (pre)</td>
+                <td class="py-2 pr-3">170,560</td>
+                <td class="py-2 pr-3 text-[var(--warning)]">130</td>
+                <td class="py-2 pr-3">53.17% FMA</td>
+                <td class="py-2 pr-3">26.99% LSB</td>
+                <td class="py-2 font-sans">1 CTA/SM occupancy cliff (&gt;128 regs)</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3">FP32 516×4096×192</td>
+                <td class="py-2 pr-3">OA (post)</td>
+                <td class="py-2 pr-3 text-[var(--success)]">137,664</td>
+                <td class="py-2 pr-3 text-[var(--success)]">126</td>
+                <td class="py-2 pr-3">63.71% FMA</td>
+                <td class="py-2 pr-3">20.08% LSB</td>
+                <td class="py-2 font-sans">-19.3% time, 2 CTAs/SM, causal_decoder infer → 1.49× Inductor</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3">FP32 516×4096×192</td>
+                <td class="py-2 pr-3">cuBLAS</td>
+                <td class="py-2 pr-3">82,304</td>
+                <td class="py-2 pr-3">57</td>
+                <td class="py-2 pr-3">83.26% FMA</td>
+                <td class="py-2 pr-3">—</td>
+                <td class="py-2 font-sans">4 CTAs/SM reference</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3">FP16 1024×4096×1024</td>
+                <td class="py-2 pr-3">OA / ptxas</td>
+                <td class="py-2 pr-3">78,048 / 63,392</td>
+                <td class="py-2 pr-3">216 / 231</td>
+                <td class="py-2 pr-3">62.3% / 72.7%</td>
+                <td class="py-2 pr-3">42.6% / 35.0%</td>
+                <td class="py-2 font-sans">Equal 2.097M tensor ops; OA issues more scalar/address ops</td>
+              </tr>
+              <tr>
+                <td class="py-2 pr-3">FP16 16384×4096×4096</td>
+                <td class="py-2 pr-3">OA / ptxas</td>
+                <td class="py-2 pr-3">2,848,064 / 2,668,896</td>
+                <td class="py-2 pr-3">216 / 236</td>
+                <td class="py-2 pr-3">80.1% / 85.5%</td>
+                <td class="py-2 pr-3">50.6% / 37.7%</td>
+                <td class="py-2 font-sans">Equal 134.22M HMMA ops; morton8 lifts L2 hit to 84.9%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SM80 MICROARCH -->
+    <section id="tab-sm80" class="hidden space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold">128-Bit SM80 Instruction Word Layout</h2>
+          <span class="text-xs text-[var(--muted-foreground)]"><code>openassembler/isa/word.py</code> &amp; <code>docs/architecture/SM80_NOTES.md</code></span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-1)] font-semibold">Bits 0–8</div><div class="mt-1 font-medium">Opcode</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-1)] font-semibold">Bits 9–11</div><div class="mt-1 font-medium">Operand Form</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-2)] font-semibold">Bits 12–15</div><div class="mt-1 font-medium">Pred (PT=7) + Neg</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-3)] font-semibold">Bits 16–104</div><div class="mt-1 font-medium">Regs / Imm / Offsets</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-4)] font-semibold">Bits 105–108</div><div class="mt-1 font-medium">Stall Cycles</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-4)] font-semibold">Bit 109</div><div class="mt-1 font-medium">Yield (active-low)</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-5)] font-semibold">Bits 110–121</div><div class="mt-1 font-medium">WBar · RBar · Wait</div></div>
+          <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)]"><div class="font-mono text-[var(--chart-6)] font-semibold">Bits 122–125</div><div class="mt-1 font-medium">Reuse Cache</div></div>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)]">
+          Rule: <code>yield_ == True</code> (bit 109 = 0) or <code>1 &lt;= stall &lt;= 11</code>. ELF ABI v8 (CUDA 13.0) stores SM in <code>(e_flags &gt;&gt; 8) &amp; 0xFF</code>; CUDA 12.8 uses <code>e_flags &amp; 0xFF</code>.
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
+          <h3 class="text-sm font-semibold">Measured A100 Dependency Distances (42-Pair Sweep)</h3>
+          <table class="w-full text-xs text-left">
+            <tbody class="divide-y divide-[var(--border)] font-mono">
+              <tr><td class="py-1.5">Same-pipe ALU/FMA → ALU/FMA</td><td class="py-1.5 text-right font-semibold">4 cycles</td></tr>
+              <tr><td class="py-1.5">Cross-pipe (e.g., IMAD ↔ FADD, ALU ↔ FMA)</td><td class="py-1.5 text-right font-semibold">5 cycles</td></tr>
+              <tr><td class="py-1.5">MOV → IADD3.a (Modal CUDA 12.8 vs Colab CUDA 13.0)</td><td class="py-1.5 text-right font-semibold">1 vs 4 cycles</td></tr>
+              <tr><td class="py-1.5">Predicate def → SEL / guarded op or branch</td><td class="py-1.5 text-right font-semibold">4 / 13 cycles</td></tr>
+              <tr><td class="py-1.5">LDS/STS.64 → BAR.SYNC issue gap</td><td class="py-1.5 text-right font-semibold">&ge; 6 cycles</td></tr>
+              <tr><td class="py-1.5">HMMA.16816 clocked (1 / 2 / 3 chains)</td><td class="py-1.5 text-right font-semibold">24.0 / 12.0 / 8.0 cyc</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-2.5">
+          <h3 class="text-sm font-semibold">Hardware-Only Hazards (Emulator Passes, A100 Fails)</h3>
+          <ul class="text-xs space-y-1.5 text-[var(--muted-foreground)] list-disc pl-4">
+            <li><strong class="text-[var(--foreground)]">Divergent loop before BAR:</strong> Missing <code>BSSY</code>/<code>BSYNC</code> leaks dirty shared memory across warps.</li>
+            <li><strong class="text-[var(--foreground)]"><code>cvt.f32.f16</code> (<code>HADD2.F32</code>):</strong> Requires <code>var_lat=False</code> (5-cyc FMA pipe); marking variable-lat failed 128/128 lanes.</li>
+            <li><strong class="text-[var(--foreground)]"><code>F2I</code> &amp; <code>LDSM</code> address WAR:</strong> Rewriting source/address before async read finishes corrupts values.</li>
+            <li><strong class="text-[var(--foreground)]">Register-count cliff:</strong> ELF <code>REGCOUNT</code> must cover <code>max(16, hi_reg + 3)</code> or A100 traps.</li>
+            <li><strong class="text-[var(--foreground)]">Unprinted <code>ISETP</code> bits:</strong> Re-encoding from disassembly text alone mutates execution.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: STRUCTURED DOCS MAP & GAPS -->
+    <section id="tab-docs" class="hidden space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold">Structured <code>docs/</code> System (Zero Redundancy)</h2>
+          <div class="flex flex-wrap gap-1.5 text-xs" id="doc-filters">
+            <button data-role="all" class="doc-filter px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">All</button>
+            <button data-role="ml" class="doc-filter px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">ML Scientists</button>
+            <button data-role="kernel" class="doc-filter px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">Kernel Authors</button>
+            <button data-role="systems" class="doc-filter px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">Systems / Research</button>
+          </div>
+        </div>
+        <div id="doc-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs"></div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div>
+          <div class="font-semibold text-sm">Gap Register G01–G59 (<code>docs/STATUS.md</code>)</div>
+          <div class="text-[var(--muted-foreground)] mt-0.5">Original 51-item review plus G52–G59 acceptance gates through 2026-12-17.</div>
+        </div>
+        <div class="flex flex-wrap gap-2.5 font-mono">
+          <span class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]"><strong style="color:var(--success)">5</strong> Resolved (G01, G25, G51, G53, G59)</span>
+          <span class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]"><strong style="color:var(--chart-2)">39</strong> Partial / Mostly Resolved</span>
+          <span class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]"><strong style="color:var(--warning)">15</strong> Open</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const STAGES = [
+      {
+        id: "discovery",
+        label: "1. Discovery & Harness",
+        sub: "discovery.py · discovery_harness · ui/progress",
+        details: [
+          "Static AST discovery infers factory/dataclass/YAML configs, shapes/dtypes, loss, optimizer, LR schedule, clip_grad_norm, dropout='rng', and allow_inplace.",
+          "Opt-in --discovery-assistant {local,ollama,nemotron,hybrid} runs pure-stdlib 3-gate CEGIS (17/17 held-out recovery, 4/4 negative rejections, 150M-param RAM guard).",
+          "Live --progress {auto,rich,plain,quiet} streams @@OA_STAGE@@ checklists on stderr across local, SSH, and Modal workers."
+        ],
+        docs: "docs/guides/ML_REPO_GUIDE.md · docs/guides/DISCOVERY_HARNESS.md"
+      },
+      {
+        id: "frontends",
+        label: "2. Frontends → PTX",
+        sub: "pyfront · cppfront · modelfront/graph & einsum",
+        details: [
+          "pyfront/: statically compiles @kernel/@device ASTs (zero user code exec; SourceGraph up to 64 files).",
+          "cppfront.py: nvcc --ptx -DOPENASSEMBLER=1 + 14 stub headers & host-block #if 0 isolation with #line preserved.",
+          "modelfront/: OAFxTracer, static rank 0-8 einsum, ConvTranspose1d/2d, BatchNorm state, gather/index_select/argmax, short-query decode attention, custom_op."
+        ],
+        docs: "docs/reference/KERNELS.md · docs/reference/MODELS.md"
+      },
+      {
+        id: "backend",
+        label: "3. SM80 Backend",
+        sub: "ra.py · spill.py · compile.py · tensor.py",
+        details: [
+          "Scalar: 4x loop unroll, Z3/2^32 divconst (66/66 cases), 65 ptxas_fragments across 24 opcodes, DCE/coalesce, <=250 GPR RA, LDL/STL spilling (<=64 KiB).",
+          "Scheduler: 4/5/13/6-cycle mined A100 pipe latencies, 6 scoreboards with WAR protection, var_lat=False for HADD2.F32, BSSY/BSYNC loop convergence.",
+          "Tensor: SB0 for LDGSTS/DEPBAR, SB1..5 round-robin, LDSM addr WAR, HMMA issue_gap=8, epoch_drain=15, BF16/TF32x3 tensor recipes."
+        ],
+        docs: "docs/architecture/ARCHITECTURE.md · docs/architecture/SM80_NOTES.md"
+      },
+      {
+        id: "isa",
+        label: "4. 128-bit ISA & ELF",
+        sub: "isa/encode.py · container/ · native_ownership",
+        details: [
+          "Encoder('sm_80'): 627 templates across 86 base mnemonics with strict field range validation.",
+          "TensorEncoder: 54 bundled templates + manual LDGSTS/DEPBAR encoders + SHA-256 provenance.",
+          "ELF64 splicer supports CUDA 12.8 ABI v7 & CUDA 13.0 ABI v8 ((e_flags >> 8) & 0xFF), 14 EIATTR tags, native_ownership SHA-256 manifest."
+        ],
+        docs: "docs/architecture/ARCHITECTURE.md · docs/architecture/SM80_NOTES.md"
+      },
+      {
+        id: "runtime",
+        label: "5. Verify & Execute",
+        sub: "emu/ · verify.py · modelfront/runtime · gpu/",
+        details: [
+          "5,862 local tests + 24/24 Modal zero-TOML A100 repository cases + CUDA Compute Sanitizer clean runs.",
+          "Runtime: ctypes libcuda.so.1 launcher, per-phase CUDA graphs patching scalars via cuGraphExecKernelNodeSetParams, --example-batch replay.",
+          "Transports: local Linux, SSH, and Modal with fault-isolated workers."
+        ],
+        docs: "docs/STATUS.md · docs/research/BENCHMARKS.md"
+      }
+    ];
+
+    const BENCH = {
+      kernels: {
+        headers: ["Kernel / Operation", "Config", "Prior / Ref", "Latest OA", "Comparator", "Note"],
+        rows: [
+          ["Fused short-query FP32 decode", "8,192 keys (1×8×2)", "931.71 µs", "31.23 µs", "—", "Temps 48.75 MiB → 264 KiB"],
+          ["KV-cache append + decode step", "8,192 keys (1×8×2)", "—", "54.27 µs", "126.08 µs Ind / 34.69 Tri", "2.32× faster than Inductor"],
+          ["Small batched torch.einsum", "16,385 pts (2×6, 3×3)", "48.38 µs", "8.96 µs", "73.47 µs Ind / 8.19 Tri", "8.20× faster than Inductor"],
+          ["Compact FP32 GQA attention", "8Q / 4KV / 128 tok", "102.53 µs", "61.95 µs", "80.13 µs Inductor", "Beats Inductor on 4 shapes"],
+          ["Selected Linear + gather (fwd)", "512×8192×512, 16 picks", "391.55 µs", "30.59 µs", "326.14 µs Inductor", "10.66× faster than Inductor"],
+          ["Shortlist Linear+gather MSE+SGD", "512×8192×512, 16 picks", "1,716.22* µs", "326.40 µs", "860.42 µs Inductor", "Beats Inductor on 6/7 shapes"],
+          ["argmax / argmin", "3 × 128,257", "—", "8.96 µs", "40.58 µs Ind / 46.08 PT", "4.53× faster than Inductor"],
+          ["Tiled FP32 MSE", "262,144 preds", "67.84 µs", "7.55 µs", "16.00 µs Inductor", "2.12× faster than Inductor"],
+          ["Conv weight grad (CNN Energy)", "Large CNN layer", "875 µs", "422 µs", "517 µs cuDNN", "1.23× faster than cuDNN"]
+        ]
+      },
+      models: {
+        headers: ["Model", "Scale & Mode", "Prior OA", "Latest OA", "Inductor", "OA Ratio"],
+        rows: [
+          ["MobileNet", "Small inference", "—", "132 µs", "—", "3.43×"],
+          ["MobileNet", "Standard inference", "—", "232 µs", "—", "2.31×"],
+          ["MobileNet", "Large inference", "4.74 ms → 995 µs", "695 µs", "619 µs", "0.89×"],
+          ["MobileNet", "Std train (running state)", "—", "2.20 ms", "2.80 ms", "1.27×"],
+          ["MobileNet", "Large training", "32.60 → 7.89 ms", "6.65 ms", "3.19 ms", "0.48×"],
+          ["CNN Energy", "Large training", "4.26 ms", "2.79 ms", "1.70 ms", "0.61×"],
+          ["Ragged Recommender", "Std train (Colab / Modal)", "8.286 ms", "2.552 / 2.212 ms", "2.438 / 1.748 ms", "0.96× / 0.79×"],
+          ["Causal Decoder", "Large inf (compact / bf16)", "2.42 ms", "1.72 ms / 0.76 ms*", "1.29 ms (FP32)", "*BF16 tolerance open"]
+        ]
+      },
+      colab: {
+        headers: ["Repository", "Small Train (OA/Ind)", "Ratio", "Std Train (OA/Ind)", "Ratio", "Std Infer (OA/Ind)", "Ratio"],
+        rows: [
+          ["residual_regression", "375 / 1,796 µs", "4.79×", "440 / 1,750 µs", "3.98×", "138 / 387 µs", "2.81×"],
+          ["cnn_energy", "437 / 1,803 µs", "4.13×", "648 / 1,963 µs", "3.03×", "143 / 519 µs", "3.63×"],
+          ["gated_forecaster", "526 / 2,339 µs", "4.45×", "533 / 2,224 µs", "4.17×", "101 / 323 µs", "3.19×"],
+          ["causal_decoder", "1,086 / 2,936 µs", "2.70×", "1,744 / 3,359 µs", "1.93×", "349 / 518 µs", "1.49×"],
+          ["geometric_attention", "433 / 1,536 µs", "3.55×", "516 / 1,635 µs", "3.17×", "133 / 371 µs", "2.79×"],
+          ["ragged_recommender", "873 / 2,672 µs", "3.06×", "8,566 → 2,552 µs", "0.37 → 0.96×", "355 / 425 µs", "1.20×"]
+        ]
+      }
+    };
+
+    const DOCS = [
+      { file: "docs/README.md", role: ["ml", "kernel", "systems"], desc: "Portal hub, role router, two-route Mermaid diagram, and verification boundary table." },
+      { file: "docs/STATUS.md", role: ["ml", "kernel", "systems"], desc: "Headline table (openassembler status), test/sanitizer gates, and G01–G59 gaps." },
+      { file: "docs/RELEASE_NOTES.md", role: ["ml", "kernel", "systems"], desc: "v1.0.0 release summary, highlights, A100 benchmarks, and upgrade notes." },
+      { file: "docs/guides/GETTING_STARTED.md", role: ["ml", "kernel"], desc: "Homebrew install, updates, Modal/SSH/local/Colima setup, first builds." },
+      { file: "docs/guides/ML_REPO_GUIDE.md", role: ["ml"], desc: "Streamlined ML engineer playbook: preflight, overrides, --example-batch, custom_op." },
+      { file: "docs/guides/ML_REPO_AGENT_PROMPT.md", role: ["ml"], desc: "Copy-paste short and full prompts for AI coding agents." },
+      { file: "docs/guides/DISCOVERY_HARNESS.md", role: ["ml", "systems"], desc: "Live --progress UI and compiler-grounded assisted discovery (--discovery-assistant)." },
+      { file: "docs/reference/COMMANDS.md", role: ["ml", "kernel", "systems"], desc: "Complete CLI parser & --spec reference checked by tools/check_docs.py." },
+      { file: "docs/reference/MODELS.md", role: ["ml"], desc: "PyTorch ops matrix, [model] TOML schema, einsum/attention/indexing, numerics, API." },
+      { file: "docs/reference/KERNELS.md", role: ["kernel"], desc: "Typed Python @kernel, PTX subset, CUDA C++ .cu isolation, gemm, rowwise, fastmm." },
+      { file: "docs/architecture/ARCHITECTURE.md", role: ["systems"], desc: "Pass-by-pass compiler, backend, 128-bit encoder, ELF, emulator & runtime internals." },
+      { file: "docs/architecture/SM80_NOTES.md", role: ["systems"], desc: "Black-box A100 ISA encoding, ELF ABI v8, latencies, HMMA numerics, NCU profiles." },
+      { file: "docs/architecture/DEVELOPMENT.md", role: ["systems"], desc: "Contributor setup (.venv/.env), tests, claim rules, doc ownership & Homebrew publish." },
+      { file: "docs/research/BENCHMARKS.md", role: ["ml", "systems"], desc: "All A100 performance & parity comparisons consolidated in 7 structured tables." },
+      { file: "docs/research/RESEARCH.md", role: ["systems"], desc: "Campaign synthesis and the complete 82-idea experimental ledger." }
+    ];
+
+    let activeStage = "discovery";
+    let activeBench = "kernels";
+    let docRole = "all";
+
+    function renderPipeline() {
+      const nodes = document.getElementById("pipeline-nodes");
+      nodes.innerHTML = STAGES.map((s) => {
+        const active = s.id === activeStage;
+        return `
+          <button data-stage="${s.id}" class="text-left p-3 rounded-lg border transition cursor-pointer ${
+            active ? "border-[var(--primary)] bg-[var(--background)]" : "border-[var(--border)] bg-[var(--card)]"
+          }">
+            <div class="font-semibold text-xs">${s.label}</div>
+            <div class="text-xs font-mono text-[var(--muted-foreground)] mt-1 truncate">${s.sub}</div>
+          </button>`;
+      }).join("");
+
+      const stage = STAGES.find((s) => s.id === activeStage);
+      document.getElementById("stage-detail").innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold">${stage.label} — <span class="font-mono text-[var(--muted-foreground)]">${stage.sub}</span></h3>
+          <span class="text-xs font-mono text-[var(--link)]">${stage.docs}</span>
+        </div>
+        <ul class="text-xs space-y-1.5 text-[var(--muted-foreground)] list-disc pl-4">
+          ${stage.details.map((line) => `<li>${line}</li>`).join("")}
+        </ul>`;
+      nodes.querySelectorAll("button").forEach((btn) => {
+        btn.addEventListener("click", () => { activeStage = btn.dataset.stage; renderPipeline(); });
+      });
+    }
+
+    function renderBench() {
+      document.querySelectorAll(".bench-btn").forEach((btn) => {
+        btn.className = btn.dataset.bench === activeBench
+          ? "bench-btn px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer"
+          : "bench-btn px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer";
+      });
+      const data = BENCH[activeBench];
+      const head = data.headers.map((h) => `<th class="py-2 pr-3">${h}</th>`).join("");
+      const body = data.rows.map((r) => `<tr class="border-b border-[var(--border)]">${r.map((c, i) => `<td class="py-2 pr-3 ${i > 0 ? "font-mono" : "font-medium"}">${c}</td>`).join("")}</tr>`).join("");
+      document.getElementById("bench-table").innerHTML = `
+        <table class="w-full text-left text-xs border-collapse">
+          <thead><tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">${head}</tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    }
+
+    function renderDocs() {
+      document.querySelectorAll(".doc-filter").forEach((btn) => {
+        const active = btn.dataset.role === docRole;
+        btn.className = active
+          ? "doc-filter px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer"
+          : "doc-filter px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer";
+      });
+      const visible = DOCS.filter((d) => docRole === "all" || d.role.includes(docRole));
+      document.getElementById("doc-grid").innerHTML = visible.map((d) => `
+        <div class="p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] space-y-1">
+          <div class="font-mono font-semibold text-[var(--link)]">${d.file}</div>
+          <div class="text-[var(--muted-foreground)] leading-relaxed">${d.desc}</div>
+        </div>`).join("");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => {
+          b.className = b.dataset.tab === target
+            ? "tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer"
+            : "tab-btn px-3 py-1.5 rounded-md font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer";
+        });
+        ["arch", "results", "sm80", "docs"].forEach((id) => {
+          document.getElementById("tab-" + id).classList.toggle("hidden", id !== target);
+        });
+      });
+    });
+
+    document.querySelectorAll(".bench-btn").forEach((btn) => {
+      btn.addEventListener("click", () => { activeBench = btn.dataset.bench; renderBench(); });
+    });
+    document.querySelectorAll(".doc-filter").forEach((btn) => {
+      btn.addEventListener("click", () => { docRole = btn.dataset.role; renderDocs(); });
+    });
+
+    renderPipeline();
+    renderBench();
+    renderDocs();
+  </script>
+</body>
+</html>

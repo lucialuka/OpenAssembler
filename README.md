@@ -4,10 +4,10 @@
 
 <h1 align="center">OpenAssembler</h1>
 
-**Compile customized GPU kernels and Python model graphs to native NVIDIA SASS and cubins.**
+**Compile customized GPU kernels and Python model graphs directly to native NVIDIA SASS and cubins.**
 
-OpenAssembler targets **A100 / SM80**. Its native backend selects instructions,
-allocates registers, schedules dependencies and encodes GPU machine code.
+OpenAssembler targets **NVIDIA A100 (`SM80`)**. Its native backend selects instructions,
+allocates registers, schedules dependencies, and encodes GPU machine code.
 Production execution loads OpenAssembler-owned cubins through the CUDA driver.
 
 <h4 align="center"> Python 3.12+ · Linux and macOS · Apache 2.0 </h4>
@@ -35,7 +35,7 @@ brew install lucialuka/openassembler/openassembler
 ```
 <details>
   <summary>If you are using Modal</summary>
-    If you do not have access to real NVIDIA hardware, you can use Modal for A100 and other Nvidia hardware. Just enter:
+    If you do not have access to local NVIDIA hardware, you can run A100 jobs on Modal:
 
 ```bash
 modal setup
@@ -50,11 +50,9 @@ Start OpenAssembler from your terminal:
 openassembler
 ```
 
-The logo appears each time you open the interactive shell. At its prompt, enter
-commands directly. In your own ML repository, omit the path to use the current
-directory: `inspect`, `compile --backend modal --verify`, then
-`run --backend modal`. Your ML environment can stay active; OpenAssembler uses
-its installed compiler runtime. See [getting started](docs/GETTING_STARTED.md).
+At the interactive prompt, enter commands directly (`inspect`, `compile --backend modal --verify`,
+then `run --backend modal`). Your project's Python environment can stay active; OpenAssembler uses
+its installed compiler runtime. See [Getting Started](docs/guides/GETTING_STARTED.md).
 
 From a source checkout, try the vector-add example on Modal:
 
@@ -64,94 +62,72 @@ run output/first-kernel --spec examples/run_spec.json --backend modal
 exit
 ```
 Choose one backend: `modal`, `local`, or an SSH destination such as `user@host`.
-Local Linux supports compilation and execution with the required CUDA toolkit,
-driver and A100. macOS supports local compilation through Colima; use Modal or
-SSH for GPU execution. Type `help`, `help compile`, or press Tab for completion.
-Type `exit` or press Ctrl-D to return to your terminal.
-
-If an old Python environment shadows the Homebrew executable, run `deactivate`
-in your terminal, then launch `openassembler` again. The
-[getting-started guide](docs/GETTING_STARTED.md) covers local Linux, macOS/Colima
-and SSH setup, the first kernel and model, and troubleshooting.
+Local Linux supports compilation and execution with CUDA tools and an A100;
+macOS supports local compilation through Colima with GPU execution via Modal or SSH.
+If an older Python environment shadows Homebrew, run `deactivate` and relaunch `openassembler`.
 
 > [!NOTE]
-> For more detailed installation guide and some of the experimental runs, plz visit [Getting Started](docs/GETTING_STARTED.md)
+> For detailed installation steps across Modal, SSH, Linux, and macOS/Colima, plus troubleshooting, see [Getting Started](docs/guides/GETTING_STARTED.md).
 
 ## Supported inputs
 
 | Input | Compilation route |
 |---|---|
-| PTX | OpenAssembler parses admitted PTX and compiles it with the native backend. Best for customized MMA (Matrix Multiplication and Addition) operation |
-| Typed Python kernels | **Customized Python kernels use `@kernel` at the top level.** The supported `@kernel` subset lowers to PTX, then uses the native backend. |
-| CUDA C/C++ device sources | nvcc emits PTX; OpenAssembler compiles the admitted PTX. PyTorch C++ extension `.cu` host blocks (`torch/extension.h`, `PYBIND11_MODULE`, `<<<...>>>`) are isolated automatically. |
-| Python model repositories | Zero-config static discovery (including training contracts from `train.py`) or an optional `openassembler.toml` captures supported CPU PyTorch graphs and generates native kernels. |
-| Generated GEMM and rowwise kernels | Dedicated generators compile bounded shape and policy contracts. |
+| PTX | Parses admitted SM80 PTX and compiles through the native backend. |
+| Typed Python kernels | Top-level `@kernel` functions are AST-compiled (never imported) to PTX, then SM80 SASS. |
+| CUDA C/C++ device sources | `nvcc` emits PTX; OA compiles it. PyTorch C++ extension `.cu` host blocks (`torch/extension.h`, `PYBIND11_MODULE`, `<<<...>>>`) are isolated automatically. |
+| Python model repositories | Zero-config static discovery (plus optional `--discovery-assistant`) or `openassembler.toml` captures CPU PyTorch graphs and emits native kernels. |
+| Generated GEMM & rowwise kernels | Checked generators (`gemm`, `rowwise`) compile explicit shape and dispatch contracts. |
 
-These are bounded compiler contracts. Arbitrary Python programs, unsupported
-operations, host launch rewriting and architectures beyond SM80 are not
-supported. Unsupported GPU operations fail explicitly. The production route
-does not use Triton, Inductor or vendor GPU fallback. See
-[MODELS.md](docs/MODELS.md) for supported PyTorch operations and
-[KERNELS.md](docs/KERNELS.md) for the kernel-language subsets.
+These are bounded compiler contracts: arbitrary Python, dynamic control flow, and architectures
+beyond SM80 are rejected with exact source lines and zero vendor GPU fallback. See
+[MODELS.md](docs/reference/MODELS.md) and [KERNELS.md](docs/reference/KERNELS.md).
 
 ## Build, inspect and run
 
->[!NOTE]
->Most idiomatic PyTorch repositories (including training scripts, `nn.MultiheadAttention`, GQA, `Dropout`, `inplace=True`, `F.pad`, dataclass configs, 3-D cross-entropy with `ignore_index`/`label_smoothing`, and PyTorch extension `.cu` files) now build directly without writing `openassembler.toml` or editing source code: run `inspect /path/to/repo --preflight`, then `compile /path/to/repo --backend modal --verify` and `run /path/to/repo --backend modal --verify-application`.
+> [!NOTE]
+> Most idiomatic PyTorch repositories (including `nn.MultiheadAttention`, GQA, `F.pad`, training `Dropout`, `inplace=True`, `dataclass`/YAML configs, static FP32 `torch.einsum`, `ConvTranspose1d/2d`, `BatchNorm` running state, `argmax`/`argmin`, `torch.gather`/`index_select`, 3-D cross-entropy, and PyTorch extension `.cu` files) build without modifying source code or writing `openassembler.toml`.
 >
->For overrides (`openassembler init`, `openassembler.toml`), custom `@kernel` Python functions, and remaining limitations, see the [***Guide for Engineers***](docs/ML_REPO_GUIDE.md).
->
->To have a coding agent run preflight and make only minimal adjustments where needed, use the [***Prompt for Your Agent***](docs/ML_REPO_AGENT_PROMPT.md).
+> See the [ML Repo Guide](docs/guides/ML_REPO_GUIDE.md) for the engineer workflow, or hand [ML Repo Agent Prompt](docs/guides/ML_REPO_AGENT_PROMPT.md) to a coding agent.
 
-After starting `openassembler`, use the same repository path across the workflow:
+```text
+inspect /path/to/repo --preflight
+compile /path/to/repo --backend modal --verify
+run /path/to/repo --backend modal --verify-application
+```
 
-    inspect /path/to/repo --preflight
-    compile /path/to/repo --backend modal --verify
-    run /path/to/repo --backend modal --verify-application
-
-Use cnr to compile and run in one command. The compile step writes a manifest,
-cubins, and readable SASS listings by default. Model bundles also save their
-graph plan, weights and launch metadata. Run loads saved artifacts and does not recompile.
-See the [command reference](docs/COMMANDS.md) for flags, defaults, outputs and
-launch specifications.
-
-For Python models, [MODELS.md](docs/MODELS.md) covers discovery, configuration,
-supported operations, training and the Python API.
+Use `cnr` to compile and replay in one command (pass `--discovery-assistant local|ollama|nemotron|hybrid`
+for complex multi-file repos or `--example-batch FILE.npz` for saved input/target batches). See
+[COMMANDS.md](docs/reference/COMMANDS.md) for all flags and `--spec` launch options.
 
 ## Architecture and results
 
-PTX, typed Python and CUDA source converge on PTX before OpenAssembler's SM80
-backend. PyTorch models are captured on the CPU with torch FX, differentiated,
-and lowered to OA-generated kernels. NVIDIA tools parse CUDA C/C++ and supply the
-cubin container; every executed instruction is OpenAssembler's. See
-[ARCHITECTURE.md](docs/ARCHITECTURE.md).
+PTX, typed Python, CUDA C/C++, and PyTorch FX graphs converge on OpenAssembler's SM80 backend,
+128-bit ISA encoder, and ELF cubin container (`ARCHITECTURE.md`). Measured highlights on A100:
+- **`3.43×` / `2.31×`** MobileNet inference speedup (`1.27×` standard training) vs. Inductor;
+- **`31.23 µs`** fused short-query FP32 decode attention (`8,192` keys; `54.27 µs` with cache append vs. `126.08 µs` Inductor);
+- **`8.96 µs`** fused small batched `einsum` projections (`8.20×` faster than Inductor);
+- **`30.59 µs`** fwd / **`326.40 µs`** MSE+SGD on selected FP32 `Linear + gather` (`10.66×` / `2.64×` vs. Inductor);
+- **`5,862`** local tests & **`24/24`** Modal zero-TOML A100 repo checks passing (`ptxas`/Inductor gaps remain on large dense shapes).
 
-On an A100, OpenAssembler was faster than Inductor/Triton in 23 of 24 small
-and standard model measurements from the December 7 sweep. The broader
-benchmark branch reached parity on 2 of 10 attempted large inference cases.
-Same-source ptxas remains faster on measured tensor GEMMs. [Performance results
-and open gaps](docs/STATUS.md)
+See [STATUS.md](docs/STATUS.md), [BENCHMARKS.md](docs/research/BENCHMARKS.md), and
+[RELEASE_NOTES.md](docs/RELEASE_NOTES.md).
 
 ## Documentation
 
-Start at the [documentation home](docs/README.md).
+Start at the **[Documentation Hub](docs/README.md)**.
 
-For a guided overview of the architecture, compilation paths, workflows, and
-evidence, see the [OpenAssembler Wiki](docs/WIKI.md).
+| Category | Document | Focus |
+|---|---|---|
+| Overview | [Status](docs/STATUS.md) · [Release Notes](docs/RELEASE_NOTES.md) | Headline results (`openassembler status`), test gates, `G01`–`G59` gaps, `v1.0.0` notes |
+| Guides | [Getting Started](docs/guides/GETTING_STARTED.md) · [ML Repo Guide](docs/guides/ML_REPO_GUIDE.md) | Install, backends, end-to-end ML workflow, `@kernel`/`custom_op`, troubleshooting |
+| Discovery & Agent | [Discovery Harness](docs/guides/DISCOVERY_HARNESS.md) · [Agent Prompt](docs/guides/ML_REPO_AGENT_PROMPT.md) | `--progress` stage UI, `--discovery-assistant` modes, copy-paste coding agent prompts |
+| Reference | [Models](docs/reference/MODELS.md) · [Kernels](docs/reference/KERNELS.md) · [Commands](docs/reference/COMMANDS.md) | PyTorch ops & `[model]` schema, kernel subsets, every CLI command & `--spec` flag |
+| Internals | [Architecture](docs/architecture/ARCHITECTURE.md) · [SM80 Notes](docs/architecture/SM80_NOTES.md) · [Development](docs/architecture/DEVELOPMENT.md) | Compiler passes, A100 ISA/latencies/hazards, contributor rules & releases |
+| Research | [Benchmarks](docs/research/BENCHMARKS.md) · [Research Ledger](docs/research/RESEARCH.md) · [Explorer](docs/research/openassembler_explorer.html) | Full A100 tables, experimental synthesis, 82-idea ledger, interactive browser view |
 
-| Reference | Use it for |
-|---|---|
-| [Getting started](docs/GETTING_STARTED.md) | Install, backends, first kernel and model, troubleshooting |
-| [Models](docs/MODELS.md) | PyTorch model compilation, training and runtime |
-| [Discovery & stages](docs/DISCOVERY_HARNESS.md) | Live CLI stage checklist and compiler-grounded assisted model discovery |
-| [Kernels](docs/KERNELS.md) | PTX, CUDA C/C++ and typed Python kernel support |
-| [Commands](docs/COMMANDS.md) | CLI syntax, options and outputs |
-| [Status](docs/STATUS.md) | Current results and known gaps |
-| [Development](docs/DEVELOPMENT.md) | Contributor setup, tests and rules |
-
-The compiler and runtime live in openassembler/. Examples are in examples/,
-regressions in tests/, and experiments with their raw results in exp/ and
-compiler_exp/.
+The compiler and runtime live in `openassembler/`, examples in `examples/` and `testcases/`,
+tests in `tests/`, and isolated experiment drivers in `exp/` and `compiler_exp/`.
 
 Licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 

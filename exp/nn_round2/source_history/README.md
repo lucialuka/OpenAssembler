@@ -93,6 +93,6 @@ PY
 ```
 
 [Recovery driver](../recover_sources.py) and
-[shared evidence conventions](../../../docs/DEVELOPMENT.md) describe the
+[shared evidence conventions](../../../docs/architecture/DEVELOPMENT.md) describe the
 implementation and broader validity requirements. The archive adds no new
 GPU performance measurement.

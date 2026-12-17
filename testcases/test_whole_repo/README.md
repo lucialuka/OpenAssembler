@@ -58,9 +58,10 @@ saved application automatically. `run` replays the captured source/arguments;
 edit the configuration and compile again to change the workload.
 
 Python training control flow and the matching PyTorch runtime remain part of
-execution. Capture uses PyTorch 2.7.1 on an A100; replay must match its exact
-recorded runtime. See [repository transport setup](../../docs/REPOSITORY_WORKFLOW.md)
-and [application contracts](../../docs/FRONTENDS.md#pytorch-training-applications).
+execution. This historical fixture targets the retired `[application]` format; for the
+production OpenAssembler-native model workflow, see
+[the ML repository guide](../../docs/guides/ML_REPO_GUIDE.md) and
+[the model contract reference](../../docs/reference/MODELS.md).
 
 The application report stores `eager_timing` and `timing` records when profiling
 is enabled. These timings compare PyTorch eager execution with the captured

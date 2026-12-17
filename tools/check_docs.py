@@ -205,7 +205,7 @@ class Checker:
         self.fail(path, "expected a Markdown headline table for the `status` command")
 
     def check_cli(self):
-        path = self.root / "docs/COMMANDS.md"
+        path = self.root / "docs/reference/COMMANDS.md"
         if not path.is_file():
             self.fail(path, "missing single-file command reference")
             return

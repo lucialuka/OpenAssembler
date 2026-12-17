@@ -2,7 +2,7 @@
 
 Status: production integrated; complete source-exact evidence retained.
 The canonical contract and remaining G11 limits are in the
-[wide scalar dossier](../../../docs/KERNELS.md).
+[wide scalar dossier](../../../docs/reference/KERNELS.md).
 
 ## Gap and solution
 

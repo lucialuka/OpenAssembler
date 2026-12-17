@@ -257,7 +257,7 @@ def python_kernel_warnings(text: str) -> list[str]:
         if foreign:
             kind = "Triton" if "triton" in foreign or foreign == "jit" else "Numba"
             warnings.append(f"line {node.lineno}: {node.name} is a {kind} kernel (@{foreign}); OpenAssembler does "
-                            "not compile it. Translate it to an @kernel function (docs/ML_REPO_GUIDE.md)")
+                            "not compile it. Translate it to an @kernel function (docs/guides/ML_REPO_GUIDE.md)")
             continue
         used = sorted({n.func.id if isinstance(n.func, ast.Name) else n.func.attr
                        for n in ast.walk(node) if isinstance(n, ast.Call)

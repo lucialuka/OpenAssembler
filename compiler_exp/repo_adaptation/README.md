@@ -28,4 +28,4 @@ continues to select Modal.
 
 These fixtures exercise common repository patterns with small fixed shapes. Use
 your model's representative batch shapes, precisions and inputs for acceptance
-testing. [Engineer guide](../../docs/ML_REPO_GUIDE.md)
+testing. [Engineer guide](../../docs/guides/ML_REPO_GUIDE.md)

@@ -128,7 +128,7 @@ class Updater:
             return self.git(check)
         self.out("This installation is not managed by Homebrew or Git. Update it with:\n"
                  f"  {sys.executable} -m pip install --upgrade 'git+{REPOSITORY}'\n"
-                 "or switch to Homebrew (see docs/GETTING_STARTED.md).")
+                 "or switch to Homebrew (see docs/guides/GETTING_STARTED.md).")
         return 1
 
 

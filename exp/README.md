@@ -3,7 +3,7 @@
 This directory contains isolated research drivers and raw results. It is not an
 alternative documentation tree and is not imported by the production compiler.
 The canonical findings and exact reproduction commands are in the
-[per-idea catalogue](../docs/RESEARCH.md).
+[per-idea catalogue](../docs/research/RESEARCH.md).
 
 Updated November 11, 2026. The latest production promotion evidence is the
 [completed exact-shape replay](dispatch_tuning/RESULTS.md): 42 GEMM contracts
@@ -31,11 +31,11 @@ report is in [shape_coverage/report_review.md](shape_coverage/report_review.md).
 
 Keep raw samples, failed gates and identities; do not create another phase
 report that duplicates a dossier. Generated build/payload caches remain
-noncanonical. [Development conventions](../docs/DEVELOPMENT.md) explain evidence
+noncanonical. [Development conventions](../docs/architecture/DEVELOPMENT.md) explain evidence
 levels, promotion requirements and retained documentation provenance.
 
 Superseded narrative reports were removed after their unique findings moved
 into the canonical dossiers. Exact prior text is retained once in
-[documentation provenance](../docs/DEVELOPMENT.md);
+[documentation provenance](../docs/architecture/DEVELOPMENT.md);
 historical raw success and failure records remain evidence, rather than being
 advertised as tests of the latest compiler.

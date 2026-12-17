@@ -1,7 +1,7 @@
 # Scalar semantic acceptance and source diagnostics
 
 The canonical contract, implementation decisions and evidence limits are in
-[semantic acceptance](../../docs/KERNELS.md). The broader
+[semantic acceptance](../../docs/reference/KERNELS.md). The broader
 priority list is [coverage priorities](../../docs/STATUS.md#known-gaps).
 
 `input-review.txt` preserves the November 19 user-supplied independent review.

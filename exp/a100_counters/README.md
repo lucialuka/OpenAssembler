@@ -1,9 +1,9 @@
 # A100 counter-study workspace
 
 The canonical methods, command sets and conclusions are in
-[Hardware-counter-guided tensor analysis](../../docs/RESEARCH.md#tensor-counter-profiling).
-The [Morton dossier](../../docs/RESEARCH.md#morton-cta-order) and
-[direct-pointer dossier](../../docs/RESEARCH.md#direct-pointer-homes) state
+[Hardware-counter-guided tensor analysis](../../docs/research/RESEARCH.md#tensor-counter-profiling).
+The [Morton dossier](../../docs/research/RESEARCH.md#morton-cta-order) and
+[direct-pointer dossier](../../docs/research/RESEARCH.md#direct-pointer-homes) state
 which later measurements support actual implementation choices.
 
 `run.py` is the current bounded driver; `counter-validation_*.json` are raw

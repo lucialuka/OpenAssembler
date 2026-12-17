@@ -7,7 +7,7 @@ Homebrew, Python, Modal and SSH setup commands run in your regular terminal.
 This is the reference for every `openassembler` command and flag; it is checked
 against the CLI parser by `tools/check_docs.py`. For what each input route
 supports see [MODELS.md](MODELS.md) and [KERNELS.md](KERNELS.md); for installation
-see [GETTING_STARTED.md](GETTING_STARTED.md).
+see [GETTING_STARTED.md](../guides/GETTING_STARTED.md).
 
 Examples using `examples/` paths assume a source checkout. Compiling needs
 NVIDIA's CUDA tools (`ptxas`, `nvdisasm`, and `nvcc` for CUDA C/C++) locally or on
@@ -88,7 +88,7 @@ with skip reasons, warnings, and build system hints.
 | Option | Default | Meaning |
 |---|---|---|
 | `--preflight` | Off | Run static AST preflight (scaffolding contract, `ADAM_ZERO_GRAD_BIAS_TRAP`, unregistered `autograd.Function`, `Dropout(p>0)`, `inplace=True`, PyTorch extension `.cu` auto-isolation info, CUDA extension wrapper pairings and missing `extern "C"` warnings, foreign Triton/Numba kernels, hard model blockers vs. `host_notices` for `train.py`/`infer.py`/`losses/`) plus live CPU FX preflight (`fx_preflight`, guarded by `OPENASSEMBLER_PREFLIGHT_MAX_PARAMS`, default `150000000`) when `torch` is installed in the active environment. |
-| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | When static discovery is incomplete, run the 3-gate compiler-grounded discovery harness (`local` offline ML/RL policy, `nemotron` API CEGIS requiring `NVIDIA_API_KEY`, `ollama` local Ollama server, or `hybrid` local-first escalation) and verify the contract via isolated CPU FX preflight. Provenance appears in `model_discovery.assistance`. [Assisted discovery](DISCOVERY_HARNESS.md) |
+| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | When static discovery is incomplete, run the 3-gate compiler-grounded discovery harness (`local` offline ML/RL policy, `nemotron` API CEGIS requiring `NVIDIA_API_KEY`, `ollama` local Ollama server, or `hybrid` local-first escalation) and verify the contract via isolated CPU FX preflight. Provenance appears in `model_discovery.assistance`. [Assisted discovery](../guides/DISCOVERY_HARNESS.md) |
 | `--json` | Off | Emit the complete machine-readable inventory (including `preflight` when `--preflight` is set and `model_discovery.assistance` when assisted discovery runs) on `stdout` without decorative progress output. |
 
 Exit 0 means a configured model, an inferred/scaffolded model contract, or a
@@ -190,24 +190,9 @@ welcome screen and return the last command's exit status.
 
 ## `compile`: kernel files, source trees and native model graphs
 
-The [indexed language-model example](../examples/native_language_model/openassembler.toml)
-uses the ordinary `compile PATH --verify` and saved `run PATH --verify` route.
-Model config accepts per-input `f32`/`i64`/`bool`, integer verification
-`input_ranges`, `factory_config`, `loss="mse"`/`"cross_entropy"` (rank-2+
-`[..., classes]` logits with optional `ignore_index` and `label_smoothing`),
-`output_key`/`output_index`, `dropout` (`"error"`/`"eval"`/`"rng"`),
-`allow_inplace`, `prepare` (`"strict"`/`"auto_cpu_fp32"`), `autograd_functions`,
-`clip_grad_norm` (positive finite global L2 norm clip),
-`optimizer="sgd"`/`"adam"`/`"adamw"`, `beta1`, `beta2`, `epsilon`,
-`weight_decay`, `lr_schedule`, and optional `optimizer_fusion`.
-SGD also accepts `momentum`, `dampening`, `nesterov` and `maximize`; Adam/AdamW
-accept `amsgrad` and `maximize`. Nondefault optimizer policies, `lr_schedule`,
-`dropout = "rng"`, and `clip_grad_norm` require direct execution, and AMSGrad
-requires split updates. See [MODELS.md](MODELS.md) for the complete model and
-optimizer contract.
-Embedding indices and cross-entropy labels are range-checked on the device:
-out-of-range rows become NaN and the runtime raises at its next call or
-`synchronize()`.
+For the complete `[model]` TOML schema, optimizer options, precision modes, and
+on-device bounds checks (e.g. [examples/native_language_model/openassembler.toml](../../examples/native_language_model/openassembler.toml)),
+see [MODELS.md](MODELS.md#configuration).
 
 
 ```sh
@@ -298,8 +283,8 @@ These options are also accepted by `cnr`.
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
-| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness or local Ollama when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (3-round NVIDIA Nemotron CEGIS harness; requires client-only `NVIDIA_API_KEY`), `ollama` (local Ollama server, default `nemotron-mini:4b`), or `hybrid` (runs `local` first and escalates to Nemotron only on abstention/failure). `--dry-run` never contacts remote or Ollama APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Discovery harness & metrics](DISCOVERY_HARNESS.md) |
-| `--progress auto\|rich\|plain\|quiet` | `auto` | Live compilation stage checklist UI on `compile`, `compiler`, and `cnr`: `auto` renders an animated TTY checklist (spinner, elapsed timings, `└─` sub-details, progress bar) and falls back to static plain-text lines on non-TTY pipes, CI, `NO_COLOR`, or `TERM=dumb`; `rich` requests animated redraws (still degrades to `plain` under `NO_COLOR` / `TERM=dumb`); `plain` emits sequential `[…]`/`[✓]`/`[-]`/`[!]`/`[✗]` lines with zero ANSI escapes or carriage returns; `quiet` suppresses progress output. Writes strictly to `stderr` so `stdout` stays clean for `--json` and pipelines. [Compilation progress](DISCOVERY_HARNESS.md#1-visual-compilation-stage-checklist---progress) |
+| `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness or local Ollama when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (3-round NVIDIA Nemotron CEGIS harness; requires client-only `NVIDIA_API_KEY`), `ollama` (local Ollama server, default `nemotron-mini:4b`), or `hybrid` (runs `local` first and escalates to Nemotron only on abstention/failure). `--dry-run` never contacts remote or Ollama APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Discovery harness & metrics](../guides/DISCOVERY_HARNESS.md) |
+| `--progress auto\|rich\|plain\|quiet` | `auto` | Live compilation stage checklist UI on `compile`, `compiler`, and `cnr`: `auto` renders an animated TTY checklist (spinner, elapsed timings, `└─` sub-details, progress bar) and falls back to static plain-text lines on non-TTY pipes, CI, `NO_COLOR`, or `TERM=dumb`; `rich` requests animated redraws (still degrades to `plain` under `NO_COLOR` / `TERM=dumb`); `plain` emits sequential `[…]`/`[✓]`/`[-]`/`[!]`/`[✗]` lines with zero ANSI escapes or carriage returns; `quiet` suppresses progress output. Writes strictly to `stderr` so `stdout` stays clean for `--json` and pipelines. [Compilation progress](../guides/DISCOVERY_HARNESS.md#1-visual-compilation-stage-checklist---progress) |
 | `--example-batch FILE.npz` | Synthetic inputs | Supply positional inputs and optional training targets. Repeat for multiple batches with matching shapes and dtypes. Also works with the `compiler` alias and `cnr`. |
 | `--train` / `--infer` | Discovered / TOML | Force `mode = "training"` or `mode = "inference"` (mutually exclusive). |
 | `--model-math MODE` | `fp32` / TOML | Select `fp32`, `f16_rne_f32_accum`, `bf16_rne_f32_accum`, or `tf32x3_f32_accum`. All modes keep FP32 accumulation and model storage. The [TF32 mode](MODELS.md#compensated-tf32-projections) applies to eligible forward linear projections. |
@@ -420,9 +405,9 @@ measured baseline retentions. Twenty-four select tile64 variants, including 22
 with copy-address reuse; two select Morton8. The remaining tuned entries use
 128-tile pointer policies. These counts describe the current evidence, not a
 promise that neighboring shapes or a future toolkit have the same fastest
-policy. See the [dispatch research entry](RESEARCH.md#shape-aware-native-gemm-dispatch)
-and the [original measured matrix](../exp/dispatch_tuning/RESULTS.md) plus
-[two-contract extension](SM80_NOTES.md).
+policy. See the [dispatch research entry](../research/RESEARCH.md#shape-aware-native-gemm-dispatch)
+and the [original measured matrix](../../exp/dispatch_tuning/RESULTS.md) plus
+[two-contract extension](../architecture/SM80_NOTES.md).
 
 To compare the current admitted native policies on a particular A100 and keep
 the result for a later compile:
@@ -493,7 +478,7 @@ generators do not automatically replace arbitrary Python loops or operators
 inside captured PyTorch graphs. Tiny cases can regress; read the research entry's
 timing scope before treating the command as a dispatch recommendation.
 
-The [rowwise dispatch research entry](RESEARCH.md#shape-aware-rowwise-dispatch)
+The [rowwise dispatch research entry](../research/RESEARCH.md#shape-aware-rowwise-dispatch)
 lists the five entries, independent replay gates and rejected near-threshold
 candidates. The CLI has no rowwise GPU-autotuning flag; its automatic route is
 the installed exact table, with manual geometry available for new experiments.
@@ -553,7 +538,7 @@ runner, not a full CUDA toolkit. Modal execution needs the authenticated
 | `--application NAME` | Disabled | Retained compatibility spelling; legacy Inductor bundles reject. Cannot combine with `--kernel`, `--source`, `--spec`, `--from-results`, or `--save-jobs`. |
 | `--app-arg ARG` | Disabled | Retained compatibility spelling; native model input data is passed to its native call API. A supplied list must exactly match the saved argument list; it does not specialize a new shape. Use `--app-arg=--flag` for a token beginning with `-`. |
 | `--verify-application` | Off | Verify a native model replay against its CPU reference, checking outputs, gradients, parameters, workspace guards and profiler ownership. |
-| `--example-batch FILE.npz` | Synthetic inputs | Run a native model with a matching example batch. Repeat for several batches. See the [export and replay example](ML_REPO_GUIDE.md#e-input-data-and-what-training-means-here). |
+| `--example-batch FILE.npz` | Synthetic inputs | Run a native model with a matching example batch. Repeat for several batches. See the [export and replay example](../guides/ML_REPO_GUIDE.md#input-data-and-what-training-means-here). |
 
 For native models, `--backend auto` reuses the saved transport. Override it with
 `local`, `modal`, `user@host` or `ssh --host HOST`. `--verify-application` checks
@@ -859,4 +844,4 @@ For ambiguous kernels, inspect the manifest and use `--source`/`--kernel`.
 For an incorrect guessed launch, provide `--spec` rather than increasing N at
 random. For a different application shape, edit its configuration and recompile.
 For architecture, numerical and performance limits, see [MODELS.md](MODELS.md),
-[KERNELS.md](KERNELS.md) and [STATUS.md](STATUS.md); a successful argument parse is not a hardware-support guarantee.
+[KERNELS.md](KERNELS.md) and [STATUS.md](../STATUS.md); a successful argument parse is not a hardware-support guarantee.
