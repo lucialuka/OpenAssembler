@@ -30,7 +30,7 @@ const COMMANDS: readonly TerminalCommand[] = [
     typeDurSec: 0.45,
     outputs: [
       {
-        text: "OpenAssembler v0.4.0  |  SM80 Native Backend  |  Target: A100",
+        text: "OpenAssembler v1.0.0  |  SM80 Native Backend  |  Target: A100",
         color: COLORS.cyan,
         delaySec: 0.55,
       },

@@ -162,8 +162,8 @@ def test_bump_increments_revision_and_keeps_resources():
 
 def test_bump_adds_revision_or_resets_it_for_a_new_version():
     assert "  revision 1\n" in bump.rewrite(formula(revision=""), commit="4" * 40, sha256="5" * 64, version="0.3.1")
-    new = bump.rewrite(formula(), commit="4" * 40, sha256="5" * 64, version="0.4.0")
-    assert '  version "0.4.0"' in new and "revision" not in new
+    new = bump.rewrite(formula(), commit="4" * 40, sha256="5" * 64, version="1.0.0")
+    assert '  version "1.0.0"' in new and "revision" not in new
 
 
 def test_bump_is_idempotent_and_validates_inputs():

@@ -1,4 +1,4 @@
 """OpenAssembler: a Python / CUDA C / C++ (and PTX) to NVIDIA SASS compiler with its own
 backend, built on from-scratch reverse engineering of the Volta+ 128-bit SASS ISA."""
 
-__version__ = "0.4.0"
+__version__ = "1.0.0"
