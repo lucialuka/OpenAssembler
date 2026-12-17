@@ -164,6 +164,14 @@ Measured on Apple Silicon with Ollama 0.33.3 (`nemotron-mini:4b`) across 5 resol
 - **Single-pass Ollama:** `3/5` exact contract + capture, `0/2` abstentions (accepted invalid/incorrect proposals).
 - **Harness + Ollama (`--discovery-assistant ollama`):** **`5/5` exact contract + capture** (`4.34 s` late-batch single attempt, `6.19 s` registry factory with 1 repair), **`2/2` abstentions** (`< 0.06 s`), with two recovered fixtures verified end-to-end on Modal `A100-SXM4-40GB`.
 
+The broader 21-repository live comparison used the same local Nemotron Mini
+weights and the same CPU checker across methods. Both Ollama paths recovered
+only the static control. The experimental compiler-verified path accepted
+zero incorrect contracts across 21 cases, compared with 13 on the existing
+structured-output path. The offline-first configuration made ten model calls
+and recovered the same 17 contracts as the offline policy alone.
+[Live on-device results and reproduction commands](../compiler_exp/discovery_harness/README.md#live-on-device-nemotron-on-all-21-repositories)
+
 ### 4C. Read-Only Empirical Audit Across ML Repositories `01`–`10`
 
 Audited across all 10 repositories in `testcases/` (`01`–`05` tested on temporary copies with `openassembler.toml` removed; complex production repos `06`–`10` audited strictly read-only without modifying any testcase file; recorded in [`testcases-01-10-audit.json`](../compiler_exp/discovery_harness/testcases-01-10-audit.json)):

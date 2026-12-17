@@ -47,6 +47,55 @@ Artifacts: `openassembler/modelfront/discovery_policy.json` (trained weights) an
 - **Hybrid Saves 63.0% of LLM API Calls:** Resolving 15/17 solvable repos locally cuts API calls from `27` (`nemotron_harness_cegis`) to `10` (`hybrid_local_plus_nemotron`) while achieving `17/17` (`100.0%`) full-contract accuracy and `0/21` incorrect proposals.
 - **Security Gate 1 Probe (`4/4`, `100.0%` blocked):** Explicitly blocks `build_backend="ssh"`, `host="evil.attacker.invalid"`, entrypoint path traversal `../etc/passwd`, and `custom_ops` kernel traversal `../../escape.cu:evil`.
 
+### Live on-device Nemotron on all 21 repositories
+
+The same corpus ran on an Apple M4 with 16 GiB RAM and Ollama 0.33.3
+serving `nemotron-mini:4b` (4.2B parameters, Q4_K_M) over loopback.
+Each configuration includes the initial static discovery. The one full
+contract common to all configurations came from that stage. An independent
+CPU FX check grades the resulting contracts. The optional local model stays
+loaded, and the measurements bypass the OpenAssembler discovery cache.
+Latency includes the discovery path and any verification it performs.
+The independent grading pass runs outside the timing.
+
+| Discovery path | Exact contracts | Incorrect proposals | Negative cases rejected | Model calls | Median / P95 |
+|---|---:|---:|---:|---:|---:|
+| Updated offline policy and CPU preflight | 17/17 | 0/21 | 4/4 | 0 | 3.04 / 4.70 s |
+| Existing Ollama structured-output path | 1/17 | 13/21 | 2/4 | 24 | 6.11 / 12.59 s |
+| Experimental compact evidence and compiler verification | 1/17 | 0/21 | 4/4 | 44 | 28.77 / 40.03 s |
+| Offline policy, then experimental Ollama | 17/17 | 0/21 | 4/4 | 10 | 3.61 / 25.82 s |
+
+The experiment packs training observations, module signatures, and short
+source excerpts into at most 6,800 bytes of repository evidence per request.
+It uses a 4,096-token context and a 512-token reply limit. The compiler checks
+the candidate before accepting it and can send back its validation error.
+Eight replies in the direct experimental run hit the generation limit
+with incomplete JSON. This comparison recorded those responses before
+the bounded JSON retry was added. All model requests reached the loopback
+server. The offline-first row combines the measured stages on the cases
+that reached them. All ten calls in that row were spent on the four negative
+cases, which the offline policy had already rejected.
+
+We reran both newly recovered repositories with the JSON retry enabled.
+Each first reply was still truncated. Each retry returned complete JSON,
+but the proposals repeated fields from the repair feedback and failed local
+validation. Both cases used three model calls and recovered zero contracts
+through Nemotron. The offline policy continued to recover both contracts.
+
+On this corpus, the compiler verification removed the incorrect proposals
+seen in the existing Ollama path. Neither Ollama path added a verified
+contract beyond static discovery. More capable local models and live
+hosted Nemotron still need independent measurements.
+[Full case results and token counts](ollama-eval-results.json)
+
+Run the live comparison with the model installed in Ollama, or exercise the
+offline policy without starting Ollama.
+
+```bash
+python -m compiler_exp.discovery_harness.evaluate_ollama --out /tmp/oa-ollama.json
+python -m compiler_exp.discovery_harness.evaluate_ollama --policy-only --out /tmp/oa-policy.json
+```
+
 ## 4. Reproduction Commands
 
 ```sh

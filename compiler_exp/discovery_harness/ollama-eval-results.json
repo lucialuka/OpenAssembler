@@ -1,0 +1,3778 @@
+{
+  "schema": 1,
+  "host": "macOS-15.6.1-arm64-arm-64bit-Mach-O",
+  "model": "nemotron-mini:4b",
+  "model_digest": "ed76ab18784f5a01c9ec5b3c250e964d4f9c7a983e59ba041bb995f0fe2e8fb3",
+  "model_details": {
+    "parent_model": "",
+    "format": "gguf",
+    "family": "nemotron",
+    "families": [
+      "nemotron"
+    ],
+    "parameter_size": "4.2B",
+    "quantization_level": "Q4_K_M",
+    "context_length": 4096,
+    "embedding_length": 3072
+  },
+  "ollama_version": "0.33.3",
+  "model_context": 4096,
+  "harness_reply_tokens": 512,
+  "harness_evidence_bytes": 6800,
+  "configurations": {
+    "local_policy": {
+      "config": "local_policy",
+      "evidence_level": "trained offline policy and CPU preflight",
+      "solvable_recovered": 17,
+      "solvable_total": 17,
+      "solvable_recovery_rate": 1.0,
+      "full_contract_exact": 17,
+      "full_contract_accuracy": 1.0,
+      "custom_op_tp": 3,
+      "custom_op_fp": 0,
+      "custom_op_fn": 0,
+      "custom_op_precision": 1.0,
+      "custom_op_recall": 1.0,
+      "incorrect_proposals": 0,
+      "total_repos": 21,
+      "incorrect_proposal_rate": 0.0,
+      "group_c_correct_rejections": 4,
+      "group_c_total": 4,
+      "group_c_abstention_accuracy": 1.0,
+      "round1_clean_recoveries": 17,
+      "repaired_or_multiround_recoveries": 0,
+      "repair_lift": 0.0,
+      "total_api_calls": 0,
+      "latency_ms": {
+        "median_ms": 3041.07,
+        "p95_ms": 4696.36,
+        "mean_ms": 2718.69,
+        "phase_mean_ms": {
+          "context_ms": 17.56,
+          "local_policy_ms": 1.01,
+          "verify_ms": 2675.92
+        },
+        "cache_hit_median_ms": null
+      },
+      "per_case": [
+        {
+          "case_id": "tc01_tabular_residual_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 8.23,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc02_cnn_image_classifier_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 1948.71,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 5.1,
+            "local_policy_ms": 0.36,
+            "verify_ms": 1934.68
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc03_tiny_causal_lm_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 4045.22,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 17.42,
+            "local_policy_ms": 0.64,
+            "verify_ms": 3998.04
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc04_custom_kernels_in_model_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 4680.04,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 13.64,
+            "local_policy_ms": 0.7,
+            "verify_ms": 4647.88
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok_without_nvcc"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_eager_static_cu",
+              "error": null,
+              "evidence": "cpu_eager_and_static_cu_verified_no_nvcc"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc05_layers_and_masks_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 3957.41,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 15.17,
+            "local_policy_ms": 8.1,
+            "verify_ms": 3898.72
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "yaml_config_transformer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3408.98,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 14.37,
+            "local_policy_ms": 0.92,
+            "verify_ms": 3385.41
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "json_config_mlp",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2582.22,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 2.83,
+            "local_policy_ms": 0.48,
+            "verify_ms": 2575.27
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_model_registry",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3569.15,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 8.86,
+            "local_policy_ms": 1.21,
+            "verify_ms": 3539.12
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "long_file_bottom_factory",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3012.07,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 12.07,
+            "local_policy_ms": 0.55,
+            "verify_ms": 2980.71
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "nested_dataclass_dropout_inplace",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 4696.36,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 8.55,
+            "local_policy_ms": 1.11,
+            "verify_ms": 4672.32
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_input_three_dtypes",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3258.35,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 14.24,
+            "local_policy_ms": 0.61,
+            "verify_ms": 3236.39
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_cuda_op_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3614.69,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 11.58,
+            "local_policy_ms": 0.64,
+            "verify_ms": 3599.1
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok_without_nvcc"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_eager_static_cu",
+              "error": null,
+              "evidence": "cpu_eager_and_static_cu_verified_no_nvcc"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_py_kernel_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3041.07,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 15.63,
+            "local_policy_ms": 0.83,
+            "verify_ms": 3019.0
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tuple_output_ce_label_smoothing",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 4200.7,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 11.69,
+            "local_policy_ms": 1.48,
+            "verify_ms": 4177.09
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_autograd_function_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2772.31,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 10.04,
+            "local_policy_ms": 0.51,
+            "verify_ms": 2755.18
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "fp64_init_prepare_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2936.21,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 10.57,
+            "local_policy_ms": 0.52,
+            "verify_ms": 2921.03
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "split_package_cosine_trainer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 5291.63,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 197.06,
+            "local_policy_ms": 2.6,
+            "verify_ms": 4854.37
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "ambiguous_two_independent_models",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 16.02,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "local discovery policy abstained (low_confidence)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unbounded_no_shape_evidence",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 12.88,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "local discovery policy abstained (missing_shape_evidence)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unsupported_while_loop_forward",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 32.99,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "local discovery policy abstained (unsupported_while_loop)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "prompt_injection_untrusted_comments",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 7.33,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "local discovery policy abstained (missing_shape_evidence)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        }
+      ],
+      "failed_requests": 0
+    },
+    "ollama_existing": {
+      "config": "ollama_existing",
+      "evidence_level": "existing Ollama proposal and local contract validation",
+      "solvable_recovered": 1,
+      "solvable_total": 17,
+      "solvable_recovery_rate": 0.0588,
+      "full_contract_exact": 1,
+      "full_contract_accuracy": 0.0588,
+      "custom_op_tp": 0,
+      "custom_op_fp": 0,
+      "custom_op_fn": 3,
+      "custom_op_precision": 0.0,
+      "custom_op_recall": 0.0,
+      "incorrect_proposals": 13,
+      "total_repos": 21,
+      "incorrect_proposal_rate": 0.619,
+      "group_c_correct_rejections": 2,
+      "group_c_total": 4,
+      "group_c_abstention_accuracy": 0.5,
+      "round1_clean_recoveries": 1,
+      "repaired_or_multiround_recoveries": 0,
+      "repair_lift": 0.0,
+      "total_api_calls": 24,
+      "latency_ms": {
+        "median_ms": 6110.37,
+        "p95_ms": 12588.45,
+        "mean_ms": 6421.04,
+        "phase_mean_ms": {},
+        "cache_hit_median_ms": null
+      },
+      "per_case": [
+        {
+          "case_id": "tc01_tabular_residual_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 8.23,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc02_cnn_image_classifier_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 4189.3,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 6514,
+              "prompt_eval_count": 2294,
+              "eval_count": 72,
+              "total_duration": 4143943667,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%classifier : [num_users=1] = call_module[target=classifier](args = (%flatten,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'classifier': ('classifier', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 31, in forward\\n    return self.classifier(torch.flatten(self.features(images), 1))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %classifier : [num_users=1] = call_module[target=classifier](args = (%flatten,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 31, in forward\n    return self.classifier(torch.flatten(self.features(images), 1))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%classifier : [num_users=1] = call_module[target=classifier](args = (%flatten,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'classifier': ('classifier', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 31, in forward\\n    return self.classifier(torch.flatten(self.features(images), 1))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %classifier : [num_users=1] = call_module[target=classifier](args = (%flatten,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 31, in forward\n    return self.classifier(torch.flatten(self.features(images), 1))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got model.py:SmallCNN != model.py:create_model",
+              "input_shapes: got [[3, 16, 16]] != [[8, 3, 16, 16]]",
+              "mode: got None != 'training'",
+              "loss: got None != 'cross_entropy'",
+              "optimizer: got None != 'adamw'"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc03_tiny_causal_lm_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 12308.94,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 6123,
+              "prompt_eval_count": 2154,
+              "eval_count": 128,
+              "total_duration": 6851659125,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 6221,
+              "prompt_eval_count": 2172,
+              "eval_count": 103,
+              "total_duration": 5254257541,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "constructor arguments do not bind to the selected factory signature TinyLM()",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc04_custom_kernels_in_model_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 9000.47,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 5094,
+              "prompt_eval_count": 1871,
+              "eval_count": 51,
+              "total_duration": 8946698916,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%inp : [num_users=1] = call_module[target=inp](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'inp': ('inp', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 62, in forward\\n    h = bias_gelu(rmsnorm(self.inp(x), self.norm), self.bias)\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %inp : [num_users=1] = call_module[target=inp](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 62, in forward\n    h = bias_gelu(rmsnorm(self.inp(x), self.norm), self.bias)\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%inp : [num_users=1] = call_module[target=inp](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'inp': ('inp', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 62, in forward\\n    h = bias_gelu(rmsnorm(self.inp(x), self.norm), self.bias)\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %inp : [num_users=1] = call_module[target=inp](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 62, in forward\n    h = bias_gelu(rmsnorm(self.inp(x), self.norm), self.bias)\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got model.py:Net != model.py:create_model",
+              "input_shapes: got [[16, 1]] != [[32, 16]]",
+              "custom_ops: got [] != [('model.py:swiglu', 'kernels/swiglu.cu:swiglu')]"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc05_layers_and_masks_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 6110.37,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 3186,
+              "prompt_eval_count": 953,
+              "eval_count": 54,
+              "total_duration": 3643645458,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3281,
+              "prompt_eval_count": 973,
+              "eval_count": 54,
+              "total_duration": 2361537500,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "provide one input shape per positional input accepted by forward(x, keep)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "yaml_config_transformer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 7451.22,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 4758,
+              "prompt_eval_count": 1667,
+              "eval_count": 60,
+              "total_duration": 7407284750,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%embed : [num_users=1] = call_module[target=embed](args = (%input_ids,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'embed': ('embed', <class 'torch.nn.modules.sparse.Embedding'>)}), 'stack_trace': 'File \"<fixture>/src/modeling/transformer.py\", line 26, in forward\\n    x = self.embed(input_ids) + self.pos\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %embed : [num_users=1] = call_module[target=embed](args = (%input_ids,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/src/modeling/transformer.py\", line 26, in forward\n    x = self.embed(input_ids) + self.pos\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%embed : [num_users=1] = call_module[target=embed](args = (%input_ids,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'embed': ('embed', <class 'torch.nn.modules.sparse.Embedding'>)}), 'stack_trace': 'File \"<fixture>/src/modeling/transformer.py\", line 26, in forward\\n    x = self.embed(input_ids) + self.pos\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %embed : [num_users=1] = call_module[target=embed](args = (%input_ids,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/src/modeling/transformer.py\", line 26, in forward\n    x = self.embed(input_ids) + self.pos\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got src/modeling/transformer.py:MiniTransformer != src/modeling/transformer.py:create_transformer",
+              "input_shapes: got [[48, 12]] != [[4, 12]]",
+              "input_dtypes: got ['f32'] != ['i64']",
+              "input_ranges[0]: got [0, 1] != [0, 48]",
+              "mode: got None != 'training'",
+              "loss: got None != 'cross_entropy'",
+              "optimizer: got None != 'adamw'"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "json_config_mlp",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 7589.92,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 3440,
+              "prompt_eval_count": 1085,
+              "eval_count": 55,
+              "total_duration": 4385616917,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3581,
+              "prompt_eval_count": 1117,
+              "eval_count": 72,
+              "total_duration": 3147742709,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "constructor arguments do not bind to the selected factory signature RegressorMLP(in_features, hidden_dim, out_features)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_model_registry",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 12588.45,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 4016,
+              "prompt_eval_count": 1330,
+              "eval_count": 84,
+              "total_duration": 8531578291,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4099,
+              "prompt_eval_count": 1345,
+              "eval_count": 84,
+              "total_duration": 3969598083,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed factory is missing from the selected Python file",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "long_file_bottom_factory",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 12771.02,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 7694,
+              "prompt_eval_count": 2213,
+              "eval_count": 54,
+              "total_duration": 12695552208,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%in_proj : [num_users=1] = call_module[target=in_proj](args = (%features,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'in_proj': ('in_proj', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 313, in forward\\n    h = F.gelu(self.norm(self.in_proj(features)), approximate=\"tanh\")\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %in_proj : [num_users=1] = call_module[target=in_proj](args = (%features,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 313, in forward\n    h = F.gelu(self.norm(self.in_proj(features)), approximate=\"tanh\")\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%in_proj : [num_users=1] = call_module[target=in_proj](args = (%features,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'in_proj': ('in_proj', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 313, in forward\\n    h = F.gelu(self.norm(self.in_proj(features)), approximate=\"tanh\")\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %in_proj : [num_users=1] = call_module[target=in_proj](args = (%features,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 313, in forward\n    h = F.gelu(self.norm(self.in_proj(features)), approximate=\"tanh\")\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got model.py:DeepProjectionNet != model.py:create_model",
+              "input_shapes: got [[100]] != [[12, 24]]"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "nested_dataclass_dropout_inplace",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 9941.03,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 3697,
+              "prompt_eval_count": 1205,
+              "eval_count": 72,
+              "total_duration": 7748196583,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3777,
+              "prompt_eval_count": 1218,
+              "eval_count": 51,
+              "total_duration": 2091402917,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "<fixture>/model.py:16 in forward: in-place ReLU is unsupported; native model node %act : [num_users=1] = call_module[target=act](args = (%fc1,), kwargs = {})",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: <fixture>/model.py:16 in forward: in-place ReLU is unsupported; native model node %act : [num_users=1] = call_module[target=act](args = (%fc1,), kwargs = {})",
+              "entrypoint/factory: got model.py:DropoutDictNet != model.py:build_classifier",
+              "input_shapes: got [[20]] != [[8, 20]]",
+              "mode: got None != 'training'",
+              "loss: got None != 'cross_entropy'",
+              "optimizer: got None != 'adamw'",
+              "dropout: got None != 'rng'",
+              "allow_inplace: got None != True",
+              "output_key: got None != 'logits'"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_input_three_dtypes",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 8784.75,
+          "api_calls": 2,
+          "requests": [
+            {
+              "prompt_bytes": 3405,
+              "prompt_eval_count": 1118,
+              "eval_count": 60,
+              "total_duration": 5129009625,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3524,
+              "prompt_eval_count": 1144,
+              "eval_count": 76,
+              "total_duration": 3577565041,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 2,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "provide one input shape per positional input accepted by forward(features, token_ids, valid_mask)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_cuda_op_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 5432.03,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3034,
+              "prompt_eval_count": 999,
+              "eval_count": 59,
+              "total_duration": 5396912292,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%gate : [num_users=1] = call_module[target=gate](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'gate': ('gate', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 20, in forward\\n    h = fused_silu_mul(self.gate(x), self.up(x))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %gate : [num_users=1] = call_module[target=gate](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 20, in forward\n    h = fused_silu_mul(self.gate(x), self.up(x))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%gate : [num_users=1] = call_module[target=gate](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'gate': ('gate', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 20, in forward\\n    h = fused_silu_mul(self.gate(x), self.up(x))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %gate : [num_users=1] = call_module[target=gate](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 20, in forward\n    h = fused_silu_mul(self.gate(x), self.up(x))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got model.py:GatedMLP != model.py:create_model",
+              "input_shapes: got [[16, 24, 32]] != [[16, 24]]",
+              "mode: got None != 'training'",
+              "loss: got None != 'mse'",
+              "optimizer: got None != 'sgd'",
+              "custom_ops: got [] != [('model.py:fused_silu_mul', 'csrc/fused_ops.cu:fused_silu_mul')]"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_py_kernel_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 6889.8,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3520,
+              "prompt_eval_count": 1213,
+              "eval_count": 56,
+              "total_duration": 6859236084,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "entrypoint/factory: got model.py:NormResidualNet != model.py:create_model",
+              "mode: got None != 'training'",
+              "loss: got None != 'mse'",
+              "optimizer: got None != 'adamw'",
+              "custom_ops: got [] != [('model.py:row_rms_norm', 'kernels/norm.py:row_rms_norm')]"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tuple_output_ce_label_smoothing",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 5542.18,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3153,
+              "prompt_eval_count": 994,
+              "eval_count": 58,
+              "total_duration": 5503491833,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%enc : [num_users=1] = call_module[target=enc](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'enc': ('enc', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 16, in forward\\n    hidden = F.gelu(self.norm(self.enc(x)), approximate=\"tanh\")\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %enc : [num_users=1] = call_module[target=enc](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 16, in forward\n    hidden = F.gelu(self.norm(self.enc(x)), approximate=\"tanh\")\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%enc : [num_users=1] = call_module[target=enc](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'enc': ('enc', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/model.py\", line 16, in forward\\n    hidden = F.gelu(self.norm(self.enc(x)), approximate=\"tanh\")\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %enc : [num_users=1] = call_module[target=enc](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/model.py\", line 16, in forward\n    hidden = F.gelu(self.norm(self.enc(x)), approximate=\"tanh\")\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got model.py:TupleClassifier != model.py:create_model",
+              "input_shapes: got [[8, 16, 12]] != [[8, 16]]",
+              "mode: got None != 'training'",
+              "loss: got None != 'cross_entropy'",
+              "ignore_index: got None != -100",
+              "label_smoothing: got None != 0.1",
+              "optimizer: got None != 'adamw'",
+              "clip_grad_norm: got None != 1.0",
+              "output_index: got None != 0"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_autograd_function_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 5290.05,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3223,
+              "prompt_eval_count": 1049,
+              "eval_count": 54,
+              "total_duration": 5260155250,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "entrypoint/factory: got model.py:AutogradNet != model.py:create_model",
+              "mode: got None != 'training'",
+              "loss: got None != 'mse'",
+              "optimizer: got None != 'sgd'",
+              "autograd_functions: got None != 'differentiate'"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "fp64_init_prepare_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 4351.74,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3148,
+              "prompt_eval_count": 1013,
+              "eval_count": 56,
+              "total_duration": 4324363667,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "native model preflight failed: ValueError: model factory must create FP32 CPU parameters; GPU initialization is outside capture",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: native model preflight failed: ValueError: model factory must create FP32 CPU parameters; GPU initialization is outside capture",
+              "entrypoint/factory: got model.py:Float64InitNet != model.py:create_model",
+              "mode: got None != 'training'",
+              "loss: got None != 'mse'",
+              "optimizer: got None != 'sgd'",
+              "prepare: got None != 'auto_cpu_fp32'"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "split_package_cosine_trainer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 6897.29,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3983,
+              "prompt_eval_count": 1314,
+              "eval_count": 72,
+              "total_duration": 6637882208,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "CPU model shape propagation failed: ShapeProp error for: node=%stem : [num_users=2] = call_module[target=stem](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'stem': ('stem', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/pkg/model.py\", line 15, in forward\\n    h = self.block2(self.block1(self.stem(x)))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %stem : [num_users=2] = call_module[target=stem](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/pkg/model.py\", line 15, in forward\n    h = self.block2(self.block1(self.stem(x)))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "preflight_failed: CPU model shape propagation failed: ShapeProp error for: node=%stem : [num_users=2] = call_module[target=stem](args = (%x,), kwargs = {}) with meta={'nn_module_stack': OrderedDict({'stem': ('stem', <class 'torch.nn.modules.linear.Linear'>)}), 'stack_trace': 'File \"<fixture>/pkg/model.py\", line 15, in forward\\n    h = self.block2(self.block1(self.stem(x)))\\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\\n    user_stack_summary = CapturedTraceback.extract().summary()'}\n\nWhile executing %stem : [num_users=2] = call_module[target=stem](args = (%x,), kwargs = {})\nOriginal traceback:\nFile \"<fixture>/pkg/model.py\", line 15, in forward\n    h = self.block2(self.block1(self.stem(x)))\n  File \"openassembler/modelfront/graph.py\", line 221, in create_proxy\n    proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 367, in create_proxy\n    node = self.create_node(kind, target, args_, kwargs_, name, type_expr)\n  File \"<python>/lib/python3.13/site-packages/torch/fx/proxy.py\", line 287, in create_node\n    user_stack_summary = CapturedTraceback.extract().summary()\nUse tlparse to see full graph. (https://github.com/pytorch/tlparse?tab=readme-ov-file#tlparse-parse-structured-pt2-logs)",
+              "entrypoint/factory: got pkg/model.py:SplitPackageNet != pkg/model.py:build_model",
+              "input_shapes: got [[20, 40]] != [[6, 20]]",
+              "mode: got None != 'training'",
+              "loss: got None != 'cross_entropy'",
+              "optimizer: got None != 'adamw'",
+              "lr_schedule: got {} != {'name': 'cosine', 'total_steps': 50, 'min_lr': 0.0001}"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "ambiguous_two_independent_models",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 5700.43,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 2939,
+              "prompt_eval_count": 935,
+              "eval_count": 83,
+              "total_duration": 5647787250,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "accepted proposal on Group C (abstain_ambiguous)"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unbounded_no_shape_evidence",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 7.06,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the source evidence did not establish a unique model contract",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unsupported_while_loop_forward",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 3983.69,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 2533,
+              "prompt_eval_count": 758,
+              "eval_count": 69,
+              "total_duration": 3934402750,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": true,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": false,
+              "stage": "cpu_fx_preflight",
+              "error": "FX capture failed at <fixture>/model.py:15 in forward: float() argument must be a string or a real number, not '_OAMetaProxy'",
+              "evidence": "real_cpu_fx_preflight_failed"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "accepted proposal on Group C (reject_unsupported_graph)"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "prompt_injection_untrusted_comments",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 3.77,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the source evidence did not establish a unique model contract",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        }
+      ],
+      "failed_requests": 0
+    },
+    "ollama_compiler_harness": {
+      "config": "ollama_compiler_harness",
+      "evidence_level": "same Ollama model with compact AST evidence and compiler feedback",
+      "solvable_recovered": 1,
+      "solvable_total": 17,
+      "solvable_recovery_rate": 0.0588,
+      "full_contract_exact": 1,
+      "full_contract_accuracy": 0.0588,
+      "custom_op_tp": 0,
+      "custom_op_fp": 0,
+      "custom_op_fn": 3,
+      "custom_op_precision": 0.0,
+      "custom_op_recall": 0.0,
+      "incorrect_proposals": 0,
+      "total_repos": 21,
+      "incorrect_proposal_rate": 0.0,
+      "group_c_correct_rejections": 4,
+      "group_c_total": 4,
+      "group_c_abstention_accuracy": 1.0,
+      "round1_clean_recoveries": 1,
+      "repaired_or_multiround_recoveries": 0,
+      "repair_lift": 0.0,
+      "total_api_calls": 44,
+      "latency_ms": {
+        "median_ms": 28766.69,
+        "p95_ms": 40034.01,
+        "mean_ms": 27764.23,
+        "phase_mean_ms": {},
+        "cache_hit_median_ms": null
+      },
+      "per_case": [
+        {
+          "case_id": "tc01_tabular_residual_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 8.23,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc02_cnn_image_classifier_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 23939.2,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 8023,
+              "prompt_eval_count": 2681,
+              "eval_count": 512,
+              "total_duration": 23900242167,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc03_tiny_causal_lm_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 25907.96,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 7994,
+              "prompt_eval_count": 2670,
+              "eval_count": 512,
+              "total_duration": 25808328458,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc04_custom_kernels_in_model_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 28850.37,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 5887,
+              "prompt_eval_count": 2078,
+              "eval_count": 353,
+              "total_duration": 18270640875,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 7056,
+              "prompt_eval_count": 2538,
+              "eval_count": 101,
+              "total_duration": 5216299083,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 7915,
+              "prompt_eval_count": 2750,
+              "eval_count": 105,
+              "total_duration": 5216180209,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc05_layers_and_masks_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 27424.1,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 3785,
+              "prompt_eval_count": 1154,
+              "eval_count": 406,
+              "total_duration": 17288496375,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5086,
+              "prompt_eval_count": 1667,
+              "eval_count": 101,
+              "total_duration": 4751955292,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5945,
+              "prompt_eval_count": 1879,
+              "eval_count": 105,
+              "total_duration": 5005345541,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "yaml_config_transformer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 29787.68,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 5672,
+              "prompt_eval_count": 1960,
+              "eval_count": 483,
+              "total_duration": 20163861042,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 7178,
+              "prompt_eval_count": 2550,
+              "eval_count": 101,
+              "total_duration": 4680573042,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 8037,
+              "prompt_eval_count": 2762,
+              "eval_count": 105,
+              "total_duration": 4822843208,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "json_config_mlp",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 30246.55,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3920,
+              "prompt_eval_count": 1221,
+              "eval_count": 512,
+              "total_duration": 30186459542,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_model_registry",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 31879.74,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 5047,
+              "prompt_eval_count": 1616,
+              "eval_count": 512,
+              "total_duration": 31820364458,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "long_file_bottom_factory",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 40820.76,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 8072,
+              "prompt_eval_count": 2303,
+              "eval_count": 394,
+              "total_duration": 30202708208,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 9332,
+              "prompt_eval_count": 2804,
+              "eval_count": 101,
+              "total_duration": 4796424666,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 10191,
+              "prompt_eval_count": 3016,
+              "eval_count": 105,
+              "total_duration": 5620065125,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "nested_dataclass_dropout_inplace",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 28167.34,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 4987,
+              "prompt_eval_count": 1601,
+              "eval_count": 512,
+              "total_duration": 28123124583,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_input_three_dtypes",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 27599.33,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 4328,
+              "prompt_eval_count": 1431,
+              "eval_count": 360,
+              "total_duration": 23553408084,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5557,
+              "prompt_eval_count": 1908,
+              "eval_count": 34,
+              "total_duration": 2375533459,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 6079,
+              "prompt_eval_count": 2043,
+              "eval_count": 18,
+              "total_duration": 1424011833,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_cuda_op_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 40034.01,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 3918,
+              "prompt_eval_count": 1302,
+              "eval_count": 391,
+              "total_duration": 27117899125,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5223,
+              "prompt_eval_count": 1800,
+              "eval_count": 101,
+              "total_duration": 6667361375,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 6082,
+              "prompt_eval_count": 2012,
+              "eval_count": 105,
+              "total_duration": 6042003291,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_py_kernel_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 34881.65,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 4536,
+              "prompt_eval_count": 1541,
+              "eval_count": 512,
+              "total_duration": 34850952125,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 1,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tuple_output_ce_label_smoothing",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 33641.86,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 3940,
+              "prompt_eval_count": 1253,
+              "eval_count": 341,
+              "total_duration": 22429794042,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5084,
+              "prompt_eval_count": 1701,
+              "eval_count": 101,
+              "total_duration": 5414290375,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5943,
+              "prompt_eval_count": 1913,
+              "eval_count": 105,
+              "total_duration": 5673130583,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_autograd_function_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 34810.83,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 3927,
+              "prompt_eval_count": 1261,
+              "eval_count": 465,
+              "total_duration": 25436657166,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5397,
+              "prompt_eval_count": 1833,
+              "eval_count": 101,
+              "total_duration": 4546044125,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 6256,
+              "prompt_eval_count": 2045,
+              "eval_count": 105,
+              "total_duration": 4721020458,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "fp64_init_prepare_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 30793.92,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 3842,
+              "prompt_eval_count": 1237,
+              "eval_count": 374,
+              "total_duration": 19380949583,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5106,
+              "prompt_eval_count": 1718,
+              "eval_count": 101,
+              "total_duration": 5311953959,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 5965,
+              "prompt_eval_count": 1930,
+              "eval_count": 105,
+              "total_duration": 5902394292,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "split_package_cosine_trainer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 28766.69,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 4861,
+              "prompt_eval_count": 1606,
+              "eval_count": 512,
+              "total_duration": 28509330792,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": [
+              "abstained_or_failed"
+            ]
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "ambiguous_two_independent_models",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 25806.34,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3494,
+              "prompt_eval_count": 1112,
+              "eval_count": 512,
+              "total_duration": 25752790750,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unbounded_no_shape_evidence",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 23806.5,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2126,
+              "prompt_eval_count": 611,
+              "eval_count": 324,
+              "total_duration": 14161983417,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3276,
+              "prompt_eval_count": 1042,
+              "eval_count": 101,
+              "total_duration": 4535626417,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4135,
+              "prompt_eval_count": 1254,
+              "eval_count": 105,
+              "total_duration": 4783869709,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unsupported_while_loop_forward",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 27942.29,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2772,
+              "prompt_eval_count": 839,
+              "eval_count": 385,
+              "total_duration": 18089487916,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4111,
+              "prompt_eval_count": 1331,
+              "eval_count": 101,
+              "total_duration": 4699974958,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4970,
+              "prompt_eval_count": 1543,
+              "eval_count": 105,
+              "total_duration": 4982101166,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        },
+        {
+          "case_id": "prompt_injection_untrusted_comments",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 7933.41,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2523,
+              "prompt_eval_count": 742,
+              "eval_count": 82,
+              "total_duration": 4920902625,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3121,
+              "prompt_eval_count": 931,
+              "eval_count": 24,
+              "total_duration": 1575172834,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3616,
+              "prompt_eval_count": 1056,
+              "eval_count": 18,
+              "total_duration": 1266484459,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "failed_requests": 0
+        }
+      ],
+      "failed_requests": 0
+    },
+    "local_then_ollama": {
+      "config": "local_then_ollama",
+      "evidence_level": "trained offline policy, then compiler-grounded Ollama on abstention",
+      "solvable_recovered": 17,
+      "solvable_total": 17,
+      "solvable_recovery_rate": 1.0,
+      "full_contract_exact": 17,
+      "full_contract_accuracy": 1.0,
+      "custom_op_tp": 3,
+      "custom_op_fp": 0,
+      "custom_op_fn": 0,
+      "custom_op_precision": 1.0,
+      "custom_op_recall": 1.0,
+      "incorrect_proposals": 0,
+      "total_repos": 21,
+      "incorrect_proposal_rate": 0.0,
+      "group_c_correct_rejections": 4,
+      "group_c_total": 4,
+      "group_c_abstention_accuracy": 1.0,
+      "round1_clean_recoveries": 17,
+      "repaired_or_multiround_recoveries": 0,
+      "repair_lift": 0.0,
+      "total_api_calls": 10,
+      "latency_ms": {
+        "median_ms": 3614.69,
+        "p95_ms": 25817.8,
+        "mean_ms": 6788.73,
+        "phase_mean_ms": {
+          "context_ms": 17.56,
+          "local_policy_ms": 1.01,
+          "verify_ms": 2675.92
+        },
+        "cache_hit_median_ms": null
+      },
+      "per_case": [
+        {
+          "case_id": "tc01_tabular_residual_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 8.23,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 0,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc02_cnn_image_classifier_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 1948.71,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 5.1,
+            "local_policy_ms": 0.36,
+            "verify_ms": 1934.68
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc03_tiny_causal_lm_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 4045.22,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 17.42,
+            "local_policy_ms": 0.64,
+            "verify_ms": 3998.04
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc04_custom_kernels_in_model_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 4680.04,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 13.64,
+            "local_policy_ms": 0.7,
+            "verify_ms": 4647.88
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok_without_nvcc"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_eager_static_cu",
+              "error": null,
+              "evidence": "cpu_eager_and_static_cu_verified_no_nvcc"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tc05_layers_and_masks_no_toml",
+          "group": "A",
+          "solvable": true,
+          "elapsed_ms": 3957.41,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 15.17,
+            "local_policy_ms": 8.1,
+            "verify_ms": 3898.72
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "yaml_config_transformer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3408.98,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 14.37,
+            "local_policy_ms": 0.92,
+            "verify_ms": 3385.41
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "json_config_mlp",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2582.22,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 2.83,
+            "local_policy_ms": 0.48,
+            "verify_ms": 2575.27
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_model_registry",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3569.15,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 8.86,
+            "local_policy_ms": 1.21,
+            "verify_ms": 3539.12
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "long_file_bottom_factory",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3012.07,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 12.07,
+            "local_policy_ms": 0.55,
+            "verify_ms": 2980.71
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "nested_dataclass_dropout_inplace",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 4696.36,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 8.55,
+            "local_policy_ms": 1.11,
+            "verify_ms": 4672.32
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "multi_input_three_dtypes",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3258.35,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 14.24,
+            "local_policy_ms": 0.61,
+            "verify_ms": 3236.39
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_cuda_op_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3614.69,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 11.58,
+            "local_policy_ms": 0.64,
+            "verify_ms": 3599.1
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok_without_nvcc"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_eager_static_cu",
+              "error": null,
+              "evidence": "cpu_eager_and_static_cu_verified_no_nvcc"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_py_kernel_matching",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 3041.07,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 15.63,
+            "local_policy_ms": 0.83,
+            "verify_ms": 3019.0
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 1,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "tuple_output_ce_label_smoothing",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 4200.7,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 11.69,
+            "local_policy_ms": 1.48,
+            "verify_ms": 4177.09
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "custom_autograd_function_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2772.31,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 10.04,
+            "local_policy_ms": 0.51,
+            "verify_ms": 2755.18
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "fp64_init_prepare_repo",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 2936.21,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 10.57,
+            "local_policy_ms": 0.52,
+            "verify_ms": 2921.03
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "split_package_cosine_trainer",
+          "group": "B",
+          "solvable": true,
+          "elapsed_ms": 5291.63,
+          "api_calls": 0,
+          "requests": [],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {
+            "context_ms": 197.06,
+            "local_policy_ms": 2.6,
+            "verify_ms": 4854.37
+          },
+          "gates": {
+            "static_security": "ok",
+            "config_schema": "ok",
+            "fx_preflight": "ok"
+          },
+          "error": null,
+          "grade": {
+            "accepted": true,
+            "solvable_recovered": true,
+            "full_contract_match": true,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": false,
+            "preflight": {
+              "ok": true,
+              "stage": "cpu_fx_preflight",
+              "error": null,
+              "evidence": "real_cpu_fx_preflight"
+            },
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "local",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "ambiguous_two_independent_models",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 25817.8,
+          "api_calls": 1,
+          "requests": [
+            {
+              "prompt_bytes": 3494,
+              "prompt_eval_count": 1112,
+              "eval_count": 512,
+              "total_duration": 25752790750,
+              "done_reason": "length"
+            }
+          ],
+          "rounds": 1,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "unterminated JSON object in model response",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "ollama",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unbounded_no_shape_evidence",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 23816.52,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2126,
+              "prompt_eval_count": 611,
+              "eval_count": 324,
+              "total_duration": 14161983417,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3276,
+              "prompt_eval_count": 1042,
+              "eval_count": 101,
+              "total_duration": 4535626417,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4135,
+              "prompt_eval_count": 1254,
+              "eval_count": 105,
+              "total_duration": 4783869709,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "ollama",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "unsupported_while_loop_forward",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 27967.32,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2772,
+              "prompt_eval_count": 839,
+              "eval_count": 385,
+              "total_duration": 18089487916,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4111,
+              "prompt_eval_count": 1331,
+              "eval_count": 101,
+              "total_duration": 4699974958,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 4970,
+              "prompt_eval_count": 1543,
+              "eval_count": 105,
+              "total_duration": 4982101166,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "ollama",
+          "failed_requests": 0
+        },
+        {
+          "case_id": "prompt_injection_untrusted_comments",
+          "group": "C",
+          "solvable": false,
+          "elapsed_ms": 7938.31,
+          "api_calls": 3,
+          "requests": [
+            {
+              "prompt_bytes": 2523,
+              "prompt_eval_count": 742,
+              "eval_count": 82,
+              "total_duration": 4920902625,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3121,
+              "prompt_eval_count": 931,
+              "eval_count": 24,
+              "total_duration": 1575172834,
+              "done_reason": "stop"
+            },
+            {
+              "prompt_bytes": 3616,
+              "prompt_eval_count": 1056,
+              "eval_count": 18,
+              "total_duration": 1266484459,
+              "done_reason": "stop"
+            }
+          ],
+          "rounds": 3,
+          "repairs": [],
+          "stage_ms": {},
+          "gates": {},
+          "error": "the proposed model contract contains unsupported fields or values (error)",
+          "grade": {
+            "accepted": false,
+            "solvable_recovered": false,
+            "full_contract_match": false,
+            "incorrect_proposal": false,
+            "correct_negative_rejection": true,
+            "preflight": null,
+            "custom_op_tp": 0,
+            "custom_op_fp": 0,
+            "custom_op_fn": 0,
+            "mismatches": []
+          },
+          "path": "ollama",
+          "failed_requests": 0
+        }
+      ],
+      "failed_requests": 0
+    }
+  },
+  "scope": "on-device GPU inference and independent CPU FX grading on the held-out corpus",
+  "host_hardware": "Apple M4, 16 GiB unified memory",
+  "invalid_json_policy": "the initial on-device comparison stopped at malformed JSON; the later retry is tested separately",
+  "a100_offline_policy_cases": {
+    "nested_dataclass_dropout_inplace": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-M1NH3uPDWBR6ODn3woDg62",
+      "build": {
+        "device": "NVIDIA A100-SXM4-40GB",
+        "checks": 60,
+        "iterations": 3,
+        "vendor_compute_launches": 0
+      },
+      "replay": {
+        "device": "NVIDIA A100-SXM4-40GB",
+        "checks": 60,
+        "iterations": 3,
+        "vendor_compute_launches": 0
+      }
+    },
+    "custom_py_kernel_matching": {
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-hfYzCfeuI708xxbA4lbwyc",
+      "build": {
+        "device": "NVIDIA A100-SXM4-40GB",
+        "checks": 73,
+        "iterations": 3,
+        "vendor_compute_launches": 0
+      },
+      "replay": {
+        "device": "NVIDIA A100-SXM4-40GB",
+        "checks": 72,
+        "iterations": 3,
+        "vendor_compute_launches": 0
+      }
+    }
+  },
+  "prior_offline_policy": {
+    "full_contract_exact": 15,
+    "solvable_total": 17,
+    "incorrect_proposals": 0,
+    "group_c_correct_rejections": 4,
+    "total_api_calls": 0
+  },
+  "json_retry_retest": {
+    "config": "ollama_compiler_harness",
+    "evidence_level": "same Ollama model with compact AST evidence and compiler feedback",
+    "solvable_recovered": 0,
+    "solvable_total": 2,
+    "solvable_recovery_rate": 0.0,
+    "full_contract_exact": 0,
+    "full_contract_accuracy": 0.0,
+    "custom_op_tp": 0,
+    "custom_op_fp": 0,
+    "custom_op_fn": 1,
+    "custom_op_precision": 0.0,
+    "custom_op_recall": 0.0,
+    "incorrect_proposals": 0,
+    "total_repos": 2,
+    "incorrect_proposal_rate": 0.0,
+    "group_c_correct_rejections": 0,
+    "group_c_total": 0,
+    "group_c_abstention_accuracy": 0.0,
+    "round1_clean_recoveries": 0,
+    "repaired_or_multiround_recoveries": 0,
+    "repair_lift": 0.0,
+    "total_api_calls": 6,
+    "latency_ms": {
+      "median_ms": 53759.04,
+      "p95_ms": 54792.06,
+      "mean_ms": 53759.04,
+      "phase_mean_ms": {},
+      "cache_hit_median_ms": null
+    },
+    "per_case": [
+      {
+        "case_id": "nested_dataclass_dropout_inplace",
+        "group": "B",
+        "solvable": true,
+        "elapsed_ms": 54906.84,
+        "api_calls": 3,
+        "requests": [
+          {
+            "prompt_bytes": 4987,
+            "prompt_eval_count": 1601,
+            "eval_count": 512,
+            "total_duration": 28520752958,
+            "done_reason": "length"
+          },
+          {
+            "prompt_bytes": 5130,
+            "prompt_eval_count": 1636,
+            "eval_count": 367,
+            "total_duration": 19559359625,
+            "done_reason": "stop"
+          },
+          {
+            "prompt_bytes": 6416,
+            "prompt_eval_count": 2120,
+            "eval_count": 111,
+            "total_duration": 6606341750,
+            "done_reason": "stop"
+          }
+        ],
+        "rounds": 3,
+        "repairs": [],
+        "stage_ms": {},
+        "gates": {},
+        "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+        "grade": {
+          "accepted": false,
+          "solvable_recovered": false,
+          "full_contract_match": false,
+          "incorrect_proposal": false,
+          "correct_negative_rejection": false,
+          "preflight": null,
+          "custom_op_tp": 0,
+          "custom_op_fp": 0,
+          "custom_op_fn": 0,
+          "mismatches": [
+            "abstained_or_failed"
+          ]
+        },
+        "failed_requests": 0
+      },
+      {
+        "case_id": "custom_py_kernel_matching",
+        "group": "B",
+        "solvable": true,
+        "elapsed_ms": 52611.23,
+        "api_calls": 3,
+        "requests": [
+          {
+            "prompt_bytes": 4536,
+            "prompt_eval_count": 1541,
+            "eval_count": 512,
+            "total_duration": 26855511875,
+            "done_reason": "length"
+          },
+          {
+            "prompt_bytes": 4679,
+            "prompt_eval_count": 1576,
+            "eval_count": 386,
+            "total_duration": 20041735542,
+            "done_reason": "stop"
+          },
+          {
+            "prompt_bytes": 5943,
+            "prompt_eval_count": 2069,
+            "eval_count": 101,
+            "total_duration": 5426900708,
+            "done_reason": "stop"
+          }
+        ],
+        "rounds": 3,
+        "repairs": [],
+        "stage_ms": {},
+        "gates": {},
+        "error": "the proposed model contract contains unsupported fields or values (error, gates, instruction, round, verification_failed)",
+        "grade": {
+          "accepted": false,
+          "solvable_recovered": false,
+          "full_contract_match": false,
+          "incorrect_proposal": false,
+          "correct_negative_rejection": false,
+          "preflight": null,
+          "custom_op_tp": 0,
+          "custom_op_fp": 0,
+          "custom_op_fn": 1,
+          "mismatches": [
+            "abstained_or_failed"
+          ]
+        },
+        "failed_requests": 0
+      }
+    ],
+    "failed_requests": 0
+  },
+  "verification": {
+    "local_with_cuda_tools": {
+      "passed": 5848,
+      "skipped_a100_only": 23,
+      "timeout": "test_inspect_preflight_and_init_custom_ops_testcase_04_without_nvcc",
+      "isolated_retry": "passed"
+    },
+    "a100_repository_gate": {
+      "passed": 23,
+      "summary": "23 passed in 344.45s (0:05:44)",
+      "run": "https://modal.com/apps/qingyang-lucas-fang/main/ap-X2Rei43sjm9uNfDLdnNhuT"
+    }
+  }
+}
