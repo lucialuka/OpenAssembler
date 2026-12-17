@@ -60,7 +60,7 @@ def test_invalid_local_layout_rejects(declaration,diagnostic):
     'ld.local.u8 %r,[x];','st.local.u64 [x],%r;',
     'ld.local.v2.u32 {%r,%s},[x];','ld.volatile.local.u32 %r,[x];',
     'st.local.u32 [x+1],%r;','ld.local.u32 %r,[x+8];',
-    'ld.local.u32 %r,[x-4];','mov.u64 %wide,x;',
+    'ld.local.u32 %r,[x-4];','mov.s64 %wide,x;',
 ])
 def test_unsupported_local_access_width_qualifier_and_bounds_reject(instruction):
     source='.version 8.7\n.target sm_80\n.address_size 64\n.entry bad(){.local .align 4 .b8 x[8];.reg .b32 %r,%s;.reg .b64 %wide;mov.u32 %r,1;'+instruction+'ret;}'
@@ -98,3 +98,62 @@ def test_local_donor_frame_replacement_manifest_and_fail_closed_metadata(tmp_pat
         if record.attr==0x12:record.data=record.data[:4]+struct.pack('<I',32)
     elf.replace_data('.nv.info',nvinfo.serialize(records))
     with pytest.raises(ValueError):set_local_frames(elf.serialize(),{name:17})
+
+
+@pytest.mark.parametrize("level", ["safe", "mined", "sched", "opt"])
+@pytest.mark.parametrize("width", [2, 4])
+def test_64bit_local_address_and_vector_state(level, width):
+    regs = ",".join(f"%v{i}" for i in range(width))
+    loads = ",".join(f"%z{i}" for i in range(width))
+    init = "\n".join(f"add.u32 %v{i}, %id, {100+i};" for i in range(width))
+    source = f""".version 8.7
+.target sm_80
+.address_size 64
+.visible .entry private(.param .u64 out){{
+    .reg .b32 %v<4>, %z<4>, %id;
+    .reg .b64 %ptr, %at, %out, %off;
+    .local .align 16 .b8 prefix[16];
+    .local .align 16 .b8 slots[32];
+    mov.u32 %id, %tid.x;
+    ld.param.u64 %out, [out];
+    mul.wide.u32 %off, %id, {4*width};
+    add.u64 %out, %out, %off;
+    mov.u64 %ptr, slots;
+    add.u64 %at, %ptr, 16;
+    {init}
+    st.local.v{width}.u32 [%at], {{{regs}}};
+    ld.local.v{width}.u32 {{{loads}}}, [slots+16];
+    st.global.v{width}.u32 [%out], {{{loads}}};
+    ret;
+}}"""
+    kernel = parse_module(source).kernels["private"]
+    code, labels, *_ = build.generate(kernel, "sm_80", level)
+    out = 0x100000000
+    for poison in (None, 0xdeadbeef):
+        memory = Memory()
+        machine = Machine(load_listing(listing(code, labels)), Launch(
+            grid=(1, 1, 1), block=(64, 1, 1), params=struct.pack("<Q", out),
+            poison=poison, stack_top=0x100000), memory)
+        machine.run()
+        assert [memory.read(out + 4*i, 4) for i in range(64*width)] == [
+            100 + lane + i for lane in range(64) for i in range(width)]
+        for warp in machine.warps:
+            for lane in warp.lanes:
+                assert set(lane.local.data) == set(range(0x100000-16, 0x100000-16+4*width))
+
+
+@pytest.mark.parametrize("instruction", [
+    "ld.local.v4.u32 {%a,%b,%c,%d},[x+4];",
+    "ld.local.v4.u32 {%a,%b,%c,%d},[x+16];",
+    "ld.local.v2.u32 {%a,%b,%c,%d},[x];",
+    "st.local.v2.u32 [x],{%a,_};",
+])
+def test_local_vectors_reject_bad_alignment_bounds_and_lanes(instruction):
+    source = """.version 8.7
+.target sm_80
+.address_size 64
+.entry bad(){.local .align 16 .b8 x[24]; .reg .b32 %a,%b,%c,%d;
+mov.u32 %a, 1;
+""" + instruction + "ret;}"
+    with pytest.raises(ra.NotSupported):
+        build.generate(parse_module(source).kernels["bad"], "sm_80", "safe")

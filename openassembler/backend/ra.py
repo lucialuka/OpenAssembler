@@ -395,11 +395,15 @@ class Selector:
         if op in ("ld","st") and "local" in m:
             return self.local(ins,t)
         if op=="mov" and isinstance(a[1],Var) and a[1].name in self.local_frame.offsets:
-            if t not in("u32","b32"):
-                raise NotSupported("local symbols require explicit 32-bit local addresses")
-            destination=self.new()
-            self.emit(f"IADD3 {{d0}}, {{s0}}, {self.local_frame.offsets[a[1].name]:#x}, RZ",[destination],[self.r1])
-            self.bind(a[0].name,destination)
+            if t not in ("u32", "b32", "u64", "b64"):
+                raise NotSupported("local symbols require unsigned or bitwise local addresses")
+            destination = self.new()
+            self.emit(f"IADD3 {{d0}}, {{s0}}, {self.local_frame.offsets[a[1].name]:#x}, RZ",
+                      [destination], [self.r1])
+            # The per-thread stack address is a 32-bit window offset. Keep a
+            # real pair through PTX address arithmetic, including carry.
+            value = (destination, self.reg32(ImmI(0))) if t.endswith("64") else destination
+            self.bind(a[0].name, value)
             return
         if op == "cvta":                                   # global generic == global
             self.bind(a[0].name, self.val64(a[1].name))
@@ -877,30 +881,50 @@ class Selector:
 
     # shared memory -------------------------------------------------------------------
 
-    def local(self,ins,t):
-        address=ins.args[1] if ins.op=="ld" else ins.args[0]
+    def local(self, ins, t):
+        load = ins.op == "ld"
+        address, operand = ins.args[::-1] if load else ins.args
+        elements = operand.elems if isinstance(operand, Vec) else (operand,)
+        size = 4 * len(elements)
         if not self.local_frame.bytes:
             raise NotSupported("local access requires a declared native frame")
-        if t not in("b32","u32","s32","f32") or address.off%4:
-            raise NotSupported("local accesses require aligned scalar 32-bit elements")
+        if t not in ("b32", "u32", "s32", "f32") or address.off % size:
+            raise NotSupported("local accesses require naturally aligned 32-bit elements")
         if address.base in self.local_frame.offsets:
-            if address.off<0 or address.off+4>self.local_frame.sizes[address.base]:
+            if address.off < 0 or address.off + size > self.local_frame.sizes[address.base]:
                 raise NotSupported("literal local symbol access is outside its declaration")
-            base=self.r1;offset=self.local_frame.offsets[address.base]+address.off
+            base = self.r1
+            offset = self.local_frame.offsets[address.base] + address.off
+            if size > 4 and any(d.space == "local" and d.name == address.base and d.align < size
+                                for d in self.k.decls):
+                raise NotSupported("local vector access requires natural symbol alignment")
         else:
-            base=self.reg32(Var(address.base));offset=address.off
-        if offset%4:
-            raise NotSupported("local symbol layout is not aligned for a 32-bit access")
-        if abs(offset)>65535:
+            # LDL/STL consume the low word of a local-space pointer.
+            if isinstance(self.env.get(address.base), tuple):
+                base = self.pair(address.base)[0]
+            else:
+                base = self.reg32(Var(address.base))
+            offset = address.off
+        if offset % size:
+            raise NotSupported("local symbol layout is misaligned")
+        if offset < -65535 or offset + size - 4 > 65535:
             raise NotSupported("local literal address offset exceeds the admitted range")
-        suffix=("+" if offset>0 else "-")+hex(abs(offset)) if offset else ""
-        if ins.op=="ld":
-            result=self.new()
-            self.emit(f"LDL {{d0}}, [{{s0}}{suffix}]",[result],[base],var_lat=True)
-            self.bind(ins.args[0].name,result)
-        else:
-            value=self.reg32(ins.args[1])
-            self.emit(f"STL [{{s0}}{suffix}], {{s1}}",[],[base,value],side=True)
+        results = []
+        for index, value in enumerate(elements):
+            off = offset + 4 * index
+            suffix = f"{off:+#x}" if off else ""
+            if load:
+                if value is not None:
+                    result = self.new()
+                    self.emit(f"LDL {{d0}}, [{{s0}}{suffix}]", [result], [base], var_lat=True)
+                    results.append((value.name, result))
+            else:
+                if value is None:
+                    raise NotSupported("local vector stores require all source elements")
+                self.emit(f"STL [{{s0}}{suffix}], {{s1}}", [], [base, self.reg32(value)], side=True)
+        # A vector destination can overlap the base register.
+        for name, result in results:
+            self.bind(name, result)
 
     def shared(self, ins, t):
         op, a, m = ins.op, ins.args, ins.mods

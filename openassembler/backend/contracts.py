@@ -93,7 +93,9 @@ def scalar_forms():
         for dtype in ('u32','s32'):add('atom',prefix+'add.'+dtype,3)
         add('atom',prefix+'exch.b32',3)
     for dtype in ('b32','u32','s32','f32'):
-        for op in ('ld','st'):add(op,'local.'+dtype,2)
+        for op in ('ld','st'):
+            for width in ('', 'v2.', 'v4.'):
+                add(op, 'local.' + width + dtype, 2)
     for op in ('ret','bra'):
         for m in ('','uni'): add(op,m,0 if op=='ret' else 1)
     add('bar','warp.sync',1)

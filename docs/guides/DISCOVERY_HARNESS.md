@@ -158,7 +158,7 @@ requests and stopped before a worker. None completed whole-model compilation.
 |---|---|
 | 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
 | 07 | Required per-example point lists and dynamic scatter |
-| 08 | Requires a fixed profile for five inputs. A separate standalone CUDA source fails translation. See the [forward build](#full-forward-build-with-example-inputs) below. |
+| 08 | Requires a fixed profile for five inputs. Supplied example batches pass with the standalone CUDA source included. See the [forward build](#full-forward-build-with-example-inputs) below. |
 | 09 | The application exposes `forward_flow` without `forward` |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
 | 11–17 | Batch records with named fields, including irregular and complex-valued inputs in some cases |
@@ -205,9 +205,16 @@ python -m openassembler compile testcases/08_se3_protein_diffusion \
 
 `--infer` removes inferred optimizer and training objective settings. Explicit TOML and CLI
 selectors keep their precedence. The inference worker skips training kernels even when an
-explicit loss remains in the configuration. A control build without `--model-only` assembled
-the same model graph and then failed on the independent `kernels/fused_ipa_attention.cu`
-translation unit. Whole-repository compilation remains open.
+explicit loss remains in the configuration.
+
+Remove `--model-only` to also compile the independent `kernels/fused_ipa_attention.cu`
+translation unit. Its compiler-generated PTX needs [64-bit local offsets and vector
+accesses](../reference/KERNELS.md#per-thread-local-memory). With this lowering, the
+default-scope build passed all 9 output checks and produced 287 hash-checked artifacts.
+The standalone kernel separately passed six generic PTX interpreter versus SASS emulator
+trials. The A100 checks exercise the captured model. They do not establish that the
+application would dispatch the standalone extension or that both implementations agree.
+In one Modal run 88.6 seconds of the 184.2-second build went to the standalone file.
 
 ### Component builds
 

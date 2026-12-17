@@ -103,7 +103,9 @@ NaN payloads.
 including 8/16-bit slots; integer, FP32, and conversion arithmetic, with recorded
 ptxas sequences for division, reciprocal, square root, and special cases; 64-bit
 `selp` and low-64 `mul`; global loads/stores at 8/16/32/64 bits and vectors;
-shared loads/stores at 8/16/32/64 bits; static per-thread local storage;
+shared loads/stores at 8/16/32/64 bits; static per-thread local storage
+with 32- or 64-bit PTX offsets and scalar, `.v2` or `.v4` loads/stores
+of 32-bit elements;
 32-bit global atomics (add, exchange, CAS, max/min, and/or/xor) with GPU
 acquire/release and CTA-scope shared atomics; full-warp shuffles (`idx`, `up`,
 `down`, `bfly`, with the lane-valid predicate), `vote.sync` ballot/any/all,
@@ -116,11 +118,23 @@ and source libraries passed with `--device-library` (up to 64 files); register a
 predicate spilling when allocation runs out.
 
 **Not supported**: f64 arithmetic, aggregate parameters, partial-warp
-vote/shuffle forms, general memory-ordering and atomic widths, generic (64-bit)
-local addressing and initialized global tables (the precise `sinf`/`cosf` slow
+vote/shuffle forms, general memory-ordering and atomic widths, conversions between generic and
+local address spaces and initialized global tables (the precise `sinf`/`cosf` slow
 path; use `__sinf`, `--use_fast_math`, or Python `@kernel` `sin`), indirect calls
 and a real call ABI (`printf`/`vprintf` is rejected; guard it with `#ifndef OPENASSEMBLER`),
 cross-module device linking, `wmma`, and arbitrary tensor/async pipelines.
+
+### Per-thread local memory
+
+`mov.u64 p, local_symbol` zero-extends the stack offset in PTX's local address
+space. Address arithmetic retains both 32-bit words. Native `LDL` and `STL`
+use the low word for a local-space access. Vector forms lower to scalar
+accesses under the original predicate. Loads read every requested lane before
+assigning any destinations, so an aliased destination cannot change the base.
+Literal vector accesses require a naturally aligned symbol, an aligned offset
+and enough declared bytes for the entire vector. Register-based addresses
+must respect the same alignment and frame bounds at runtime. Local frames
+remain limited to 65,536 bytes per thread.
 
 ## CUDA C/C++
 
