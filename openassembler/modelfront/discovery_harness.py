@@ -28,7 +28,7 @@ from .optimizer import optimizer_options
 from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
-HARNESS_VERSION = "3.1"
+HARNESS_VERSION = "3.2"
 ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
@@ -1162,6 +1162,8 @@ def discover_with_harness(
                     "provider_rounds": 0,
                     "custom_ops_matched": len(cfg.get("custom_ops") or []),
                 }
+                if cand.get("input_profile"):
+                    assist_info["input_profile"] = cand["input_profile"]
                 return accepted(cfg, assist_info, fx), None, ranked
             last_err = err or last_err
             if gates["fx_preflight"] in ("memory_budget_exceeded", "skipped_no_torch", "timeout"):

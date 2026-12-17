@@ -80,11 +80,20 @@ def _bindings(candidate, signals, input_shapes):
         yield model, {"source": "observed" if candidate["features"]["observed_call_site"] else "static"}
     if input_shapes is not None:
         return
-    for call in signals["indirect_calls"]:
+    profiles = signals.get("inference_profiles", [])
+    for call in [*profiles, *signals["indirect_calls"]]:
         if (call["target_file"], call["target"]) != (model["entrypoint"], model["factory"]):
             continue
         inputs = call["inputs"]
         cfg = {**model, "input_shapes": [t["shape"] for t in inputs]}
+        if "factory_args" in call:
+            cfg = {k: v for k, v in cfg.items() if k in (
+                "entrypoint", "factory", "input_shapes", "math", "prepare", "custom_ops", "allow_inplace",
+            )}
+            cfg["mode"] = "inference"
+            for k in ("factory_args", "factory_kwargs", "factory_config"):
+                if call[k]:
+                    cfg[k] = call[k]
         cfg.pop("input_ranges", None)
         cfg.pop("input_dtypes", None)
         types = [t["dtype"] for t in inputs]

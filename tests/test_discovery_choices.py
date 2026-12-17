@@ -97,7 +97,6 @@ def test_no_raw_fx_feedback_or_repeating_failed_options(tmp_path, monkeypatch):
 @pytest.mark.parametrize("case,model,reason", [
     (6, "HybridMambaMoELM", "estimated model size"),
     (7, "BEVFusionNet", "points"),
-    (8, "SE3ProteinDiffusionNet", "missing_shape_evidence"),
     (9, "JointAudioVisualFlowModel", "forward_flow"),
     (10, "HybridFNOMeshNet3D", "missing_shape_evidence"),
 ])

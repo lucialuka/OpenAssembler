@@ -1,0 +1,264 @@
+"""Read one static input profile from a directly called inference helper.
+
+This is an AST shape pass. It never imports application code, runs a loop,
+loads a checkpoint, or interprets a tensor value as a dimension.
+"""
+from __future__ import annotations
+
+import ast
+
+from .discovery_context import (
+    _UNKNOWN, _apply_slice_to_shape, _assign_const_target, _dotted,
+    _eval_const, _eval_tensor_spec, _import_target, _is_valid_shape,
+)
+
+
+def first_iteration(stmt, env):
+    """Return constants for the first item of a nonempty ordered iterable."""
+    it = stmt.iter
+    enumerated = (isinstance(it, ast.Call) and _dotted(it.func) == "enumerate"
+                  and len(it.args) == 1 and not it.keywords)
+    if enumerated:
+        it = it.args[0]
+    if isinstance(it, ast.Call) and _dotted(it.func) == "range" and not it.keywords:
+        args = [_eval_const(arg, env) for arg in it.args]
+        if not 1 <= len(args) <= 3 or not all(type(n) is int for n in args) or args[2:] == [0]:
+            return {}
+        first = next(iter(range(*args)), _UNKNOWN)
+        if first is _UNKNOWN:
+            return {}
+    else:
+        values = _eval_const(it, env)
+        if not isinstance(values, (tuple, list)) or not values:
+            return {}
+        first = values[0]
+    result = {}
+    _assign_const_target(stmt.target, (0, first) if enumerated else first, result)
+    return result
+
+
+def _spec(shape, dtype="f32", upper=1):
+    if _is_valid_shape(shape):
+        return {"shape": shape, "dtype": dtype, "range": [0, upper]}
+
+
+def _axis(node, env, rank):
+    dim = _eval_const(node, env) if node is not None else 0
+    if type(dim) is int and -rank <= dim < rank:
+        return dim % rank
+
+
+class _Shapes:
+    def __init__(self, env, imports, transforms):
+        self.env = env
+        self.imports = imports
+        self.transforms = transforms
+        self.tensors = {}
+        self.remaining = 384
+
+    def expr(self, node, depth=0):
+        self.remaining -= 1
+        if depth > 12 or self.remaining < 0:
+            return None
+
+        def read(arg):
+            return self.expr(arg, depth + 1)
+
+        if isinstance(node, ast.Name):
+            return self.tensors.get(node.id)
+        if isinstance(node, ast.Subscript):
+            base = read(node.value)
+            if base:
+                shape = _apply_slice_to_shape(base["shape"], node.slice, self.env)
+                if shape:
+                    return {**base, "shape": shape}
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult)):
+            a, b = read(node.left), read(node.right)
+            if a and b:
+                return a if a == b and a["dtype"] == "f32" else None
+            other = node.right if a else node.left
+            if (a or b) and (a or b)["dtype"] == "f32" and type(_eval_const(other, self.env)) in (int, float):
+                return a or b
+        if not isinstance(node, ast.Call) or any(k.arg is None for k in node.keywords):
+            return None
+        name = _import_target(_dotted(node.func), self.imports)
+        kw = {k.arg: k.value for k in node.keywords}
+        args = node.args
+        if name in {"torch.randn", "torch.rand", "torch.zeros", "torch.ones"}:
+            if set(kw) <= {"device", "size", "dtype"} and (
+                    "dtype" not in kw or _dotted(kw["dtype"]) in ("torch.float32", "torch.float")):
+                return _eval_tensor_spec(node, self.env, {})
+        elif name == "torch.arange" and len(args) == 1 and set(kw) <= {"device", "dtype"}:
+            n = _eval_const(args[0], self.env)
+            if "dtype" not in kw or _dotted(kw["dtype"]) in ("torch.long", "torch.int64"):
+                return _spec([n], "i64", n)
+        elif name == "torch.linspace" and len(args) == 3 and set(kw) <= {"device"}:
+            return _spec([_eval_const(args[2], self.env)])
+        elif name == "torch.nn.functional.normalize" and len(args) == 1 and set(kw) <= {"dim", "eps", "p"}:
+            x = read(args[0])
+            if x and x["dtype"] == "f32":
+                return x
+        elif name == "torch.stack" and args and isinstance(args[0], (ast.List, ast.Tuple)):
+            if not 1 <= len(args[0].elts) <= 64 or len(args) > 2 or set(kw) - {"dim"}:
+                return None
+            items = [read(a) for a in args[0].elts]
+            if items[0] and all(t == items[0] for t in items):
+                dims = list(items[0]["shape"])
+                dim = _axis(args[1] if len(args) == 2 else kw.get("dim"), self.env, len(dims) + 1)
+                if dim is not None and items[0]["dtype"] == "f32":
+                    dims.insert(dim, len(items))
+                    return _spec(dims)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr == "unsqueeze" and len(args) == 1 and not kw:
+            x = read(node.func.value)
+            if x and len(x["shape"]) < 8:
+                dims = list(x["shape"])
+                dim = _axis(args[0], self.env, len(dims) + 1)
+                if dim is not None:
+                    dims.insert(dim, 1)
+                    return {**x, "shape": dims}
+        elif name in self.transforms and len(args) == 1 and not kw:
+            fn, imports = self.transforms[name]
+            x = read(args[0])
+            if x and len(fn.body) <= 32:
+                child = _Shapes({}, imports, {})
+                child.tensors[fn.args.args[0].arg] = x
+                return child.block(fn.body)
+        return None
+
+    def block(self, body, model=None, defaults=None):
+        for stmt in body:
+            self.remaining -= 1
+            if self.remaining < 0:
+                return None
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+                continue
+            if isinstance(stmt, ast.For) and model:
+                first = first_iteration(stmt, self.env)
+                if not first or any(k in self.tensors or k == model for k in first):
+                    return None
+                self.env.update(first)
+                return self.block(stmt.body, model, defaults)
+            if isinstance(stmt, ast.Return) and not model:
+                return self.expr(stmt.value)
+            if not isinstance(stmt, (ast.Assign, ast.Return)):
+                return None
+            value = stmt.value
+            if model and isinstance(value, ast.Call) and _dotted(value.func) == model:
+                if not 1 <= len(value.args) <= 8 or any(
+                        k.arg not in defaults or defaults[k.arg] is not None
+                        or _eval_const(k.value, self.env) is not None for k in value.keywords):
+                    return None
+                inputs = [self.expr(a) for a in value.args]
+                if all(inputs):
+                    return inputs
+                return None
+            if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+                return None
+            target = stmt.targets[0]
+            if isinstance(target, ast.Name) and target.id != model:
+                spec, constant = self.expr(value), _eval_const(value, self.env)
+                self.tensors.pop(target.id, None)
+                self.env.pop(target.id, None)
+                if spec:
+                    self.tensors[target.id] = spec
+                elif constant is not _UNKNOWN:
+                    self.env[target.id] = constant
+            elif (isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, ast.Call)
+                  and isinstance(value.func, ast.Attribute) and value.func.attr == "unbind"
+                  and len(value.args) == 1 and not value.keywords):
+                x = self.expr(value.func.value)
+                if not x or x["dtype"] != "f32":
+                    return None
+                dims = list(x["shape"])
+                dim = _axis(value.args[0], self.env, len(dims))
+                if dim is None or dims.pop(dim) != len(target.elts) or not _is_valid_shape(dims):
+                    return None
+                for elt in target.elts:
+                    if not isinstance(elt, ast.Name) or elt.id == model:
+                        return None
+                    self.env.pop(elt.id, None)
+                    self.tensors[elt.id] = _spec(dims)
+            else:
+                return None
+        return None
+
+
+def _plain_parameters(fn):
+    args = fn.args
+    return (args.args and not args.posonlyargs and not args.kwonlyargs
+            and not args.vararg and not args.kwarg)
+
+
+def collect_profiles(rel, units, module_to_rel, modules, profiles):
+    """Make a per-file probe for statically bound @inference_mode functions."""
+    unit = units[rel]
+    imports = unit["imports"]
+    helpers = {}
+    for fn in unit["tree"].body:
+        if not isinstance(fn, ast.FunctionDef) or not _plain_parameters(fn) or len(fn.decorator_list) != 1:
+            continue
+        dec = fn.decorator_list[0]
+        if (isinstance(dec, ast.Call) and not dec.args and not dec.keywords
+                and _import_target(_dotted(dec.func), imports) == "torch.inference_mode"):
+            helpers[fn.name] = fn
+    if not helpers:
+        return None
+
+    # Resolve at most one additional plain, single-tensor transform.
+    transforms = {}
+    files = {rel} | {module_to_rel.get(name.rpartition(".")[0]) for name in imports.values()}
+    for file in sorted(files - {None})[:64]:
+        src = units[file]
+        for fn in src["tree"].body:
+            if (isinstance(fn, ast.FunctionDef) and not fn.decorator_list
+                    and _plain_parameters(fn) and len(fn.args.args) == 1):
+                key = fn.name if file == rel else src["module"] + "." + fn.name
+                transforms[key] = (fn, src["imports"])
+
+    budget = 32
+
+    def probe(call, model_vars, caller, iteration):
+        nonlocal budget
+        if (not budget or not isinstance(call.func, ast.Name) or call.func.id not in helpers
+                or not call.args or not isinstance(call.args[0], ast.Name)):
+            return
+        info = model_vars.get(call.args[0].id)
+        if not info or info["is_factory"] or not info["constructor_resolved"] or len(profiles) >= 32:
+            return
+        if iteration:
+            caller = {**caller, **iteration}
+        budget -= 1
+        mod = modules[info["target"]]
+        fn = helpers[call.func.id]
+        params = fn.args.args
+        model = params[0].arg
+        annotation = _import_target(_dotted(params[0].annotation), imports)
+        module, _, typ = annotation.rpartition(".")
+        if (typ != mod["name"] or (module_to_rel.get(module) if module else rel) != mod["file"]
+                or len(call.args) > len(params)):
+            return
+        names = [arg.arg for arg in params]
+        env = {name: _eval_const(default, {}) for name, default in
+               zip(reversed(names), reversed(fn.args.defaults))}
+        bound = set(names[:len(call.args)])
+        for name, arg in zip(names[1:], call.args[1:]):
+            env[name] = _eval_const(arg, caller)
+        for kw in call.keywords:
+            if kw.arg not in names or kw.arg in bound:
+                return
+            bound.add(kw.arg)
+            env[kw.arg] = _eval_const(kw.value, caller)
+        if set(names) - bound - set(env):
+            return
+        defaults = mod["forward_defaults"]
+        inputs = _Shapes(env, imports, transforms).block(fn.body, model, defaults)
+        forward = mod["forward_args"]
+        if not inputs or len(inputs) > len(forward) or any(k not in defaults for k in forward[len(inputs):]):
+            return
+        profiles.append({"target": mod["name"], "target_file": mod["file"],
+                         "file": rel, "line": call.lineno, "helper": fn.name,
+                         "inputs": inputs, "names": forward[:len(inputs)],
+                         "factory_args": info["args"], "factory_kwargs": info["kwargs"],
+                         "factory_config": info["factory_config"]})
+
+    return probe

@@ -829,6 +829,14 @@ def synthesize_candidates(
             if ex["file"] == entry_file or (mod and ex["file"] == mod["file"]) or unique_top
         ]
 
+        profiles = [p for p in signals.get("inference_profiles", [])
+                    if (p["target_file"], p["target"]) == (entry_file, fac_name)
+                    and explicit_shapes is None and not matching_obs and not matching_ex]
+        # Different calls can use distinct constructors as well as shapes.
+        # Leave competing profiles to the bounded menu, never merge them.
+        if profiles:
+            matching_inst = profiles[:1]
+
         # Constructor args/kwargs/config
         f_args = list(spec["factory_args"])
         f_kwargs = dict(spec["factory_kwargs"])
@@ -924,6 +932,15 @@ def synthesize_candidates(
             ranges = [list(inp["range"]) for inp in inps]
             shape_strength = 0.90
             evidence.append(f"example_inputs:{matching_ex[0]['file']}:{matching_ex[0]['line']}")
+        elif profiles:
+            fields = ("inputs", "factory_args", "factory_kwargs", "factory_config")
+            if all(all(row[key] == profiles[0][key] for key in fields) for row in profiles):
+                profile = profiles[0]
+                shapes = [list(t["shape"]) for t in profile["inputs"]]
+                dtypes = [t["dtype"] for t in profile["inputs"]]
+                ranges = [list(t["range"]) for t in profile["inputs"]]
+                has_obs, shape_strength = True, 1.0
+                evidence.append(f"inference_helper:{profile['file']}:{profile['line']}")
         elif mod is not None:
             shapes, dtypes, ranges, shape_strength, inf_ev = _infer_shapes_from_module_and_dims(
                 mod, dims, symbols, used_cfg_file,
@@ -949,7 +966,8 @@ def synthesize_candidates(
                 model_cfg["input_ranges"] = ranges
 
         has_train_loop, training_contract_present, tp_evidence = _synthesize_training_and_policy_fields(
-            model_cfg, mod, fac_info, tree_flags, signals, merged_cfg_hparams, matched_custom_ops, target_names,
+            model_cfg, None if profiles else mod, fac_info, tree_flags,
+            {} if profiles else signals, {} if profiles else merged_cfg_hparams, matched_custom_ops, target_names,
         )
         evidence.extend(tp_evidence)
 
@@ -979,6 +997,8 @@ def synthesize_candidates(
         non_composed_ratio = (1.0 - (other_top / total_modules)) if is_top else 0.0
 
         built.append({
+            **({"input_profile": {key: profiles[0][key] for key in ("file", "line", "helper")}}
+               if profiles and shapes else {}),
             "model": model_cfg,
             "evidence": evidence,
             "target_module": f"{target_mod_name}:{spec['reg_key']}" if spec["reg_key"] else target_mod_name,

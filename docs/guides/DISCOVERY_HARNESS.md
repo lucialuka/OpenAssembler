@@ -149,25 +149,70 @@ Method 1 ([`compiler_exp/discovery_harness/train_policy.py`](../../compiler_exp/
 ### Current binding protocol
 
 A [read-only audit](../../compiler_exp/discovery_harness/bindings-audit.json) ran the static
-and hybrid paths on cases 06–17. The current checkout includes all 17 repositories. Reproduce with
-`python compiler_exp/discovery_harness/audit_bindings.py /path/to/testcases`. The callback
-records requests and would abstain. All 12 cases identified the primary class, made zero
-requests and stopped before a worker. None completed whole-model compilation.
+and hybrid paths on cases 06–17. Reproduce with
+`python compiler_exp/discovery_harness/audit_bindings.py testcases`. The callback
+records requests and would abstain. All 12 cases identified the primary class and made
+zero provider requests. Case 08 passed CPU preflight. Eleven stopped earlier.
 
-| Cases | What still blocks the whole model |
+A separate CLI run with the same unchanged checkouts, default repository scope and
+no shape, entrypoint, mode or batch hints completed **1/12** full inference builds.
+These results cover the primary model's forward and separate native sources. A build
+does not compile the surrounding Python application or validate training.
+
+| Cases | Current result |
 |---|---|
 | 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
 | 07 | Required per-example point lists and dynamic scatter |
-| 08 | Requires a fixed profile for five inputs. Supplied example batches pass with the standalone CUDA source included. See the [forward build](#full-forward-build-with-example-inputs) below. |
+| 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | The application exposes `forward_flow` without `forward` |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
 | 11–17 | Batch records with named fields, including irregular and complex-valued inputs in some cases |
+
+The independent CUDA smoke test uses
+`python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
+For the files under `kernels/`, cases 08–11, 15 and 16 passed the generic PTX/SASS checks.
+Cases 06 and 07 use partial-warp shuffles. Case 12 requires `selp.u16`. Cases 13 and 14
+produced cubins but hit the emulator step limit. Case 17 failed numerical comparison
+in the backward kernel. This test alone gives no coverage credit for the parent model.
 
 A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
 a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took
 5.16 seconds in one run. Native Modal A100-SXM4-40GB verification passed 3/3 checks.
 This measures a small example. The following historical experiments used an earlier
 whole-contract prompt and different fixtures.
+
+### Discovering a fixed inference profile
+
+```bash
+python -m openassembler compile testcases/08_se3_protein_diffusion \
+  --discovery-assistant hybrid --backend modal --verify --out-dir /tmp/oa-full-08
+```
+
+The [shape pass](../../openassembler/modelfront/discovery_profiles.py) follows an observed
+constructor through `.to(...).eval()` to a directly called, typed `@torch.inference_mode()`
+helper. It reads the first value of an ordered literal or argparse default and follows the
+first iteration of a nonempty, statically bounded range. It tracks tensor factories, slices,
+`unsqueeze`, normalization, simple arithmetic, `unbind` and `stack`, including one imported
+tensor transform. The pass has a 384-visit budget per helper, a depth limit of 12 for tensor
+expressions and room for 32 observed profiles. It never calls the helper. A unique binding
+can pass the local policy. Incompatible observations remain separate choices for ranking.
+Unknown sizes, dtypes or optional arguments stop this path. CLI hints keep their precedence.
+
+The selected profile fixes the first model call at length 96 with five inputs of shapes
+`[[1,96,3,3],[1,96,3],[1,96],[1],[1,96]]`. The third input is int64 in `[0,96)` and
+the other four are FP32. Only the shapes and dtypes are taken from the call. The verifier
+generates synthetic values. The optional argument keeps its default. Later calls that pass
+an extra tensor and other sequence lengths would need separate builds. The training script
+cannot supply an objective or select just one output for this inference profile.
+`model-discovery.json` records the source location in `assistance.input_profile` for
+the local selection.
+
+In one fresh-cache Modal A100-SXM4-40GB run, hybrid discovery took 3.47 seconds including
+3.44 seconds of CPU validation. There were zero provider calls. The 2,111-step graph used
+354 native kernels. Three iterations passed 9/9 output checks with a largest absolute
+difference below 7.16 × 10⁻⁷ at `atol=1e-5`, `rtol=1e-4`. Total time was 180.2 seconds,
+including 88.8 seconds compiling and verifying the independent CUDA file.
+The input profile is static. Other lengths and trained checkpoints remain untested.
 
 ### Full forward build with example inputs
 

@@ -113,6 +113,11 @@ openassembler cnr my_repo --discovery-assistant ollama --verify --backend modal
 NVIDIA_API_KEY=... openassembler cnr my_repo --discovery-assistant hybrid --verify --backend modal
 ```
 
+The local pass can follow a model passed to a typed `@torch.inference_mode()` helper.
+It specializes the first observed call with fixed dimensions. Check the selected shapes
+and `assistance.input_profile` in `model-discovery.json`. For a different length, supply
+an example batch. See the [case 08 walkthrough](DISCOVERY_HARNESS.md#discovering-a-fixed-inference-profile).
+
 For `hybrid` and `nemotron`, the compiler sends only a bounded menu of possible input bindings.
 The provider ranks IDs, and the compiler checks each selection locally. Missing shape evidence,
 unsupported batch records or an excessive parameter count can end discovery before any API call.

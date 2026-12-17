@@ -1392,6 +1392,7 @@ def _scan_statements_for_signals(
     is_top_level: bool = False,
     config_files: list[dict] | None = None,
     helper_configs: dict[str, list] | None = None,
+    profile_probe=None,
 ) -> None:
     env = dict(base_env)
     tensor_env: dict[str, dict] = {}
@@ -1433,7 +1434,7 @@ def _scan_statements_for_signals(
         if sp is not None and isinstance(tgt, ast.Name):
             tensor_env[tgt.id] = sp
 
-    def _visit_block(block: list[ast.stmt]) -> None:
+    def _visit_block(block: list[ast.stmt], profile_env=None) -> None:
         for stmt in block:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
@@ -1443,7 +1444,11 @@ def _scan_statements_for_signals(
                 _visit_block(stmt.orelse)
                 continue
             if isinstance(stmt, ast.For):
-                _visit_block(stmt.body)
+                loop_env = None
+                if profile_probe:
+                    from .discovery_profiles import first_iteration
+                    loop_env = first_iteration(stmt, env)
+                _visit_block(stmt.body, loop_env)
                 continue
             if isinstance(stmt, ast.With):
                 for witem in stmt.items:
@@ -1505,6 +1510,15 @@ def _scan_statements_for_signals(
             # Track assignments: constants, configs, models, tensors, example_inputs
             if isinstance(stmt, ast.Assign):
                 val_node = stmt.value
+                if profile_probe:
+                    # Don't attach an earlier constructor to a rebound name.
+                    # A following resolved constructor will replace this entry.
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            if tgt.id in model_vars:
+                                model_vars[tgt.id] = {**model_vars[tgt.id], "constructor_resolved": False}
+                            if profile_env and tgt.id in profile_env:
+                                profile_env = {}
                 for tgt in stmt.targets:
                     _eval_assign_value(tgt, val_node, env)
                     _bind_tensor_target(tgt, val_node)
@@ -1559,10 +1573,10 @@ def _scan_statements_for_signals(
                                     model_vars[tgt.id] = model_vars[inner_m.id]
                     # Unwrap .to(...)/.eval()/.train()/.cuda()/.cpu()/.float()
                     inner_call = val_node
-                    if isinstance(val_node.func, ast.Attribute) and val_node.func.attr in ("to", "eval", "train", "cuda", "cpu", "float", "double"):
-                        if isinstance(val_node.func.value, ast.Call):
-                            inner_call = val_node.func.value
-                            short = _dotted(inner_call.func).rsplit(".", 1)[-1]
+                    while (isinstance(inner_call.func, ast.Attribute) and isinstance(inner_call.func.value, ast.Call)
+                           and inner_call.func.attr in ("to", "eval", "train", "cuda", "cpu", "float", "double")):
+                        inner_call = inner_call.func.value
+                        short = _dotted(inner_call.func).rsplit(".", 1)[-1]
                     if short in dataclasses_by_name:
                         kw_vals = {}
                         for kw in inner_call.keywords:
@@ -1618,6 +1632,8 @@ def _scan_statements_for_signals(
                                     "target": short,
                                     "file": info_src["file"],
                                     "is_factory": is_fac,
+                                    "constructor_resolved": (len(f_args) + len(f_kwargs) + int(f_cfg is not None)
+                                                             == len(inner_call.args) + len(inner_call.keywords)),
                                     "args": f_args,
                                     "kwargs": f_kwargs,
                                     "factory_config": f_cfg,
@@ -1653,6 +1669,8 @@ def _scan_statements_for_signals(
                     continue
                 dotted = _dotted(sub.func)
                 short = dotted.rsplit(".", 1)[-1]
+                if profile_probe and profile_env != {}:
+                    profile_probe(sub, model_vars, env, profile_env)
                 # Helpers such as evaluate(Model, batch, mask) are evidence for
                 # an input binding, not proof that the helper calls forward.
                 # Preserve argument order and require every tensor to resolve.
@@ -2551,6 +2569,7 @@ def build_repo_context(
         "example_inputs": [],
         "train_observations": [],
         "indirect_calls": [],
+        "inference_profiles": [],
         "model_instantiations": [],
         "losses": [],
         "optimizers": [],
@@ -2561,14 +2580,18 @@ def build_repo_context(
         "has_backward_call": False,
         "autograd_functions": autograd_functions,
     }
+    from .discovery_profiles import collect_profiles
     for rel, unit in units.items():
         env = file_envs[rel]
+        profile_probe = collect_profiles(rel, units, module_to_rel, modules_by_name,
+                                         training_signals["inference_profiles"])
         helper_configs = {fn.name: [] for fn in unit["tree"].body
                           if isinstance(fn, ast.FunctionDef) and len(fn.args.args) == 1
                           and not fn.args.posonlyargs and not fn.decorator_list}
         _scan_statements_for_signals(
             rel, unit["tree"].body, env, modules_by_name, factories_by_name,
             dataclasses_by_name, training_signals, is_top_level=True, config_files=config_files, helper_configs=helper_configs,
+            profile_probe=profile_probe,
         )
         for node in unit["tree"].body:
             if isinstance(node, ast.FunctionDef):
@@ -2599,6 +2622,7 @@ def build_repo_context(
                     _scan_statements_for_signals(
                         rel, node.body, local_env, modules_by_name, factories_by_name,
                         dataclasses_by_name, training_signals, is_top_level=False, config_files=config_files,
+                        profile_probe=profile_probe,
                     )
 
     # Extract custom kernels & matched [[model.custom_ops]]
