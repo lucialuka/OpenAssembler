@@ -1,0 +1,39 @@
+seed: 2026
+experiment_name: "hypergraph_diffusion_asic_placer"
+
+data:
+  netlist_dir: "/data/ispd_netlists_csr"
+  max_cells: 2048
+  max_nets: 3072
+  grid_size: 64
+  batch_size_per_rank: 4
+  num_workers: 4
+
+model:
+  node_dim: 128
+  net_dim: 128
+  hypergraph_layers: 3
+  unet_channels: 64
+  diffusion_steps: 20
+  wa_gamma: 0.04
+  dropout: 0.1
+
+loss:
+  hpwl_weight: 1.0
+  density_weight: 2.5
+  timing_slack_weight: 0.8
+  rudy_kl_weight: 0.4
+  score_mse_weight: 0.5
+
+train:
+  epochs: 40
+  lr: 4.0e-4
+  dual_lr: 0.05
+  target_density: 0.72
+  grad_clip_norm: 1.5
+  checkpoint_dir: "checkpoints"
+
+infer:
+  langevin_steps: 32
+  step_size: 0.015
+  row_height: 0.03125

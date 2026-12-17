@@ -1,0 +1,38 @@
+seed: 909
+experiment_name: "lob_rough_sde_hjb_execution_v1"
+
+data:
+  parquet_root: "/data/itch_l3_lob_shards"
+  seq_len: 128
+  lob_levels: 20
+  num_event_types: 6
+  batch_size_per_rank: 64
+  num_workers: 4
+
+model:
+  d_model: 160
+  num_heads: 8
+  sde_latent_dim: 64
+  sde_rollout_steps: 16
+  hurst_init: 0.14
+  dropout: 0.1
+
+loss:
+  shortfall_weight: 1.0
+  cvar_alpha: 0.95
+  cvar_weight: 0.45
+  pinball_weight: 0.30
+  sde_score_weight: 0.25
+  perm_impact_eta: 0.08
+  temp_impact_gamma: 0.15
+
+train:
+  epochs: 45
+  lr: 3.5e-4
+  weight_decay: 1.0e-2
+  grad_clip_norm: 1.0
+  checkpoint_dir: "checkpoints"
+
+infer:
+  max_participation_rate: 0.18
+  emergency_inventory_clip: true

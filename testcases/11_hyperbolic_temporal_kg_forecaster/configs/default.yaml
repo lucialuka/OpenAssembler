@@ -1,0 +1,50 @@
+seed: 42
+experiment_name: "hyperbolic_tkg_supply_chain_v1"
+
+data:
+  shard_dir: "/data/tkg_shards/global_events"
+  num_entities: 262144
+  num_relations: 512
+  window_seconds: 86400.0
+  max_neighbors: 32
+  negatives_per_pos: 64
+  batch_size_per_rank: 512
+  num_workers: 6
+  prefetch_factor: 4
+  halo_cache_size: 16384
+
+model:
+  lorentz_dim: 128
+  hawkes_dim: 128
+  transformer_dim: 256
+  num_gnn_layers: 3
+  num_temporal_layers: 4
+  num_heads: 8
+  chebyshev_order: 3
+  init_curvature: -1.0
+  dropout: 0.12
+  use_cuda_kernel: true
+
+loss:
+  geodesic_margin: 1.5
+  adv_temperature: 0.75
+  hawkes_quadrature_nodes: 8
+  ricci_reg_weight: 0.02
+  hawkes_weight: 0.35
+
+train:
+  epochs: 40
+  lr: 3.0e-4
+  riemannian_lr_scale: 0.5
+  weight_decay: 1.0e-2
+  grad_clip_norm: 1.0
+  bf16: true
+  fsdp_sharding: "SHARD_GRAD_OP"
+  checkpoint_dir: "checkpoints"
+  log_interval: 50
+
+infer:
+  top_k: 10
+  horizon_hours: 72.0
+  mc_intensity_samples: 16
+  compile_cuda_graph: true

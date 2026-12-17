@@ -1,0 +1,44 @@
+seed: 108
+experiment_name: "dynamic_3dgs_voxel_slam_v2"
+
+data:
+  scene_root: "/data/rgbd_imu_scenes"
+  image_height: 256
+  image_width: 320
+  chunk_frames: 16
+  ray_samples_per_frame: 4096
+  num_workers: 4
+  batch_size_per_rank: 2
+
+model:
+  num_gaussians: 65536
+  sh_degree: 2
+  voxel_hash_size: 131072
+  voxel_feat_dim: 32
+  hexplane_res: [64, 64, 64, 32]
+  hexplane_dim: 24
+  deform_hidden: 128
+  tile_size: 16
+
+loss:
+  ssim_weight: 0.2
+  depth_huber_weight: 0.45
+  anisotropy_weight: 0.05
+  opacity_entropy_weight: 0.01
+  velocity_smooth_weight: 0.08
+  imu_pose_weight: 0.25
+
+train:
+  epochs: 30
+  lr_gaussians: 2.0e-3
+  lr_hexplane: 1.5e-3
+  lr_pose: 5.0e-4
+  densify_every_steps: 250
+  prune_opacity_thresh: 0.005
+  grad_clip_norm: 2.0
+  checkpoint_dir: "checkpoints"
+
+infer:
+  keyframe_stride: 4
+  pose_refine_iters: 12
+  lod_distance_cutoff: 18.0

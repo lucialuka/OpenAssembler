@@ -1,0 +1,34 @@
+seed: 314
+experiment_name: "mps_vqe_hardware_compiler_v1"
+
+data:
+  hamiltonian_dir: "/data/qc_pauli_hamiltonians"
+  num_qubits: 12
+  max_pauli_terms: 64
+  batch_size_per_rank: 16
+  num_workers: 4
+
+model:
+  d_model: 160
+  num_heads: 8
+  num_layers: 4
+  circuit_depth: 6
+  mps_bond_dim: 16
+  dropout: 0.1
+
+loss:
+  energy_weight: 1.0
+  variance_weight: 0.15
+  noise_cost_weight: 0.20
+  entanglement_reg_weight: 0.05
+
+train:
+  epochs: 35
+  lr: 5.0e-4
+  weight_decay: 1.0e-2
+  grad_clip_norm: 1.0
+  checkpoint_dir: "checkpoints"
+
+infer:
+  beam_width: 4
+  target_fidelity: 0.985
