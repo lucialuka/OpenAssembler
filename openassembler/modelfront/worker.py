@@ -844,8 +844,9 @@ def process(request: dict) -> dict:
                      detail=f'{cache_label} · {kernel_count} kernel(s)', ms=bundle_ms)
                 started = time.perf_counter()
                 (output / 'model-source.zip').write_bytes(blob)
+                model_only = request.get('model_only') is True
                 (output / 'model.json').write_text(json.dumps({'schema': 1, 'backend': 'openassembler',
-                    'config': config, 'source_root': request.get('source_root'),
+                    'config': config, 'source_root': request.get('source_root'), 'model_only': model_only,
                     'source_digest': request['source_digest']}, indent=2))
                 metadata_ms = (time.perf_counter()-started)*1000
                 # Native source discovery remains independent from the model
@@ -853,7 +854,7 @@ def process(request: dict) -> dict:
                 # while host files stay in the retained source bundle.
                 from openassembler.repository import native_candidates
                 started = time.perf_counter()
-                native = native_candidates(source, output)
+                native = () if model_only else native_candidates(source, output)
                 discovery_ms = (time.perf_counter()-started)*1000
                 if native:
                     emit('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels', 'running',
@@ -876,7 +877,7 @@ def process(request: dict) -> dict:
                 else:
                     repository_build_ms = 0.0
                     emit('repo_kernels', 'Compiling repository CUDA, PTX & Python kernels', 'skipped',
-                         detail='no standalone repository kernels')
+                         detail='--model-only' if model_only else 'no standalone repository kernels')
                 if request.get('verify'):
                     emit('verify', 'Verifying A100 execution vs CPU reference', 'running',
                          detail=f"{config['steps']} step(s)")
@@ -898,6 +899,7 @@ def process(request: dict) -> dict:
                     validation_ms = (time.perf_counter()-started)*1000
                     emit('verify', 'Verifying A100 execution vs CPU reference', 'skipped',
                          detail='--verify not requested')
+                report['model_only'] = model_only
                 report['compile_stage_ms'] = {'source_unpack': unpack_ms, 'cpu_factory': factory_ms,
                     'cpu_examples': examples_ms, 'cpu_capture_autodiff': capture_ms,
                     'storage_planning': planning_ms, 'native_bundle_and_weights': bundle_ms,

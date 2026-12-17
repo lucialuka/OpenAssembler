@@ -17,6 +17,7 @@ class Expression(torch.nn.Module):
 @pytest.mark.parametrize('expression',[
     'x-y','y-x','x-2.0','2.0-x','x/y','2.0/x','x/2.0','-x','x.square()',
     'torch.sqrt(x)','x.rsqrt()','torch.nn.functional.silu(x)',
+    'x.unbind(1)', 'torch.unbind(input=x,dim=-1)', 'torch.unbind(y)',
     'torch.chunk(x,3,-1)','x.split([1,2,2],dim=-1)',
     'x[:,None,:,::2]','x[...,1]','x[1,...]','x[0,1,2]',
     'x[...,1:4:2]','x[:,-2:,::-1]', 'x[torch.tensor([-2, 1, -2])]',
@@ -87,3 +88,10 @@ def test_split_keyword_route():
         def forward(self,x):return x.split(split_size=2,dim=-1)
     plan=capture_model(Split(),(torch.ones(2,5),))
     assert len(plan['outputs'])==3
+
+
+def test_unbind_output_limit_and_rejected_types():
+    with pytest.raises(ModelGraphError, match="at most 256"):
+        capture_model(Expression("x.unbind(0)"), (torch.ones(257, 1), torch.ones(1)))
+    with pytest.raises(ModelGraphError, match="FP32"):
+        capture_model(Expression("x.unbind(0)"), (torch.ones(3, 2, dtype=torch.int64), torch.ones(1)))

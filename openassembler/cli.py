@@ -101,8 +101,11 @@ def _select_frontend_session(a: argparse.Namespace, overrides: dict):
 
     src_path = Path(a.src)
     out_override = Path(a.out_dir).resolve() if a.out_dir else None
+    model_only = getattr(a, 'model_only', False)
+    if model_only and getattr(a, 'spec', None):
+        raise ValueError('--model-only excludes the standalone kernels required by --spec')
     has_model_overrides = bool(
-        overrides or getattr(a, 'example_batch', ()) or getattr(a, 'discovery_assistant', None)
+        model_only or overrides or getattr(a, 'example_batch', ()) or getattr(a, 'discovery_assistant', None)
     )
     use_tracker = src_path.is_dir() and a.frontend not in ('native', 'triton', 'inductor')
     if not use_tracker:
@@ -160,6 +163,8 @@ def _model_compile_opts(a: argparse.Namespace, *, tracker=None) -> dict:
             'backend': a.build_backend or a.backend, 'host': a.build_host or a.host,
             'gpu': a.build_gpu or a.gpu,
             'budget': a.build_budget if a.build_budget is not None else a.budget}
+    if getattr(a, 'model_only', False):
+        opts['model_only'] = True
     if tracker is not None:
         opts['tracker'] = tracker
     return opts
@@ -361,12 +366,21 @@ def cmd_init(a: argparse.Namespace) -> int:
     if a.dry_run and assist_mode in ("hybrid", "nemotron", "ollama"):
         assist_mode = "local" if assist_mode == "hybrid" else None
     has_cli_hints = bool(a.entrypoint or a.input_shapes is not None)
-    pf_report = preflight_source(src, discovery_assistant=None if has_cli_hints else assist_mode)
-    preflight = pf_report.get("preflight", {})
-    disc = pf_report.get("model_discovery") or discover_model(src, files, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
-    if has_cli_hints and not disc.get("ready"):
+    if has_cli_hints:
+        # An unqualified preflight can instantiate an unrelated parent model.
+        # Gather static warnings for the actual selection in a single pass.
+        from openassembler.diagnostics import _static_ast_preflight
         disc = discover_model(src, files, entrypoint=a.entrypoint, input_shapes=a.input_shapes)
-    scaf = dict(preflight.get("scaffolding") or disc.get("scaffolding") or {})
+        scaf = dict(disc.get("scaffolding") or {})
+        preflight = _static_ast_preflight(src, files, disc.get("model"), scaf)
+    else:
+        pf_report = preflight_source(src, discovery_assistant=assist_mode)
+        preflight = pf_report.get("preflight", {})
+        disc = pf_report.get("model_discovery") or discover_model(src, files)
+        scaf = dict(preflight.get("scaffolding") or disc.get("scaffolding") or {})
+    if scaf.get("constructor_error") or (scaf.get("forward_interface") or {}).get("issues"):
+        print(f"error: {disc['error']}", file=sys.stderr)
+        return 1
 
     # When --discovery-assistant is requested and static discovery could not infer
     # a complete contract, run the verified discovery harness.
@@ -683,12 +697,15 @@ def cmd_run(a: argparse.Namespace) -> int:
         raise ValueError('--example-batch requires a saved native model and applies to model inputs')
     if model_output is not None and (a.spec or a.kernel or a.source) and \
             (model_output / 'repository-native' / 'manifest.json').is_file():
+        import json as _json
+        metadata = _json.loads((model_output / 'model.json').read_text())
+        if metadata.get('model_only'):
+            raise ValueError('this model-only build excludes standalone repository kernels')
         # The model build also compiled the repository's kernels; run those.
         a.run_kernel = a.kernel
         if a.backend in (None, 'auto'):
-            import json as _json
             import platform as _platform
-            configured = _json.loads((model_output / 'model.json').read_text()).get('config', {})
+            configured = metadata.get('config', {})
             cfg_backend = configured.get('build_backend', 'auto')
             if cfg_backend == 'ssh':
                 a.backend = configured['build_host']
@@ -1067,6 +1084,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
         if shapes is None:
             raise argparse.ArgumentTypeError("expected JSON shapes such as '[[17, 8]]', not null")
         return shapes
+    pc.add_argument('--model-only', action='store_true',
+                    help='compile only the selected model graph, skipping standalone repository kernels')
     pc.add_argument('--entrypoint', metavar='FILE:FACTORY', default=None,
                     help='select a Python model factory or class without writing a configuration file')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,

@@ -1391,6 +1391,7 @@ def _scan_statements_for_signals(
     *,
     is_top_level: bool = False,
     config_files: list[dict] | None = None,
+    helper_configs: dict[str, list] | None = None,
 ) -> None:
     env = dict(base_env)
     tensor_env: dict[str, dict] = {}
@@ -1484,6 +1485,22 @@ def _scan_statements_for_signals(
                                     signals["argparse_defaults"][flag_name] = _to_json_value(dval)
                                     for prefix in ("args", "opt", "opts", "cli_args", "parsed"):
                                         env[f"{prefix}.{flag_name}"] = dval
+
+            # Propagate a config through one direct local helper call, e.g.
+            # train(yaml.safe_load(stream)). Do not execute the loader or
+            # merge conflicting/unknown call sites.
+            if helper_configs is not None and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                call = stmt.value
+                if isinstance(call.func, ast.Name) and call.func.id in helper_configs:
+                    value = _UNKNOWN
+                    if len(call.args) == 1 and not call.keywords:
+                        arg = call.args[0]
+                        if (isinstance(arg, ast.Call) and _dotted(arg.func) in ("yaml.safe_load", "json.load", "tomllib.load")
+                                and len(arg.args) == 1 and not arg.keywords and isinstance(arg.args[0], ast.Name)):
+                            value = config_by_rel.get(file_vars.get(arg.args[0].id), _UNKNOWN)
+                        elif isinstance(arg, ast.Name):
+                            value = env.get(arg.id, _UNKNOWN)
+                    helper_configs[call.func.id].append(value)
 
             # Track assignments: constants, configs, models, tensors, example_inputs
             if isinstance(stmt, ast.Assign):
@@ -2546,9 +2563,12 @@ def build_repo_context(
     }
     for rel, unit in units.items():
         env = file_envs[rel]
+        helper_configs = {fn.name: [] for fn in unit["tree"].body
+                          if isinstance(fn, ast.FunctionDef) and len(fn.args.args) == 1
+                          and not fn.args.posonlyargs and not fn.decorator_list}
         _scan_statements_for_signals(
             rel, unit["tree"].body, env, modules_by_name, factories_by_name,
-            dataclasses_by_name, training_signals, is_top_level=True, config_files=config_files,
+            dataclasses_by_name, training_signals, is_top_level=True, config_files=config_files, helper_configs=helper_configs,
         )
         for node in unit["tree"].body:
             if isinstance(node, ast.FunctionDef):
@@ -2570,8 +2590,14 @@ def build_repo_context(
                                     "file": rel, "line": stmt.lineno, "name": node.name, "inputs": specs,
                                 })
                 elif node.name not in factories_by_name:
+                    local_env = dict(env)
+                    for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                        local_env.pop(arg.arg, None)
+                    configs = helper_configs.get(node.name)
+                    if configs and isinstance(configs[0], dict) and all(c == configs[0] for c in configs):
+                        local_env[node.args.args[0].arg] = configs[0]
                     _scan_statements_for_signals(
-                        rel, node.body, env, modules_by_name, factories_by_name,
+                        rel, node.body, local_env, modules_by_name, factories_by_name,
                         dataclasses_by_name, training_signals, is_top_level=False, config_files=config_files,
                     )
 

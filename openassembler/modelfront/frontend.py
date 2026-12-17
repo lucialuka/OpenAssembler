@@ -158,6 +158,11 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             if is_tracker:
                 progress.fail('discover', detail=str(exc)[:120], ms=(time.perf_counter() - t_disc) * 1000)
             raise ModelError(str(exc)) from None
+        problem = (result.get('scaffolding') or {}).get('constructor_error')
+        if problem and not explicit_constructor:
+            if is_tracker:
+                progress.fail('discover', detail=problem[:120], ms=(time.perf_counter() - t_disc) * 1000)
+            raise ModelError(problem)
         if result['ready']:
             if is_tracker:
                 m = result.get('model') or {}
@@ -229,6 +234,13 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                              'input_shapes in openassembler.toml. The legacy Inductor application '
                              'frontend is disabled; no vendor GPU fallback is permitted.')
         explicit_model = dict(raw_model)
+        if eff_ep and ':' in eff_ep and explicit_model.get('entrypoint') and eff_shapes is not None:
+            old = explicit_model['entrypoint'], explicit_model.get('factory', 'create_model')
+            if tuple(eff_ep.rsplit(':', 1)) != old:
+                # Explicitly switching to a different module and a new batch
+                # invalidates all model-specific settings from the parent.
+                explicit_model = {k: explicit_model[k] for k in ('build_backend', 'host', 'gpu', 'budget')
+                                  if k in explicit_model}
         complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
         if not complete_toml:
             disc_ep = eff_ep
@@ -247,6 +259,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                         discovered.pop(ok, None)
                 model = {**discovered, **explicit_model}
                 inferred_keys = set(model) - set(explicit_model)
+            elif not explicit_model.get('entrypoint') and report.get('error'):
+                raise ModelError(report['error'])
             else:
                 model = explicit_model
         else:
@@ -760,7 +774,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                              entrypoint: str | None = None, input_shapes: list | None = None,
                              overrides: dict | None = None, example_batches=None,
                              discovery_assistant=None, progress_mode: str = 'auto',
-                             tracker=None, scanned_plan=None, **unused) -> int:
+                             tracker=None, scanned_plan=None, model_only: bool = False, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
@@ -858,6 +872,8 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             active_tracker.backend = (f"{transport_label} · {config['gpu']}"
                                       if config['build_backend'] == 'modal' else transport_label)
 
+            if model_only:
+                print('model-only scope excludes standalone repository kernels', flush=True)
             if dry_run:
                 succeeded = True
                 finish_summary = 'Dry-run plan ready'
@@ -882,7 +898,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                                 ms=(time.perf_counter() - t_src) * 1000)
 
             result = _request({'action': 'compile', 'config': config, 'verify': verify, 'progress': True,
-                               'source_root': str(root),
+                               'model_only': model_only, 'source_root': str(root),
                                'source_digest': digest,
                                'source': packed_source, **example_request}, config)
             if result.get('report', {}).get('passed') is False:
@@ -910,7 +926,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                 metadata = json.loads(metadata_path.read_text())
                 if (metadata.get('schema') != 1 or metadata.get('backend') != 'openassembler'
                         or metadata.get('source_root') != str(root) or metadata.get('config') != config
-                        or metadata.get('source_digest') != digest):
+                        or metadata.get('source_digest') != digest or metadata.get('model_only', False) is not model_only):
                     active_tracker.fail('publish', detail='metadata mismatch')
                     raise ModelError('worker model metadata differs from its source/configuration request')
                 if inferred or (inferred_report or {}).get('assistance'):

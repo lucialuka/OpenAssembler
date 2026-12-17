@@ -12,7 +12,7 @@ import json
 import math
 from pathlib import Path
 
-from .discovery_inputs import forward_interface, loss_module
+from .discovery_inputs import component_arguments, forward_interface, loss_module, observed_config
 
 
 _UNKNOWN = object()
@@ -98,6 +98,7 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
     root = Path(root).resolve()
     if files is None:
         files, _ = project.walk(root, root / 'output')
+    files = list(files)
     units, modules = {}, {}
     for path in files:
         if path.suffix != '.py' or path.stat().st_size > 2 * 1024 * 1024:
@@ -390,6 +391,19 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
         if not isinstance(input_shapes, list) or not input_shapes or not all(_shape(s) for s in input_shapes):
             raise ValueError('--input-shapes must be JSON positive integer shapes, e.g. \'[[17, 8]]\' (at most 2**28 elements per input)')
         choices = [{**item, 'input_shapes': input_shapes} for item in choices]
+    constructor_error = None
+    if input_shapes is not None and not choices:
+        # A caller-provided batch settles only the tensor inputs. Keep the
+        # constructor bound to the observed config, even for a required cfg.
+        key = ((selected["entrypoint"], selected["factory"]) if selected else
+               next(iter(roots)) if not entrypoint and len(roots) == 1 else None)
+        if key in roots and key in classes:
+            try:
+                cfg = observed_config(root, files, key, definitions)
+                if cfg is not None:
+                    selected = {"entrypoint": key[0], "factory": key[1], "factory_args": [cfg]}
+            except ValueError as exc:
+                constructor_error = str(exc)
     if not choices and selected:
         shape_options = [(input_shapes, 'CLI --input-shapes')] if input_shapes is not None else examples.get(selected['entrypoint'], [])
         choices = [{**selected, 'input_shapes': shapes, 'evidence': evidence} for shapes, evidence in shape_options]
@@ -409,6 +423,7 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                  'and --input-shapes \'[[BATCH, FEATURES]]\', or provide an openassembler.toml [model] contract')
     scaffolding = _build_scaffolding(
         root=root,
+        files=files,
         units=units,
         modules=modules,
         definitions=definitions,
@@ -432,7 +447,18 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
             if model.get('factory_kwargs') and not effective_model.get('factory_kwargs'):
                 effective_model['factory_kwargs'] = model['factory_kwargs']
         error = None
-    if effective_model is None and not entrypoint and len(roots) == 1 and not unique:
+    if constructor_error:
+        scaffolding.update(ready=False, model_config=None, constructor_error=constructor_error)
+    if scaffolding.get("constructor_error"):
+        error, effective_model = scaffolding["constructor_error"], None
+    if effective_model and input_shapes is not None:
+        key = effective_model["entrypoint"], effective_model["factory"]
+        interface = forward_interface(key, definitions, canonical)
+        if interface and interface["issues"]:
+            error = f"{key[1]}: " + " / ".join(interface["issues"])
+            scaffolding.update(ready=False, model_config=None, forward_interface=interface)
+            effective_model = None
+    if effective_model is None and not entrypoint and len(roots) == 1 and not unique and not constructor_error:
         key = next(iter(roots))
         interface = forward_interface(key, definitions, canonical)
         if interface and (scaffolding.get("factory") in (None, key[1])):
@@ -502,7 +528,7 @@ def _eval_static(rel, node, env, canonical):
     return _UNKNOWN
 
 
-def _build_scaffolding(*, root, units, modules, definitions, classes, candidates,
+def _build_scaffolding(*, root, files, units, modules, definitions, classes, candidates,
                        composed, canonical, local_key, model, defaults,
                        entrypoint=None, input_shapes=None, strict_ambiguous=False) -> dict:
     """Collect training, dtype/range, dataclass/SimpleNamespace config, shape, and Adam-bias hints.
@@ -583,6 +609,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
         "prepare": None,
         "clip_grad_norm": None,
     }
+    default_hints = hints.copy()
     observed_tensors: dict[str, list[tuple[str, list[int], list[int]]]] = {}
     tensor_evidence: list[dict] = []
     model_instances: list[dict] = []
@@ -1716,12 +1743,30 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
                 "parameter update verification fails."
             )
 
+    constructor_error = None
+    if entrypoint and ":" in entrypoint and chosen and (chosen["entrypoint"], chosen["factory"]) in composed:
+        # Parent optimization, labels and output selectors describe a different
+        # forward call. Keep only capture policies needed by inference.
+        hints = {**default_hints, "allow_inplace": hints["allow_inplace"],
+                 "dropout": "eval" if has_dropout_gt0 else None}
+        adam_warnings = []
+        if not any(chosen.get(k) for k in ("factory_args", "factory_kwargs", "factory_config")):
+            key = chosen["entrypoint"], chosen["factory"]
+            try:
+                arguments = component_arguments(root, files, key, definitions, local_key)
+                if arguments is not None:
+                    chosen["factory_args"], chosen["factory_kwargs"] = arguments
+                elif not any(d["callable_without_args"] and (d["entrypoint"], d["factory"]) == key for d in defaults):
+                    raise ValueError("unresolved component constructor")
+            except ValueError as exc:
+                constructor_error = f"{entrypoint}: {exc}. Specify factory_args or factory_kwargs in openassembler.toml"
+
     sc_shapes = [item[1] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
     sc_dtypes = [item[0] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
     sc_ranges = [item[2] for item in chosen["inputs"]] if chosen and chosen.get("inputs") else []
 
     model_config = None
-    if chosen and chosen.get("entrypoint") and chosen.get("factory") and sc_shapes:
+    if not constructor_error and chosen and chosen.get("entrypoint") and chosen.get("factory") and sc_shapes:
         model_config = {
             "entrypoint": chosen["entrypoint"],
             "factory": chosen["factory"],
@@ -1740,6 +1785,7 @@ def _build_scaffolding(*, root, units, modules, definitions, classes, candidates
 
     scaffolding = {
         **hints,
+        **({"constructor_error": constructor_error} if constructor_error else {}),
         "ready": model_config is not None,
         "entrypoint": chosen["entrypoint"] if chosen else None,
         "factory": chosen["factory"] if chosen else None,

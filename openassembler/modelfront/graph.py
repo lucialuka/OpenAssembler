@@ -397,7 +397,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         operator.sub: "sub", torch.sub: "sub", operator.truediv: "divide", torch.div: "divide",
         operator.neg: "neg", torch.neg: "neg", torch.square: "square",
         torch.sqrt: "sqrt", torch.rsqrt: "rsqrt", functional.silu: "silu",
-        torch.chunk: "chunk", torch.split: "split",
+        torch.chunk: "chunk", torch.split: "split", torch.unbind: "unbind",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
@@ -440,7 +440,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.ConvTranspose1d, torch.nn.ConvTranspose2d,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
-    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
+    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
@@ -1482,17 +1482,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 b = tensor(raw_bias, node) if raw_bias is not None else None
             values[node] = linear(node, x, w, b)
             continue
-        if op in ("chunk", "split"):
+        if op in ("chunk", "split", "unbind"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input", node.kwargs.get("tensor")), node)
             full = plan["buffers"][x]["shape"]
             if plan["buffers"][x]["dtype"] != "f32" or not 1 <= len(full) <= 5:
-                fail(node, "chunk/split requires FP32 rank one through five")
-            axis = resolve(node.args[2] if len(node.args)>2 else node.kwargs.get("dim",0))
+                fail(node, f"{op} requires FP32 rank one through five")
+            dim_arg = 1 if op == "unbind" else 2
+            axis = resolve(node.args[dim_arg] if len(node.args) > dim_arg else node.kwargs.get("dim", 0))
             if type(axis) is not int or not -len(full)<=axis<len(full):
-                fail(node, "chunk/split dimension must be static and in range")
+                fail(node, f"{op} dimension must be static and in range")
             axis %= len(full)
             amount = resolve(node.args[1] if len(node.args)>1 else node.kwargs.get("chunks" if op=="chunk" else "split_size_or_sections", node.kwargs.get("split_size")))
-            if op == "chunk":
+            if op == "unbind":
+                if full[axis] > 256:
+                    fail(node, "unbind supports at most 256 outputs")
+                sizes = [1] * full[axis]
+            elif op == "chunk":
                 if type(amount) is not int or amount<=0:
                     fail(node, "chunks must be a positive static integer")
                 size = (full[axis]+amount-1)//amount
@@ -1506,7 +1511,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             from .kernels_coverage import normalize_index
             parts, start = [], 0
             for length in sizes:
-                key = tuple(slice(start,start+length) if i==axis else slice(None) for i in range(len(full)))
+                selector = start if op == "unbind" else slice(start, start + length)
+                key = tuple(selector if i == axis else slice(None) for i in range(len(full)))
                 selected, index = normalize_index(full,key)
                 parts.append(emit("basic_slice",[x],fresh("split",selected),{"index":index}))
                 start += length

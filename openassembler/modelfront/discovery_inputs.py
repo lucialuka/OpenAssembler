@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 
@@ -66,3 +67,102 @@ def forward_interface(key, definitions, canonical):
             )
         result["required"].append(item)
     return result
+
+
+def observed_config(root, files, target, definitions):
+    """Look up a required dict parameter when an exact input batch was supplied."""
+    from .discovery_context import build_repo_context
+
+    cls = definitions.get(target)
+    if not isinstance(cls, ast.ClassDef):
+        return None
+    init = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+    if not init or init.args.defaults or len(init.args.args) != 2 or init.args.posonlyargs:
+        return None
+    param = init.args.args[1].arg
+    if not any(isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
+               and n.value.id == param for n in ast.walk(init)):
+        return None
+    signals = build_repo_context(root, files, None, max_files=0)["symbols"]["training_signals"]
+    configs = []
+    for call in signals["model_instantiations"]:
+        if (call["target_file"], call["target"]) != target:
+            continue
+        args = call["factory_args"]
+        if len(args) != 1 or not isinstance(args[0], dict) or call["factory_kwargs"] or call["factory_config"]:
+            return None
+        configs.append(args[0])
+    if not configs:
+        return None
+    if len({json.dumps(c, sort_keys=True) for c in configs}) > 1:
+        raise ValueError(f"{target[0]}:{target[1]} has conflicting constructor configs. Specify factory_args in openassembler.toml")
+    return configs[0]
+
+
+def component_arguments(root, files, target, definitions, local_key):
+    """Resolve a single scalar constructor signature from direct parent assignments.
+
+    Reuse the static config reader only for explicitly selected components.
+    Unobserved parents (including intermediate layers) provide no evidence.
+    Reject ambiguous or data-dependent arguments instead of constructing an
+    arbitrary instance with the class defaults.
+    """
+    from .discovery_context import _assign_const_target, _eval_const, build_repo_context
+
+    context = build_repo_context(root, files, None, max_files=0)
+    found = None
+    for call in context["symbols"]["training_signals"]["model_instantiations"]:
+        parent = call["target_file"], call["target"]
+        cls = definitions.get(parent)
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        init = next((n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"), None)
+        if init is None:
+            continue
+        params = [a.arg for a in [*init.args.posonlyargs, *init.args.args][1:]]
+        args = call["factory_args"]
+        env = {}
+        if len(args) == len(params) == 1 and isinstance(args[0], dict) and not call["factory_kwargs"]:
+            env[params[0]] = args[0]
+        for stmt in init.body:
+            # A call nested in a conditional or depending on a loop variable
+            # has no single proven signature. Never carry a stale local over
+            # a reassignment or a comprehension binding.
+            nodes = list(ast.walk(stmt))
+            calls = [n for n in nodes if isinstance(n, ast.Call) and local_key(parent[0], n.func) == target]
+            assignment = isinstance(stmt, (ast.Assign, ast.AnnAssign))
+            if calls and not assignment:
+                raise ValueError("conditional component constructor")
+            if calls and any(isinstance(n, (ast.IfExp, ast.Lambda, ast.NamedExpr)) for n in nodes):
+                raise ValueError("conditional component constructor")
+            shadowed = {n.id for gen in nodes if isinstance(gen, ast.comprehension)
+                        for n in ast.walk(gen.target) if isinstance(n, ast.Name)}
+            local = {k: v for k, v in env.items() if k not in shadowed}
+            for node in calls:
+                positional = [_eval_const(a, local) for a in node.args]
+                keywords = {k.arg: _eval_const(k.value, local) for k in node.keywords}
+                if None in keywords or any(type(v) not in (str, bool, int, float, type(None))
+                                           for v in (*positional, *keywords.values())):
+                    raise ValueError("unresolved component constructor")
+                signature = (positional, keywords)
+                if found is not None and json.dumps(signature, sort_keys=True) != json.dumps(found, sort_keys=True):
+                    raise ValueError("conflicting component constructors")
+                found = signature
+            if assignment:
+                value = _eval_const(stmt.value, env)
+            for n in nodes:
+                if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    env.pop(n.id, None)
+                if (isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))
+                        and isinstance(n.value, ast.Name) and n.value.id == "self"):
+                    env.pop(f"self.{n.attr}", None)
+                if isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    # Mutable config aliases cannot be tracked soundly.
+                    env.clear()
+            if assignment:
+                for dest in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    if isinstance(dest, ast.Attribute) and isinstance(dest.value, ast.Name) and dest.value.id == "self":
+                        env[f"self.{dest.attr}"] = value
+                    else:
+                        _assign_const_target(dest, value, env)
+    return found

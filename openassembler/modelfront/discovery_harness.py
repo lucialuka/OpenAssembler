@@ -28,7 +28,7 @@ from .optimizer import optimizer_options
 from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
-HARNESS_VERSION = "3.0"
+HARNESS_VERSION = "3.1"
 ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
@@ -1060,7 +1060,7 @@ def discover_with_harness(
     stage_ms: dict[str, float] = {}
 
     interface = (base_report.get("scaffolding") or {}).get("forward_interface") or {}
-    if not entrypoint and interface.get("issues"):
+    if interface.get("issues") and (not entrypoint or entrypoint == f"{interface['entrypoint']}:{interface['factory']}"):
         raise da.AssistError(" / ".join(interface["issues"]), code="unsupported_interface")
 
     # Extract AST repository context

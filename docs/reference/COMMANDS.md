@@ -289,6 +289,7 @@ These options are also accepted by `cnr`.
 | `--build-budget SECONDS` | Shared `--budget` / configuration | Override only compilation time budget. |
 | `--dry-run` | Off | Plan native compilation or model capture, without writing outputs, uploading sources or running workloads. `cnr` plans both stages. |
 | `--frontend MODE` | `auto` | `auto` selects `[model]` capture when configured or discovered, otherwise static kernels. `native` forces static discovery. `model`/`torch` select OA model compilation. `triton`/`inductor` reject. |
+| `--model-only` | Off | Build the selected model and its required operators. Skip separate repository CUDA, PTX and Python kernel builds. Incompatible with `--frontend native` and `cnr --spec`. |
 | `--entrypoint FILE:FACTORY` | Discovered / TOML | Override model file and factory/class (or `FILE` when unambiguous). Rejects single files and `--frontend native`. |
 | `--input-shapes JSON` | Discovered / TOML | Override exact model input shapes, e.g. `'[[17, 8]]'`. |
 | `--discovery-assistant local\|nemotron\|ollama\|hybrid` | Off | Run the compiler-grounded 3-gate discovery harness or local Ollama when static discovery is incomplete: `local` (offline stdlib ML/RL policy + isolated CPU FX preflight, zero network calls), `nemotron` (rank compiler-generated bindings with a client-only `NVIDIA_API_KEY`), `ollama` (local Ollama server, default `nemotron-mini:4b`), or `hybrid` (runs `local` first and escalates only with remaining viable bindings). `--dry-run` never contacts remote or Ollama APIs (`hybrid` runs offline). Available on `compile`, `compiler`, `cnr`, `inspect`, and `init`. [Discovery harness & metrics](../guides/DISCOVERY_HARNESS.md) |
@@ -313,6 +314,11 @@ not promises that increasing the level always improves a workload. Native
 tensor kernels use their separate validated tensor policy at every level.
 
 Native models require SM80, a CPU FP32 factory and explicit exact input shapes.
+When `--entrypoint` changes the configured model and you supply new input shapes or a
+representative batch, discovery rebuilds the selected model's contract. Transport and budget
+settings still apply. A separately selected child defaults to inference. Use `--train` to
+set training mode explicitly. See [component builds](../guides/DISCOVERY_HARNESS.md#component-builds).
+
 Model compilation rejects standalone frontend/selection flags, output renaming,
 nondefault optimization/trial flags and `--job-timeout`; use `--budget`
 for its stage watchdog. `--no-sass` also applies to models and overrides listing

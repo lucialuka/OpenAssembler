@@ -169,6 +169,54 @@ a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validati
 This measures a small example. The following historical experiments used an earlier
 whole-contract prompt and different fixtures.
 
+### Component builds
+
+When the full application has a dynamic input or an unsupported operator, select a class
+explicitly to test a smaller graph. Supply its own input shapes or an example batch.
+For example, run this command from the OpenAssembler checkout with a configured Modal account.
+
+```bash
+python -m openassembler compile testcases/07_bev_fusion_autonomous \
+  --entrypoint models/bev_fusion_net.py:CameraFPNStream \
+  --input-shapes '[[1,2,3,32,32]]' --model-only --discovery-assistant hybrid \
+  --backend modal --verify --out-dir /tmp/oa-camera
+```
+
+The default build includes standalone repository kernels. `--model-only` skips that step and
+records the scope in `model.json` and `model-build-report.json`. Source packing is unchanged.
+Use a dedicated output directory per component. The compiler still lowers every operation in
+the selected graph, including required custom operators. There is no fallback to another
+GPU compiler. For case 07 the default build rejected a separate CUDA file after the camera
+graph had assembled. The scoped run verified only the camera graph.
+
+The static pass follows a single direct local helper such as `train(yaml.safe_load(f))`
+to the observed parent constructor. When input shapes are supplied, an observed dictionary
+can bind the parent or provide scalar arguments to an explicitly selected child.
+The pass handles direct assignments, tuple unpacking and repeated constructors in a
+`ModuleList`. Conflicting child signatures, runtime arguments and loop-dependent widths
+require explicit constructor values. The parent training objective, optimizer and output
+selectors stay with the parent. A selected child uses inference unless overridden.
+Selecting a class constructs a fresh instance. It does not extract trained parent weights.
+
+These four unchanged sources used synthetic FP32 inputs, three inference iterations and
+the same `--model-only --discovery-assistant hybrid --backend modal --verify` options.
+Deterministic discovery handled all four without a provider request. Each check compares
+one output tensor with the CPU reference on an A100-SXM4-40GB.
+
+| Case | Entrypoint under the case directory | Input shapes | Plan steps | Passed checks |
+|---|---|---|---:|---:|
+| 06 | `models/hybrid_mamba_moe.py:RMSNorm` | `[[1,4,2048]]` | 12 | 3/3 |
+| 07 | `models/bev_fusion_net.py:CameraFPNStream` | `[[1,2,3,32,32]]` | 49 | 6/6 |
+| 08 | `models/se3_diffusion_net.py:TriangleMultiplicativeUpdate` | `[[1,4,4,128],[1,4,4]]` | 39 | 3/3 |
+| 09 | `models/av_flow_transformer.py:DualStreamMMDiTBlock` | `[[1,4,768],[1,4,768],[1,768]]` | 99 | 6/6 |
+
+Case 09 uses static `unbind` to separate query, key and value. Native lowering selects
+one slice per output and removes the selected axis. Local forward and gradient tests cover
+both APIs, negative dimensions, scalars and storage reuse. Case 10 recovered the mesh layer
+width of 96, but CPU capture stopped at `torch.norm`. Cases 11 and 17 passed CPU FX preflight
+for the temporal block and wavelength encoder, respectively. These component results leave
+the whole-model counts above unchanged.
+
 ### 4A. Held-Out 21-Repository Gap G55 Ablation ([`compiler_exp/discovery_harness/README.md`](../../compiler_exp/discovery_harness/README.md))
 
 Corpus: `17` solvable repositories (`5` real `testcases/01..05` without `openassembler.toml` + `12` complex multi-file repos where deterministic `discover_model` recovers `0/12`) plus `4` negative/ambiguous/security Group C cases.

@@ -75,6 +75,12 @@ after editing the model. For the step-by-step workflow playbook, see
 - **Overrides without editing files:** pass `--entrypoint`, `--input-shapes`, `--train`/`--infer`,
   `--model-math`, `--loss`, `--optimizer`, `--lr`, `--steps`, `--clip-grad-norm`, `--dropout`,
   `--allow-inplace`, `--prepare`, or `--autograd-functions` on `compile` / `cnr`.
+- **Component builds** use `--entrypoint FILE:CLASS` with representative inputs. Discovery can
+  recover scalar constructor arguments from direct assignments in a configured parent, including
+  repeated layers in a `ModuleList`. A child starts in inference mode with its own output and loss
+  settings. `--model-only` additionally skips the separate repository kernel build. The graph
+  still requires native operators and all custom kernels it calls. See the
+  [verified examples](../guides/DISCOVERY_HARNESS.md#component-builds).
 - **Representative inputs:** repeat `--example-batch FILE.npz` on `compile`, `cnr`, or `run` to
   supply positional tensors from your own data pipeline (first archive sets fixed shapes/dtypes).
   See [input data & replay](../guides/ML_REPO_GUIDE.md#input-data-and-what-training-means-here).
@@ -162,7 +168,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Comparisons, casts & masks | `<`, `<=`, `>`, `>=`, `==`, `!=`, `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
 | Reductions & normalization | Static-axis `sum`/`mean`, last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation (module and functional forms). |
 | Index reductions | `torch.argmax`, `torch.argmin`, and tensor methods on contiguous FP32 tensors (full tensor or static axis, `keepdim`), returning int64 indices (ties pick first index; first NaN wins). |
-| Shape, layout & padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split, basic indexing/slicing (incl. `bool`/`i64` tensors/buffers), `F.pad` (constant mode, nonnegative, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` Philox-4x32-10 RNG). |
+| Shape, layout & padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose/`t` (rank 2–5), `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (rank 1–5), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split and FP32 `unbind` (rank 1–5, up to 256 outputs), basic indexing/slicing (incl. `bool`/`i64` tensors/buffers), `F.pad` (constant mode, nonnegative, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (device-checked; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (host-checked). |
 | Gather & index selection | `torch.gather`/`Tensor.gather` (`f32`/`i64`/`bool`, fixed axis, deterministic index-order FP32 backward); `torch.index_select`/`Tensor.index_select` and `x[..., positions, :]` bracket indexing (negative indices allowed in brackets; deterministic vector-order backward); fused `Linear` shortlists. |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean or FP32 additive broadcast mask, causal mode, `enable_gqa=True`, `dropout_p` via `dropout = "rng"`, fused short-query decode). |
