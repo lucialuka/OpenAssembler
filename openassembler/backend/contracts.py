@@ -27,6 +27,7 @@ def scalar_forms():
     for t in ('s32','u32','s64','u64'):
         for op in ('add','sub'): add(op,t,3)
     for op in ('add','sub'): add(op,'sat.s32',3)
+    add('and', 'b16', 3)
     for t in ('b32','b64'):
         for op in ('and','or','xor'): add(op,t,3)
     for op in ('and','or','xor'): add(op,'pred',3)
@@ -45,7 +46,7 @@ def scalar_forms():
     for dst,src in product(('s32','u32','s64','u64'), repeat=2): add('cvt',dst+'.'+src,2)
     for mode in ('global','to.global'):
         for t in ('u64','u32'): add('cvta',mode+'.'+t,2)
-    for t in ('u32','s32','b32','f32','b64','u64','s64','f64'): add('selp',t,4)
+    for t in ('u16','u32','s32','b32','f32','b64','u64','s64','f64'): add('selp',t,4)
     for op in ('add','sub','mul','mad','fma'):
         for rounding in ('','rn.','rz.','rm.','rp.'):
             for ftz in ('','ftz.'):
@@ -55,6 +56,7 @@ def scalar_forms():
         for ftz in ('','ftz.'):
             add(op,ftz+'f32',2 if op in ('neg','abs') else 3)
     add('copysign','f32',3)
+    add('setp', 'ne.s16', 3)
     for t in ('s32','u32','b32'):
         for cmp in ('eq','ne','lt','le','gt','ge','lo','ls','hi','hs'): add('setp',cmp+'.'+t,3)
     for t in ('s64','u64'):

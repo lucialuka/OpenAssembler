@@ -587,6 +587,12 @@ class Selector:
         if op == "bra":
             self.emit("BRA `({target})", side=True, target=a[0].name)
             return
+        if op == "and" and t == "b16":
+            dest = self.new()
+            self.emit("LOP3.LUT {d0}, {s0}, {s1}, RZ, 0xc0, !PT",
+                      [dest], [self.reg32(a[1]), self.val32(a[2])])
+            self.bind(a[0].name, self.low_half(dest))
+            return
         if op == "setp":
             return self.setp(ins, t)
         if op == "selp" and t in ("b64", "u64", "s64", "f64"):
@@ -597,10 +603,12 @@ class Selector:
             self.emit("SEL {d0}, {s0}, {s1}, {p0}", [high], [left[1], right[1], predicate])
             self.bind(a[0].name, (low, high))
             return
-        if op == "selp" and t in ("b32", "u32", "s32", "f32"):
+        if op == "selp" and t in ("u16", "b32", "u32", "s32", "f32"):
             p = self.pred(a[3])
             d = self.new()
             self.emit("SEL {d0}, {s0}, {s1}, {p0}", [d], [self.reg32(a[1]), self.val32(a[2]), p])
+            if t == "u16":
+                d = self.low_half(d)
             self.bind(a[0].name, d)
             return
         if op in ("ld", "st") and "shared" in m:
@@ -780,6 +788,11 @@ class Selector:
             raise NotSupported(f"undefined predicate {name}")
         return (v, neg)
 
+    def low_half(self, register):
+        result = self.new()
+        self.emit("LOP3.LUT {d0}, {s0}, 0xffff, RZ, 0xc0, !PT", [result], [register])
+        return result
+
     def setp(self, ins, t):
         a, m = ins.args, ins.mods
         cmp = next((x for x in m if x in ("eq", "ne", "lt", "le", "gt", "ge", "lo", "ls", "hi", "hs", "equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan")), None)
@@ -793,7 +806,10 @@ class Selector:
         # ptxas never emits these float comparisons with an immediate (it swaps the
         # operands instead), so there is no observed word: use a register.
         y = self.reg32(a[2]) if t == "f32" and cmp in ("EQU", "LTU", "LEU", "NUM") else self.val32(a[2])
-        if t in ("u32", "s32", "b32"):
+        if t == "s16" and cmp == "NE":
+            self.emit("ISETP.NE.U32.AND {p0}, PT, {s0}, {s1}, PT", [p],
+                      [self.low_half(x), self.low_half(self.reg32(a[2]))])
+        elif t in ("u32", "s32", "b32"):
             ty = ".U32" if t in ("u32", "b32") else ""
             self.emit(f"ISETP.{cmp}{ty}.AND {{p0}}, PT, {{s0}}, {{s1}}, PT", [p], [x, y])
         elif t == "f32":

@@ -102,7 +102,8 @@ NaN payloads.
 (`.reqntid`, `.maxntid` are enforced at launch); scalar and pointer parameters
 including 8/16-bit slots; integer, FP32, and conversion arithmetic, with recorded
 ptxas sequences for division, reciprocal, square root, and special cases; 64-bit
-`selp` and low-64 `mul`; global loads/stores at 8/16/32/64 bits and vectors;
+`selp` and low-64 `mul`. The 16-bit forms `selp.u16`, `and.b16` and
+`setp.ne.s16` keep only the low 16 bits. Global loads/stores at 8/16/32/64 bits and vectors;
 shared loads/stores at 8/16/32/64 bits; static per-thread local storage
 with 32- or 64-bit PTX offsets and scalar, `.v2` or `.v4` loads/stores
 of 32-bit elements;

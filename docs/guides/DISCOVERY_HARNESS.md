@@ -171,8 +171,9 @@ does not compile the surrounding Python application or validate training.
 
 The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
-For the files under `kernels/`, cases 08–11, 15 and 16 passed the generic PTX/SASS checks.
-Cases 06 and 07 use partial-warp shuffles. Case 12 requires `selp.u16`. Cases 13 and 14
+For the files under `kernels/`, cases 08–12, 15 and 16 passed the generic PTX/SASS checks.
+Both kernels in case 12 passed six trials after adding the 16-bit selection and predicate
+operations. Cases 06 and 07 use partial-warp shuffles. Cases 13 and 14
 produced cubins but hit the emulator step limit. Case 17 failed numerical comparison
 in the backward kernel. This test alone gives no coverage credit for the parent model.
 

@@ -85,3 +85,46 @@ def test_original_cuda_noinline_source_builds_through_normal_frontend(tmp_path):
     from openassembler.native_ownership import validate
     validate(entry, (target/entry['cubin']).read_bytes())
     assert set(entry['kernels'][0]['inlined_device_calls']['functions']) == {'mix', 'next'}
+
+
+@pytest.mark.parametrize("level", ["safe", "opt"])
+def test_narrow_select_mask_and_signed_inequality(level):
+    source = r"""
+.version 8.7
+.target sm_80
+.address_size 64
+.visible .entry select16(.param .u64 out) {
+    .reg .b64 %base, %offset, %dst;
+    .reg .b32 %lane, %odd, %value, %flag;
+    .reg .b16 %selected, %masked;
+    .reg .pred %choose, %present;
+    ld.param.u64 %base, [out];
+    mov.u32 %lane, %tid.x;
+    and.b32 %odd, %lane, 1;
+    setp.ne.u32 %choose, %odd, 0;
+    selp.u16 %selected, 0x8001, 0x7fee, %choose;
+    and.b16 %masked, %selected, 0x8011;
+    setp.ne.s16 %present, %masked, 0;
+    selp.u32 %flag, 1, 0, %present;
+    cvt.u32.u16 %value, %selected;
+    mul.wide.u32 %offset, %lane, 8;
+    add.u64 %dst, %offset, %base;
+    st.global.u32 [%dst], %value;
+    st.global.u32 [%dst+4], %flag;
+    ret;
+}
+"""
+    module = parse_module(source)
+    code, labels, *_ = build.generate(module.kernels["select16"], "sm_80", level)
+    out = 0x100000000
+    expected = [(0x7fee, 0), (0x8001, 1)] * 16
+    for engine in ("ptx", "sass", "poisoned"):
+        memory = Memory()
+        if engine == "ptx":
+            Interp(module, "select16", PLaunch(block=(32, 1, 1), params={"out": out}), memory).run()
+        else:
+            Machine(load_listing(listing(code, labels)), Launch(
+                block=(32, 1, 1), params=struct.pack("<Q", out),
+                poison=0xdeadbeef if engine == "poisoned" else None), memory).run()
+        result = [(memory.read(out + 8*i, 4), memory.read(out + 8*i + 4, 4)) for i in range(32)]
+        assert result == expected
