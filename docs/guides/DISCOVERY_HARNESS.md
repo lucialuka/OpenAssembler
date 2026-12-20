@@ -176,15 +176,17 @@ does not compile the surrounding Python application or validate training.
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–16 | Batch records still need exact dimensions and types. Cases 12, 13 and 16 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
-| 17 | [Model-only inference verified with supplied complex64 named batches](#complex64-inference-with-named-batches) |
+| 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
 The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
-For the files under `kernels/`, cases 08–12, 15 and 16 passed the generic PTX/SASS checks.
+For the files under `kernels/`, cases 08–12 and 15–17 passed the generic PTX/SASS checks.
 Both kernels in case 12 passed six trials after adding the 16-bit selection and predicate
 operations. Cases 06 and 07 use partial-warp shuffles. Cases 13 and 14
-produced cubins but hit the emulator step limit. Case 17 failed numerical comparison
-in the backward kernel. This test alone gives no coverage credit for the parent model.
+produced cubins but hit the emulator step limit. Both kernels in case 17 passed
+six trials after isolating pointer regions in the generic verifier. The original
+checker let large strides in its synthetic inputs reach neighboring argument
+buffers. Standalone coverage and model coverage are measured separately.
 
 With explicit named example batches, direct tensor fields are bound locally before any
 provider call. A synthetic model with two FP32 fields of the same shape and a bool mask
@@ -437,18 +439,18 @@ the sorted field names, exact input shapes, input dtypes and inference policy.
 
 ```bash
 python -m openassembler compile testcases/17_hyperspectral_sar_earth_foundation \
-  --model-config /tmp/oa-case17.toml --model-only --backend modal --verify \
+  --model-config /tmp/oa-case17.toml --backend modal --verify \
   --example-batch /tmp/oa-case17-0.npz --example-batch /tmp/oa-case17-1.npz \
   --out-dir /tmp/oa-case17
 ```
 
 The 1,045-step graph used 266 native kernels. On a Modal A100-SXM4-40GB all
 5 outputs passed on each of 3 iterations, with maximum absolute component
-difference 1.28 × 10⁻⁵ at `atol=1e-5` and `rtol=1e-4`. Compilation took
-73.0 seconds and the model bundle validated 61 artifact hashes. A separate
-saved-bundle run with the same batches passed 15/15 checks again. This build
-used model-only scope. The separate CUDA backward kernel remains outside
-this verification result.
+difference 1.28 × 10⁻⁵ at `atol=1e-5` and `rtol=1e-4`. The full build
+took 119.8 seconds and validated 66 published artifact hashes. Its separate
+CUDA forward and backward kernels each passed six generic PTX/SASS trials.
+An earlier model-only build took 73.0 seconds. A saved-bundle run of that
+build passed 15/15 checks with the same batches.
 
 ### Component builds
 

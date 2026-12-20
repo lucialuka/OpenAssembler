@@ -39,6 +39,8 @@ from openassembler.ptx.parse import Kernel, Module, parse_module
 _SCALAR_FMT = {"b8":"<B", "u8":"<B", "s8":"<b", "b16":"<H", "u16":"<H", "s16":"<h", "u32": "<I", "s32": "<i", "f32": "<f", "u64": "<Q", "s64": "<q", "f64": "<d"}
 PARAM_BASE = {"sm_80": 0x160, "sm_86": 0x160, "sm_89": 0x160, "sm_90": 0x210, "sm_100": 0x380}
 _TYPE_METADATA = '// openassembler-pyfront-types-v1 '
+_GENERIC_BUFFER_BASE = 0x7F00_0000_0000
+_GENERIC_BUFFER_STRIDE = 1 << 32
 _TYPED_WIDTH = {'bool': 1, 'f32': 4, 's32': 4, 'u32': 4, 's64': 8, 'u64': 8,
                 'f16': 2, 'bf16': 2, 'i8': 1, 'u8': 1, 'i16': 2, 'u16': 2}
 
@@ -175,17 +177,19 @@ def run_and_diff(mod: Module, kname: str, sass_code, sass_labels, n_elems: int =
     sass_mem, ptx_mem = Memory(), Memory()
     interp_params: dict[str, int] = {}
     sass_param_bytes: list[bytes] = []
-    arrays: dict[str, int] = {}
+    parameter_names: list[str] = []
 
     # Anything literally named n/count/size/len becomes n_elems, so a kernel
     # guarded by `if i < n` (the common pattern) touches every element.
     n_like = {"n", "count", "size", "len", "num", "length"}
-    base_addr = 0x7F00_0000_0000
+    base_addr = _GENERIC_BUFFER_BASE
     for ptx_type, name in k.params:
         if ptx_type == "u64" or k.parameter_attributes.get(name,{}).get('pointer'):
             addr = base_addr
-            base_addr += max(4096, n_elems * 8 + 256)  # generous gap, 8B/elem covers f64 too
-            arrays[name] = addr
+            # Memory is sparse. Keep strided accesses in independent argument
+            # regions even when an untyped dimension is larger than the prefix.
+            base_addr += _GENERIC_BUFFER_STRIDE
+            parameter_names.append(name)
             # We don't know the element type from the signature alone (PTX
             # pointers are untyped); default to f32 and let ld/st's own width
             # govern what's actually read back -- this matches every example
@@ -228,13 +232,16 @@ def run_and_diff(mod: Module, kname: str, sass_code, sass_labels, n_elems: int =
         interp_launch = InterpLaunch(block=bdim, grid=gdim, ctaid=c, params=interp_params)
         run_kernel(mod, kname, interp_launch, ptx_mem)
 
+    # Check every initialized or written word in a parameter region, including
+    # sparse writes beyond the randomly initialized prefix.
+    words = {addr & ~3 for addr in sass_mem.data.keys() | ptx_mem.data.keys()
+             if _GENERIC_BUFFER_BASE <= addr < base_addr}
     mismatches = []
-    for name, addr in arrays.items():
-        for i in range(n_elems):
-            g = sass_mem.read(addr + 4 * i, 4)
-            e = ptx_mem.read(addr + 4 * i, 4)
-            if g != e:
-                mismatches.append(Mismatch(name, i, g, e))
+    for word in sorted(words):
+        g, e = sass_mem.read(word, 4), ptx_mem.read(word, 4)
+        if g != e:
+            parameter, offset = divmod(word - _GENERIC_BUFFER_BASE, _GENERIC_BUFFER_STRIDE)
+            mismatches.append(Mismatch(parameter_names[parameter], offset // 4, g, e))
     return mismatches
 
 

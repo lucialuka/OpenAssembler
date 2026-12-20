@@ -21,6 +21,11 @@ run output/first-kernel --spec examples/run_spec.json --backend modal
 
 `--verify` runs the compiled SASS in OA's emulator and compares it bit for bit
 with the PTX interpreter without needing a GPU. `run` launches on a real A100.
+The generic verifier gives each untyped pointer argument an independent
+sparse address region. It initializes a fixed prefix and compares the final
+bytes at every initialized or written word in those regions. This catches
+write differences beyond the initialized prefix and keeps large strided
+offsets from aliasing unrelated arguments in the test.
 
 ## Typed Python kernels
 

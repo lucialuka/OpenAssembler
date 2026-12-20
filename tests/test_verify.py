@@ -44,3 +44,27 @@ def test_generic_verify_catches_a_real_mismatch():
     assert flipped, "expected an FADD in vec_add's compiled code"
     mismatches = run_and_diff(mod, "vec_add", broken, stats["labels"], n_elems=32, seed=0)
     assert mismatches, "corrupting FADD->FMUL should produce at least one mismatch"
+
+
+def test_generic_pointer_regions_do_not_mask_a_misdirected_sparse_store():
+    source = """
+.version 8.4
+.target sm_80
+.address_size 64
+.visible .entry distant_store(.param .u64 first, .param .u64 second) {
+    .reg .u64 %p, %q;
+    .reg .u32 %value;
+    ld.param.u64 %p, [first];
+    ld.param.u64 %q, [second];
+    mov.u32 %value, 7;
+    st.global.u32 [%p+4096], %value;
+    ret;
+}
+"""
+    reference = parse_module(source)
+    incorrect = parse_module(source.replace("[%p+4096]", "[%q]"))
+    code, stats = ra.compile_kernel(reference.kernels["distant_store"])
+    assert run_and_diff(reference, "distant_store", code, stats["labels"], n_elems=32) == []
+    code, stats = ra.compile_kernel(incorrect.kernels["distant_store"])
+    mismatches = run_and_diff(reference, "distant_store", code, stats["labels"], n_elems=32)
+    assert {(item.param, item.index) for item in mismatches} == {("first", 1024), ("second", 0)}
