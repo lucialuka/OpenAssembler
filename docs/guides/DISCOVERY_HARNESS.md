@@ -99,7 +99,12 @@ of how a candidate was selected.
 
 The hosted request uses temperature zero, disabled thinking and a 96-token reply limit.
 A transient HTTP status can cause one transport retry. The model's ranking can still vary
-between cold runs. A verified cache hit reuses the selected contract. Inspect
+between cold runs. A verified cache hit reuses the selected contract. To use
+the same selection on another machine or with an empty cache, point
+`compile --model-config FILE.toml` at the previous build’s `inferred-openassembler.toml`.
+This works with a separate output directory and leaves the source checkout
+unchanged. In a saved-contract smoke test, all 3 A100 comparisons passed
+without a model service request. Inspect
 `model_discovery.assistance` for `provider_rounds`, `bindings_checked`, `selected_id`,
 `repairs`, `gates` and `cache_hit` where applicable. A provider round can include a transport
 retry. Failed inspections include `assistance_error_code` and `assistance_metrics`.

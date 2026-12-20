@@ -125,7 +125,8 @@ Check `inspect --preflight --json` for `model_discovery.scaffolding.forward_inte
 An `--example-batch` supplies exact shapes and dtypes for positional tensors or an eligible
 named tensor record. Variable-length lists and classes without `forward` still need
 a supported entrypoint. Explicit CLI flags, `openassembler.toml` keys, and
-`--example-batch` archives always take precedence. See
+`--example-batch` archives always take precedence. Use `--model-config FILE.toml`
+to reuse a complete inferred contract from outside the checkout. See
 [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for architecture and G55/Ollama/repo-audit metrics.
 
 ---

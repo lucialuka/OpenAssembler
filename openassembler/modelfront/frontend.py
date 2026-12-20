@@ -118,18 +118,21 @@ def _print_report(report, path):
 
 def load_config(root: Path, *, entrypoint: str | None = None, input_shapes: list | None = None,
                 out_dir: Path | None = None, overrides: dict | None = None,
-                example_batch: ExampleBatch | None = None) -> dict:
+                example_batch: ExampleBatch | None = None, model_config: Path | None = None) -> dict:
     config, _ = _load_config(root, entrypoint=entrypoint, input_shapes=input_shapes, out_dir=out_dir,
-                             overrides=overrides, example_batch=example_batch)
+                             overrides=overrides, example_batch=example_batch, model_config=model_config)
     return config
 
 
 def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, overrides=None,
                  example_batch=None, progress=None, discovery_assistant=None,
-                 use_cache: bool = True, discovered_report: dict | None = None, scanned_plan=None):
+                 use_cache: bool = True, discovered_report: dict | None = None, scanned_plan=None,
+                 model_config: Path | None = None):
     if discovery_assistant is not None and discovery_assistant not in ASSIST_MODES:
         raise ModelError(f"discovery assistant must be one of {', '.join(ASSIST_MODES)}")
-    path = Path(root) / 'openassembler.toml'
+    path = Path(root) / 'openassembler.toml' if model_config is None else Path(model_config).expanduser().resolve()
+    if model_config is not None and not path.is_file():
+        raise ModelError(f'--model-config requires an existing TOML file: {path}')
     report = None
     is_tracker = _is_stage_tracker(progress)
     batch_fields = list(example_batch.fields) if example_batch is not None else []
@@ -297,9 +300,9 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
         else:
             model = explicit_model
             if is_tracker:
-                progress.skip('discover', detail='openassembler.toml')
+                progress.skip('discover', detail=path.name)
                 if 'assist' in getattr(progress, '_by_id', {}):
-                    progress.skip('assist', detail='openassembler.toml')
+                    progress.skip('assist', detail=path.name)
     else:
         report = discover(eff_ep, eff_shapes)
         if not report['ready']:
@@ -833,7 +836,8 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                              entrypoint: str | None = None, input_shapes: list | None = None,
                              overrides: dict | None = None, example_batches=None,
                              discovery_assistant=None, progress_mode: str = 'auto',
-                             tracker=None, scanned_plan=None, model_only: bool = False, **unused) -> int:
+                             tracker=None, scanned_plan=None, model_only: bool = False,
+                             model_config: Path | None = None, **unused) -> int:
     root, out_dir = Path(root).resolve(), Path(out_dir).resolve()
     if unused:
         raise ModelError(f'unsupported model compilation options: {sorted(unused)}')
@@ -888,7 +892,9 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             except (ValueError, OSError) as exc:
                 active_tracker.fail('config', detail=str(exc)[:120], ms=(time.perf_counter() - t_cfg) * 1000)
                 raise
-            cfg_detail = 'openassembler.toml' if (root / 'openassembler.toml').is_file() else 'auto-discovery'
+            contract = Path(model_config).expanduser().resolve() if model_config is not None else None
+            cfg_detail = (contract.name if contract else
+                          'openassembler.toml' if (root / 'openassembler.toml').is_file() else 'auto-discovery')
             if paths:
                 cfg_detail += f' · {len(paths)} batch(es)'
             if dry_run and discovery_assistant == 'nemotron':
@@ -908,11 +914,12 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                 discovery_assistant=eff_assist,
                 use_cache=not dry_run,
                 scanned_plan=scanned_plan,
+                model_config=contract,
             )
             if source_inside_output:
                 active_tracker.fail('validate', detail='source inside output directory')
                 raise ModelError('model source must be outside the output directory')
-            inferred = not (root / 'openassembler.toml').is_file()
+            inferred = contract is None and not (root / 'openassembler.toml').is_file()
             if no_sass:
                 config['sass_listings'] = False
             if backend and backend != 'auto':
@@ -950,7 +957,7 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             from openassembler.torchfront.frontend import project_files, source_digest
             t_src = time.perf_counter()
             active_tracker.start('bundle_src', 'Collecting & packing repository sources')
-            files = project_files(root, out_dir, exclude=paths)
+            files = project_files(root, out_dir, exclude=(*paths, contract) if contract else paths)
             digest = source_digest(files)
             packed_source = base64.b64encode(pack(files)).decode()
             active_tracker.done('bundle_src', detail=f'{len(files)} file(s)',

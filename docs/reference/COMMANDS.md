@@ -240,14 +240,16 @@ cnr my_repo --entrypoint models/net.py:Net --input-shapes '[[128,64]]' --backend
 
 `--entrypoint FILE:FACTORY` names a repository-relative Python file and callable
 function/class (or `FILE` when unambiguous). `--input-shapes JSON` supplies one
-positive integer shape per input. All model override flags (`--entrypoint`, `--forward-method`,
+positive integer shape per input. All model override flags (`--model-config FILE.toml`, `--entrypoint`, `--forward-method`,
 `--input-shapes`, `--train`/`--infer`, `--model-math`, `--loss`, `--optimizer`, `--lr`,
 `--steps`, `--clip-grad-norm`, `--dropout`, `--allow-inplace`, `--prepare`,
 `--autograd-functions`) override discovery and `openassembler.toml` without
 editing files, and reject single files or `--frontend native` (`--train` and
 `--infer` are mutually exclusive). `cnr` accepts the same model options as
 `compile`; `run` uses the saved contract and does not rediscover or compile.
-Use `--forward-method NAME` to select a public instance method on the model.
+Pass `--model-config FILE.toml` to load a model contract from another location.
+Paths in the contract remain relative to the source repository. A complete
+contract skips assisted discovery. Use `--forward-method NAME` to select a public instance method on the model.
 The default is `forward`. The selected method is saved for capture and reference
 verification. Host training scripts are never executed or lowered to GPU code; see the
 [discovery contract](MODELS.md#selecting-the-model).

@@ -106,7 +106,8 @@ def _select_frontend_session(a: argparse.Namespace, overrides: dict):
     if model_only and getattr(a, 'spec', None):
         raise ValueError('--model-only excludes the standalone kernels required by --spec')
     has_model_overrides = bool(
-        model_only or overrides or getattr(a, 'example_batch', ()) or getattr(a, 'discovery_assistant', None)
+        model_only or overrides or getattr(a, 'model_config', None)
+        or getattr(a, 'example_batch', ()) or getattr(a, 'discovery_assistant', None)
     )
     use_tracker = src_path.is_dir() and a.frontend not in ('native', 'triton', 'inductor')
     if not use_tracker:
@@ -166,6 +167,8 @@ def _model_compile_opts(a: argparse.Namespace, *, tracker=None) -> dict:
             'budget': a.build_budget if a.build_budget is not None else a.budget}
     if getattr(a, 'model_only', False):
         opts['model_only'] = True
+    if getattr(a, 'model_config', None) is not None:
+        opts['model_config'] = a.model_config
     if tracker is not None:
         opts['tracker'] = tracker
     return opts
@@ -1089,6 +1092,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='compile only the selected model graph, skipping standalone repository kernels')
     pc.add_argument('--entrypoint', metavar='FILE:FACTORY', default=None,
                     help='select a Python model factory or class without writing a configuration file')
+    pc.add_argument('--model-config', metavar='FILE.toml', type=Path,
+                    help='reuse a saved [model] contract without editing the source repository')
     pc.add_argument('--forward-method', metavar='NAME', default=None,
                     help='capture a public model method instead of forward')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,

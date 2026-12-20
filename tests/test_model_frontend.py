@@ -589,3 +589,46 @@ def test_request_live_streams_worker_stages_and_preserves_failure_diagnostics(tm
                 {'build_backend': 'local', 'budget': 60},
                 tracker=tracker,
             )
+
+
+def test_compile_reuses_external_model_config_without_discovery(tmp_path, monkeypatch):
+    from openassembler.modelfront import discovery_assistant, frontend
+
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / "network.py").write_text(
+        "import torch\nclass Net(torch.nn.Module):\n"
+        "    def __init__(self, width):\n        super().__init__()\n"
+        "        self.proj = torch.nn.Linear(width, 2)\n"
+        "    def forward(self, x): return self.proj(x)\n"
+    )
+    contract = tmp_path / "verified.toml"
+    contract.write_text(
+        '[model]\nentrypoint="network.py"\nfactory="Net"\ninput_shapes=[[3,5]]\nfactory_args=[5]\n'
+    )
+    contacted = []
+    monkeypatch.setattr(discovery_assistant, 'assist', lambda *a, **k: pytest.fail("ran discovery"))
+
+    def capture(request, config):
+        contacted.append("worker")
+        assert config["input_shapes"] == [[3, 5]] and config["factory_args"] == [5]
+        from zipfile import ZipFile
+        from io import BytesIO
+        import base64
+
+        with ZipFile(BytesIO(base64.b64decode(request["source"]))) as blob:
+            assert blob.namelist() == ["network.py"]
+        raise ModelError("test intercepted worker request")
+
+    monkeypatch.setattr(frontend, "_request", capture)
+    assert main(["compile", str(source), "--model-config", str(contract),
+                 "--out-dir", str(tmp_path / "output"), "--discovery-assistant", "nemotron",
+                 "--progress", "quiet"]) == 1
+    assert contacted == ["worker"]
+    assert sorted(p.name for p in source.iterdir()) == ["network.py"]
+
+
+def test_explicit_model_config_has_no_missing_file_fallback(tmp_path):
+    root = repository(tmp_path)
+    with pytest.raises(ModelError, match="--model-config requires an existing TOML file"):
+        load_config(root, model_config=tmp_path / "absent.toml")
