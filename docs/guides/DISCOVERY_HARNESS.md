@@ -188,6 +188,16 @@ six trials after isolating pointer regions in the generic verifier. The original
 checker let large strides in its synthetic inputs reach neighboring argument
 buffers. Standalone coverage and model coverage are measured separately.
 
+Explicit A100 launches also verified the original case 13 and 14 CUDA
+sources. Case 13 used two 8×8 positive-definite matrices, a 16-thread block
+per matrix and the repository’s shared-memory size. The forward matrix
+logarithms and backward gradients matched independent NumPy references
+after fixing native warp reconvergence at CTA barriers. Case 14 used a
+six-cell, three-net CSR layout and an 8×8 density grid in each of two
+batches. The wirelength, coordinate gradient and density outputs matched
+an independent CPU reference. These explicit launches cover the standalone
+kernels. The generic verifier still reaches its step limit on some of them.
+
 With explicit named example batches, direct tensor fields are bound locally before any
 provider call. A synthetic model with two FP32 fields of the same shape and a bool mask
 passed 6/6 output checks during compilation and 6/6 during saved-bundle replay on a
@@ -259,6 +269,10 @@ hash-checked artifacts. Discovery took 4.21 seconds. The full run took
 22 minutes 35.6 seconds under a 1,200-second build budget, including 20 minutes
 8.1 seconds transferring the 991.4 MiB ZIP. A previous single-response transfer
 timed out after the worker had assembled and verified the graph.
+
+A repeat through the default compiler reused 258 byte-matched weight files,
+transferred 1.0 MiB and completed in 100.9 seconds. All 12 model checks, the
+standalone CUDA check and all 275 artifact hash checks passed again.
 
 `--forward-method NAME` also selects a public instance method explicitly, with
 `--example-batch` or other shape evidence. The compiled plan fixes optional

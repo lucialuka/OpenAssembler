@@ -27,6 +27,11 @@ bytes at every initialized or written word in those regions. This catches
 write differences beyond the initialized prefix and keeps large strided
 offsets from aliasing unrelated arguments in the test.
 
+The native compiler reconverges live lanes before a supported aligned CTA
+barrier when instruction selection emits a guarded branch or exit. This
+covers branches introduced by native arithmetic expansion as well as source
+branches. [PTX barrier semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html)
+
 ## Typed Python kernels
 
 ```python

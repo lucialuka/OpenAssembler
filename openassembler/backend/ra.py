@@ -354,6 +354,21 @@ class Selector:
                 raise NotSupported(f'PTX line {ins.line} ({ins.op}.{".".join(ins.mods)}): {exc}') from None
         for name in lab_at.get(len(self.k.body), []):
             self.emit("", label=name)
+        # Inspect native branches after selection, including those introduced
+        # by floating-point instruction expansions. An aligned CTA barrier
+        # needs the live lanes of each warp to arrive together.
+        if (any(op.fmt.startswith("BAR.SYNC.") for op in self.ops)
+                and any(op.guard is not None and (op.target or op.fmt == "EXIT") for op in self.ops)):
+            selected = self.ops
+            self.ops = []
+            for op in selected:
+                if op.fmt.startswith("BAR.SYNC."):
+                    mask = self.new()
+                    self.ops.extend((
+                        Op("MOV {d0}, {s0}", [mask], [I(0xffffffff)]),
+                        Op("WARPSYNC {s0}", [], [mask], side=True, guard=op.guard),
+                    ))
+                self.ops.append(op)
         return self.ops
 
     def select(self, ins: Instr) -> None:

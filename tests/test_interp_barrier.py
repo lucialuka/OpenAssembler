@@ -39,6 +39,41 @@ needs_nvcc = pytest.mark.skipif(not (oracle.available("nvcc") and oracle.availab
 OUT, IN, IN2 = 0x7F00_0000_0000, 0x7F00_0010_0000, 0x7F00_0020_0000
 
 
+def test_native_aligned_cta_barrier_reconverges_after_a_branch():
+    from openassembler.backend import ra
+
+    source = """
+.version 8.4
+.target sm_80
+.address_size 64
+.visible .entry barrier_test(.param .u64 output) {
+    .reg .pred %p;
+    .reg .u32 %tid, %value;
+    .reg .u64 %out;
+    .shared .align 4 .u32 scratch;
+    mov.u32 %tid, %tid.x;
+    setp.ne.u32 %p, %tid, 0;
+    @%p bra JOIN;
+    mov.u32 %value, 17;
+    st.shared.u32 [scratch], %value;
+JOIN:
+    bar.sync 0;
+    ld.shared.u32 %value, [scratch];
+    ld.param.u64 %out, [output];
+    st.global.u32 [%out], %value;
+    ret;
+}
+"""
+    k = parse_module(source).kernels["barrier_test"]
+    code, _ = ra.compile_kernel(k)
+    ops = [text for text, _ in code]
+    cta = next(i for i, op in enumerate(ops) if op.startswith("BAR.SYNC"))
+    assert any(op.startswith("WARPSYNC") for op in ops[:cta])
+    straight = source.replace("    @%p bra JOIN;\n", "")
+    code, _ = ra.compile_kernel(parse_module(straight).kernels["barrier_test"])
+    assert not any(op.startswith("WARPSYNC") for op, _ in code)
+
+
 def f32(x: float) -> float:
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
