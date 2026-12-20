@@ -610,6 +610,12 @@ def _shfl(it, lanes, ins):
         d, pdst = d.a, d.b
     mode = next(m for m in ins.mods if m in ("idx", "up", "down", "bfly"))
     by = {ln.lane: ln for ln in lanes}
+    membermask = _uniform(it, lanes, mask, "membermask", ins)
+    if membermask != 0xffffffff:
+        live = it.warps[lanes[0].warp]
+        members = {ln.lane for ln in live if not ln.done and membermask & (1 << ln.lane)}
+        if members != by.keys():
+            raise NotModeled("shfl.sync partial member mask must match the executing live lanes")
     vals = {ln.lane: it.get(ln, a, 32) for ln in lanes}
     out = {}
     for ln in lanes:
@@ -623,6 +629,8 @@ def _shfl(it, lanes, ins):
         if not ok:
             j = ln.lane
         if j not in by:
+            if membermask != 0xffffffff:
+                raise NotModeled("shfl.sync partial member mask does not name an active source lane")
             raise Undefined("shfl from inactive lane")
         out[ln.lane] = (vals[j], ok)
     for ln in lanes:

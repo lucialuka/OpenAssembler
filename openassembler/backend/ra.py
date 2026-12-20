@@ -425,13 +425,19 @@ class Selector:
             return
         if "pred" in m and op in ("and", "or", "xor", "not", "mov"):
             p = self.newp()
-            srcs = [self.pred(a[1])]
-            if op in ("and", "or", "xor"):
-                srcs.append(self.pred(a[2]))
-                lut = {"and": 0xc0, "or": 0xfc, "xor": 0x3c}[op]
-                fmt = f"PLOP3.LUT {{p0}}, PT, {{q0}}, {{q1}}, PT, {lut:#x}, 0x0"
+            if op == "mov" and isinstance(a[1], ImmI):
+                if a[1].value not in (0, 1):
+                    raise NotSupported("mov.pred immediate must be 0 or 1")
+                cmp = "EQ" if a[1].value else "NE"
+                fmt, srcs = f"ISETP.{cmp}.U32.AND {{p0}}, PT, RZ, RZ, PT", []
             else:
-                fmt = f"PLOP3.LUT {{p0}}, PT, {{q0}}, PT, PT, {0x0f if op == 'not' else 0xf0:#x}, 0x0"
+                srcs = [self.pred(a[1])]
+                if op in ("and", "or", "xor"):
+                    srcs.append(self.pred(a[2]))
+                    lut = {"and": 0xc0, "or": 0xfc, "xor": 0x3c}[op]
+                    fmt = f"PLOP3.LUT {{p0}}, PT, {{q0}}, {{q1}}, PT, {lut:#x}, 0x0"
+                else:
+                    fmt = f"PLOP3.LUT {{p0}}, PT, {{q0}}, PT, PT, {0x0f if op == 'not' else 0xf0:#x}, 0x0"
             self.emit(fmt, [p], srcs)
             self.bind_pred(a[0].name, p)
             return
@@ -669,11 +675,13 @@ class Selector:
         if op == "shfl" and m[1] != "bfly":
             mode=m[1]
             clamp=0 if mode=="up" else 31
+            membermask=self._const(a[4]) if len(a)==5 else None
             if (len(a)!=5 or not isinstance(a[0],Var) or ins.guard is not None
-                    or self._const(a[3])!=clamp or self._const(a[4])!=0xffffffff):
-                raise NotSupported("shuffle requires an unpredicated full warp, full mask, and clamp 0 for up / 31 otherwise")
+                    or self._const(a[3])!=clamp or not membermask):
+                raise NotSupported("shuffle requires an unpredicated instruction, a nonzero constant member mask, "
+                                   "and clamp 0 for up / 31 otherwise")
             source,delta=self.reg32(a[1]),self.reg32(a[2])
-            mask=self.reg32(ImmI(0xffffffff))
+            mask=self.reg32(ImmI(membermask))
             self.emit("WARPSYNC {s0}",[],[mask],side=True)
             if mode=="up":
                 # PTX b uses only its low five bits. For an invalid source,
@@ -700,16 +708,17 @@ class Selector:
             self.bind(a[0].name,result)
             return
         if op == "shfl":
+            membermask = self._const(a[4]) if len(a) == 5 else None
             if (m != ("sync", "bfly", "b32") or len(a) != 5
                     or not isinstance(a[0], Var) or ins.guard is not None
-                    or self._const(a[3]) != 31 or self._const(a[4]) != 0xffffffff):
-                raise NotSupported("only unpredicated full-warp shfl.sync.bfly.b32 with clamp=31")
+                    or self._const(a[3]) != 31 or not membermask):
+                raise NotSupported("shfl.sync.bfly.b32 requires no predicate, clamp=31 and a nonzero constant member mask")
             # PTX .sync promises convergence of every named lane. The ptxas -O0
             # shuffle helper uses this exact WARPSYNC register-mask sequence;
             # the generated template and field/register sweeps are recorded in
             # exp/weaknesses/reductions_warpsync_evidence.json.
             d = self.new()
-            mask = self.reg32(ImmI(0xffffffff))
+            mask = self.reg32(ImmI(membermask))
             self.emit("WARPSYNC {s0}", [], [mask], side=True)
             in_range = getattr(ins, "_in_range", None)
             if in_range is not None:

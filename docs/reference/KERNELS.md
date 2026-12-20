@@ -118,8 +118,9 @@ shared loads/stores at 8/16/32/64 bits; static per-thread local storage
 with 32- or 64-bit PTX offsets and scalar, `.v2` or `.v4` loads/stores
 of 32-bit elements;
 32-bit global atomics (add, exchange, CAS, max/min, and/or/xor) with GPU
-acquire/release and CTA-scope shared atomics; full-warp shuffles (`idx`, `up`,
-`down`, `bfly`, with the lane-valid predicate), `vote.sync` ballot/any/all,
+acquire/release and CTA-scope shared atomics; warp shuffles (`idx`, `up`,
+`down`, `bfly`, with the lane-valid predicate), `mov.pred` with literal `0`
+or `1`, `vote.sync` ballot/any/all,
 `bar.warp.sync`, `popc`/`clz`/`brev`; `bar.sync`; dynamic shared memory
 (`.extern .shared`); rounding-mode (`.rz/.rm/.rp`), flush-to-zero, and saturating
 FP32 arithmetic; 16-bit values: f16/bf16 conversions, s8/u8/s16/u16 widening,
@@ -128,12 +129,18 @@ functions (inlined by static specialization, depth ≤ 32, params ≤ 32, ≤ 10
 and source libraries passed with `--device-library` (up to 64 files); register and
 predicate spilling when allocation runs out.
 
-**Not supported**: f64 arithmetic, aggregate parameters, partial-warp
-vote/shuffle forms, general memory-ordering and atomic widths, conversions between generic and
+**Not supported**: f64 arithmetic, aggregate parameters, partial-warp votes,
+predicated or dynamic-mask shuffles, general memory-ordering and atomic widths, conversions between generic and
 local address spaces and initialized global tables (the precise `sinf`/`cosf` slow
 path; use `__sinf`, `--use_fast_math`, or Python `@kernel` `sin`), indirect calls
 and a real call ABI (`printf`/`vprintf` is rejected; guard it with `#ifndef OPENASSEMBLER`),
 cross-module device linking, `wmma`, and arbitrary tensor/async pipelines.
+
+The native shuffle path accepts unpredicated `shfl.sync.*.b32` with a nonzero
+compile-time member mask. Use clamp `0` for `up` and `31` for the other modes.
+OpenAssembler emits `WARPSYNC` for that mask before the shuffle. For partial masks,
+the PTX reference checks that the mask names the executing live lanes and that
+each selected source lane is active. [NVIDIA PTX shuffle semantics](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-shfl-sync)
 
 ### Per-thread local memory
 

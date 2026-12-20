@@ -182,3 +182,8 @@ DONE:
     texts = [text for text, _ in code]
     bar = next(i for i, t in enumerate(texts) if t.startswith("BAR.SYNC"))
     assert texts[0].startswith("BSSY B0") and texts[bar - 1].startswith("BSYNC B0")
+
+
+@pytest.mark.parametrize("literal", [0, 1])
+def test_move_literal_predicate_uses_the_ptx_truth_value(literal):
+    check(f"mov.pred %p1, {literal}; selp.u32 %r10, 11, 44, %p1; st.global.u32 [%rd3+20], %r10;")

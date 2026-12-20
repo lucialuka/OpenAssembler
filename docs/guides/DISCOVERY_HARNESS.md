@@ -182,14 +182,21 @@ The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
 For the files under `kernels/`, cases 08–12 and 15–17 passed the generic PTX/SASS checks.
 Both kernels in case 12 passed six trials after adding the 16-bit selection and predicate
-operations. Cases 06 and 07 use partial-warp shuffles. Cases 13 and 14
-produced cubins but hit the emulator step limit. Both kernels in case 17 passed
+operations. Cases 13 and 14 produced cubins and reached the emulator step limit.
+Case 07's backward wrapper launches at least 32 threads and its first warp
+executes a shuffle whose mask names only lanes 0–7. That launch has undefined
+PTX shuffle behavior for the other lanes, so it has no verified backward result.
+Both kernels in case 17 passed
 six trials after isolating pointer regions in the generic verifier. The original
 checker let large strides in its synthetic inputs reach neighboring argument
 buffers. Standalone coverage and model coverage are measured separately.
 
-Explicit A100 launches also verified the original case 13 and 14 CUDA
-sources. Case 13 used two 8×8 positive-definite matrices, a 16-thread block
+Explicit A100 launches also verified the original CUDA sources from cases 06,
+13 and 14. For case 06, the forward scan and backward gradients matched a
+float64 PyTorch recurrence and autograd reference on a 137-token sequence
+crossing the 128-token chunk boundary. This launch exercised a partial warp
+shuffle in the forward kernel and literal predicate initialization in the
+backward kernel. Case 13 used two 8×8 positive-definite matrices, a 16-thread block
 per matrix and the repository’s shared-memory size. The forward matrix
 logarithms and backward gradients matched independent NumPy references
 after fixing native warp reconvergence at CTA barriers. Case 14 used a
