@@ -171,7 +171,7 @@ does not compile the surrounding Python application or validate training.
 | 07 | Required per-example point lists and dynamic scatter |
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
-| 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
+| 10 | [Full inference build with supplied positional batches](#full-build-with-3d-spectral-layers) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–17 | Batch records still need exact dimensions and types. Cases 12, 13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
 
@@ -260,6 +260,42 @@ timed out after the worker had assembled and verified the graph.
 method defaults and accepts only its flat tensor inputs. Its configuration
 preserves the method name for saved-bundle verification. The host integration
 loop and calls to other methods are separate application code.
+
+### Full build with 3D spectral layers
+
+Case 10’s unchanged `HybridFNOMeshNet3D` compiled with all four configured
+Fourier blocks. Two external archives supplied the FP32 field, Reynolds
+number and mesh positions, and the int64 edge list. Discovery resolved the
+primary class and constructor in 0.03 seconds without a provider call. The
+no-hint probe still needs an exact tensor contract at the dataset boundary.
+
+```bash
+python - <<'PY'
+import numpy as np
+
+rng = np.random.default_rng(114)
+for i in range(2):
+    np.savez(
+        f"/tmp/oa-pino-{i}.npz",
+        input_0=rng.standard_normal((1, 5, 32, 32, 32), dtype=np.float32) * 0.2,
+        input_1=np.array([[450 + 200 * i]], dtype=np.float32),
+        input_2=rng.random((1, 256, 3), dtype=np.float32),
+        input_3=rng.integers(0, 256, (1, 2, 2048), dtype=np.int64),
+    )
+PY
+python -m openassembler compile testcases/10_pino_fluid_surrogate \
+  --infer --allow-inplace --example-batch /tmp/oa-pino-0.npz \
+  --example-batch /tmp/oa-pino-1.npz --discovery-assistant hybrid \
+  --backend modal --verify --build-budget 1200 --out-dir /tmp/oa-full-10
+```
+
+The 1,773-step plan used 275 native kernels. Its 127.6 million initialized
+model weights account for most of the bundle. On a Modal A100-SXM4-40GB all
+3 model comparisons passed at `atol=1e-5`, `rtol=1e-4`, with maximum
+absolute difference 1.02 × 10⁻⁶. The separate CUDA source passed standalone
+verification and the published bundle validated 113 artifact hashes. Total
+build time was 457.7 seconds, including 383.0 seconds to transfer 488.3 MiB.
+The run covers forward inference with synthetic batches and initialized weights.
 
 ### Full forward build with example inputs
 

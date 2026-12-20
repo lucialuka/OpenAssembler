@@ -260,7 +260,7 @@ def _reference(op, xs, attrs):
     if op == "tanh_backward": return xs[0] * (1 - xs[1] * xs[1])
     if op == "exp": return torch.exp(xs[0])
     if op == "log": return torch.log(xs[0])
-    if op in ("cosh", "sinh", "acosh", "log1p"): return getattr(torch, op)(xs[0])
+    if op in ("cosh", "sinh", "acosh", "log1p", "log10"): return getattr(torch, op)(xs[0])
     if op == "acosh_backward": return xs[0] / (xs[1] + 1).sqrt() / (xs[1] - 1).sqrt()
     if op == "abs": return torch.abs(xs[0])
     if op == "abs_backward": return xs[0] * torch.sign(xs[1])
@@ -348,6 +348,8 @@ TABLE = {
     "exp": (1, (), (), lambda B, x, a: B.exp(x)),
     "log": (1, (), (), lambda B, x, a: B.log(x)),
     "log1p": (1, (), (), lambda B, x, a: _log1p(B, x)),
+    "log10": (1, (), (), lambda B, x, a: B.op("mul.rn.f32", B.op("lg2.approx.ftz.f32", x),
+                                              _f(math.log10(2.0)))),
     "cosh": (1, (), (), lambda B, x, a: _hyperbolic(B, x, odd=False)),
     "sinh": (1, (), (), lambda B, x, a: _hyperbolic(B, x, odd=True)),
     "acosh": (1, (), (), lambda B, x, a: _acosh(B, x)),

@@ -1,0 +1,129 @@
+"""Native volume kernels and Fourier decompositions preserve eager derivatives."""
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from openassembler.modelfront.graph import ModelGraphError, capture_model, extract_weights, flatten_outputs
+from openassembler.modelfront.kernels import prepare
+from openassembler.modelfront.optimization import optimize_plan
+from openassembler.modelfront.reference import CPUReference
+from tests.test_model_operators import compare
+
+
+def check_graph(model, inputs, *, inplace=False):
+    plan = optimize_plan(capture_model(model, inputs, allow_inplace=inplace), reuse_storage=True)
+    prepare(plan)
+    ref = CPUReference(plan, extract_weights(model, plan))
+    wanted = flatten_outputs(plan, model(*inputs))
+    got = ref.forward(inputs)
+    tol = {"atol": 3e-6, "rtol": 3e-5}
+    seeds = {}
+    for name in plan["outputs"]:
+        torch.testing.assert_close(got[name], wanted[name].detach(), **tol)
+        seeds[name] = torch.randn_like(wanted[name])
+    torch.autograd.backward([wanted[name] for name in seeds], [seeds[name] for name in seeds])
+    gradients = ref.backward(seeds)
+    for item, x in zip(plan["inputs"], inputs, strict=True):
+        if x.requires_grad:
+            torch.testing.assert_close(gradients["inputs"][item["name"]], x.grad, **tol)
+    params = dict(model.named_parameters())
+    for spec in plan["parameters"]:
+        if spec["target"] in params and params[spec["target"]].requires_grad:
+            torch.testing.assert_close(gradients["parameters"][spec["name"]],
+                                       params[spec["target"]].grad, **tol)
+    return plan
+
+
+@pytest.mark.parametrize("norm", ["backward", "ortho", "forward"])
+@pytest.mark.parametrize("dims", [(-1,), (1, 2), (2, 0, 1)])
+def test_real_fft_and_inverse_paired_components(norm, dims):
+    class Spectrum(torch.nn.Module):
+        def forward(self, x):
+            freq = torch.fft.rfftn(x, dim=dims, norm=norm)
+            re_im = torch.view_as_real(freq)
+            freq = torch.view_as_complex(re_im)
+            return freq.real, freq.imag, torch.fft.irfftn(
+                freq, s=tuple(x.shape[d] for d in dims), dim=dims, norm=norm)
+
+    torch.manual_seed(121)
+    check_graph(Spectrum(), (torch.randn(3, 5, 6, requires_grad=True),))
+
+
+def test_complex_scratch_uses_multiple_static_slices_and_einsum():
+    class Filter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.taps = torch.nn.Parameter(torch.randn(3, 4, 2, 2, 2))
+
+        def forward(self, x):
+            freq = torch.fft.rfftn(x, dim=(-2, -1))
+            out = torch.zeros(x.shape[0], 4, x.shape[-2], x.shape[-1] // 2 + 1, dtype=torch.complex64)
+            taps = torch.view_as_complex(self.taps)
+            out[:, :, :2, :2] = torch.einsum("biuv,iouv->bouv", freq[:, :, :2, :2], taps)
+            out[:, :, -2:, :2] = torch.einsum("biuv,iouv->bouv", freq[:, :, -2:, :2], taps)
+            return torch.fft.irfftn(out, dim=(-2, -1), s=x.shape[-2:])
+
+    torch.manual_seed(219)
+    check_graph(Filter(), (torch.randn(1, 3, 5, 7, requires_grad=True),), inplace=True)
+
+
+@pytest.mark.parametrize("batch", [None, 2])
+@pytest.mark.parametrize("bias", [False, True])
+def test_pointwise_conv3d_through_projection(batch, bias):
+    shape = [3, 4, 2, 5]
+    if batch is not None:
+        shape = [batch, *shape]
+    compare(torch.nn.Conv3d(3, 5, 1, bias=bias), (torch.randn(shape),), True, True)
+
+
+@pytest.mark.parametrize("rank,align", [(2, True), (2, False), (3, True), (3, False)])
+def test_grid_sample_inputs_coordinates_and_backward(rank, align):
+    class Sample(torch.nn.Module):
+        def forward(self, image, grid):
+            return torch.nn.functional.grid_sample(image, grid, align_corners=align)
+
+    torch.manual_seed(243)
+    image = torch.randn(2, 3, *((5, 4) if rank == 2 else (3, 5, 4)))
+    grid = torch.rand(2, *((4, 3) if rank == 2 else (3, 2, 4)), rank) * 3 - 1.5
+    grid.reshape(-1, rank)[0] = 1.0
+    grid.reshape(-1, rank)[1] = -1.0
+    grid.reshape(-1, rank)[2] = grid.reshape(-1, rank)[3]
+    check_graph(Sample(), (image.requires_grad_(), grid.requires_grad_()))
+
+
+@pytest.mark.parametrize("aliases", [False, True])
+def test_index_accumulations_on_disjoint_fresh_rows(aliases):
+    class Rows(torch.nn.Module):
+        def forward(self, src, idx):
+            output = torch.zeros(src.shape[0], src.shape[1], 5, dtype=src.dtype, device=src.device)
+            old_row = output[0] if aliases else None
+            for b in range(src.shape[0]):
+                output[b].index_add_(1, idx[b], src[b])
+            if aliases:
+                return output[0] + old_row
+            return output
+
+    x = torch.randn(2, 3, 4, requires_grad=True)
+    indices = torch.tensor([[0, 2, 2, 4], [1, 0, 1, 1]])
+    if aliases:
+        with pytest.raises(ModelGraphError):
+            capture_model(Rows(), (x, indices), allow_inplace=True)
+    else:
+        check_graph(Rows(), (x, indices), inplace=True)
+
+
+def test_stack_preserves_high_rank_and_axis():
+    class Stack(torch.nn.Module):
+        def forward(self, a, b):
+            return torch.stack([a, b], dim=1)
+
+    x, y = torch.randn(2, 3, 2, 2, 2), torch.randn(2, 3, 2, 2, 2)
+    compare(Stack(), (x, y), True, True)
+
+
+@pytest.mark.parametrize("op", [
+    lambda: torch.nn.GroupNorm(2, 4),
+    lambda: torch.nn.InstanceNorm3d(4, affine=True),
+])
+def test_volume_channel_norm(op):
+    compare(op(), (torch.randn(2, 4, 3, 2, 5),), True, True)

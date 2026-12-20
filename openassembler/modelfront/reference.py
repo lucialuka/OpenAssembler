@@ -348,6 +348,8 @@ class CPUReference:
                 result = xs[0] + xs[1]
             elif op == "i64_sub":
                 result = xs[0] - xs[1]
+            elif op == "i64_mul":
+                result = xs[0] * xs[1]
             elif op == "i64_clamp":
                 result = xs[0].clamp(attrs["min"], attrs["max"])
             elif op == "one_hot":

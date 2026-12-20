@@ -13,12 +13,14 @@ def _int_spec(*dims):
     return {"shape": list(dims), "dtype": "i64"}
 
 
-@pytest.mark.parametrize("op", ["i64_add", "i64_sub"])
+@pytest.mark.parametrize("op", ["i64_add", "i64_sub", "i64_mul"])
 def test_int64_broadcast_native(op):
     kernel = emit_kernel(op, [_int_spec(2, 1), _int_spec(1, 3)], _int_spec(2, 3))
     a, b = [-2**63, 2**55], [3, -11, 2**62]
     data, _ = _emulate(kernel, [struct.pack("<2q", *a), struct.pack("<3q", *b)], 48)
-    expected = [(x + (y if op == "i64_add" else -y)) % (1 << 64) for x in a for y in b]
+    from operator import add, mul, sub
+    operation = {"i64_add": add, "i64_sub": sub, "i64_mul": mul}[op]
+    expected = [operation(x, y) % (1 << 64) for x in a for y in b]
     assert list(struct.unpack("<6Q", data)) == expected
 
 

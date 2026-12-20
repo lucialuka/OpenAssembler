@@ -2,7 +2,7 @@
 import hashlib
 import math
 
-INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_clamp", "one_hot"})
+INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_clamp", "one_hot"})
 SEMANTIC_OPS=INTEGER_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'dropout_rng','dropout_rng_backward',
@@ -40,7 +40,7 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     shapes=tuple(shape_of(s,dtypes=AUX_DTYPES) for s in inputs)
     types=[s.get('dtype','f32') for s in inputs]
     valid=False
-    if op in ("i64_add", "i64_sub"):
+    if op in ("i64_add", "i64_sub", "i64_mul"):
         valid = types == ["i64", "i64"] and broadcast_shape(*shapes) == out and not attrs
     elif op == "i64_clamp":
         valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"min", "max"}
@@ -334,7 +334,8 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                 for i, operand in enumerate(shapes):
                     index("%r2", out, operand, "%r3")
                     load(i, "%r3", f"%d{12+i}", 8, "u64")
-                lines.append(f"{op[4:]}.u64 %d12,%d12,%d13;")
+                instr = "mul.lo" if op == "i64_mul" else op[4:]
+                lines.append(f"{instr}.u64 %d12,%d12,%d13;")
             lines += ["mul.wide.u32 %d10,%r2,8; add.u64 %d11,%d4,%d10; st.global.u64 [%d11],%d12;"]
         elif op=='broadcast_to':
             index('%r2',out,shapes[0],'%r3')

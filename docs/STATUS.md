@@ -1,6 +1,6 @@
 # OpenAssembler status
 
-Last reviewed 2026-12-17. Target: NVIDIA A100 (`SM80`) only. Every launched GPU
+Last reviewed 2026-12-20. Target: NVIDIA A100 (`SM80`) only. Every launched GPU
 kernel is OpenAssembler-generated SASS; there is no Triton, Inductor, `ptxas`, or
 cuBLAS fallback in the production route.
 
@@ -85,7 +85,7 @@ Tracked originally in [compiler_exp/gap_closure/gap-register.json](../compiler_e
 | G52 | Memory safety for generated operators | Partial (Compute Sanitizer clean across checked GEMM, BF16, grouped/split-K conv, ragged, shortlist, decode, and index workloads; extend to more layout tails) |
 | G53 | Representative input batches for repository compilation | Resolved for fixed shapes via `--example-batch FILE.npz` ([ML_REPO_GUIDE.md](guides/ML_REPO_GUIDE.md#input-data-and-what-training-means-here)) |
 | G54 | Reproducible performance acceptance | Partial (`exp/full_ml_benchmark/` runs from `main`; extend automated paired acceptance to serving/transfers) |
-| G55 | Assisted discovery for complex repositories | Partial (live `--progress` stages; `17/17` offline local recovery, Ollama direct localhost; hosted ID ranking passed a small A100 smoke test, [five selected components](guides/DISCOVERY_HARNESS.md#component-builds) passed 21/21 A100 checks, [case 08](guides/DISCOVERY_HARNESS.md#discovering-a-fixed-inference-profile) passed 9/9 without hints including standalone CUDA translation, [case 09](guides/DISCOVERY_HARNESS.md#selecting-an-observed-forward-method) passed 12/12 without hints, [case 11](guides/DISCOVERY_HARNESS.md#full-build-with-named-example-batches) passed 21/21 with supplied named batches, 2/12 default-scope builds completed without hints for cases 06–17, broader hosted evaluation and dynamic/3D capture remain open — [DISCOVERY_HARNESS.md](guides/DISCOVERY_HARNESS.md)) |
+| G55 | Assisted discovery for complex repositories | Partial. Offline discovery recovered 17/17 held-out bindings. Hosted ID ranking and reuse of a saved contract each passed a small A100 smoke test. Cases [08](guides/DISCOVERY_HARNESS.md#discovering-a-fixed-inference-profile) and [09](guides/DISCOVERY_HARNESS.md#selecting-an-observed-forward-method) passed full A100 builds without hints (2/12). Cases [10](guides/DISCOVERY_HARNESS.md#full-build-with-3d-spectral-layers) and [11](guides/DISCOVERY_HARNESS.md#full-build-with-named-example-batches) passed full builds with supplied batches. Broader hosted evaluation and dynamic capture remain open. [Discovery evidence](guides/DISCOVERY_HARNESS.md) |
 | G56 | Compensated TF32 projection performance and accuracy | Partial (extend accuracy checks past 1,536 K-features, reduce packing/conversion overhead vs FP32/Inductor) |
 | G57 | Shared shortlist derivatives and updates | Partial (up to 512 picks without full upstream grad allocation + fused plain SGD; cross-check non-SGD state and close remaining gap to packed Inductor) |
 | G58 | Evidence for each supported operator | Partial (`tools/model_operator_evidence.py` maps lowered ops to launch verification; extend inventory across independent repos) |
