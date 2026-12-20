@@ -20,6 +20,10 @@ XS = [-9.5, -4.0, -2.5, -1.0, -0.6, -0.39, -0.1, -1e-3, 0.0, 1e-3, 0.05, 0.3, 0.
       9.0, 15.0, 25.0]
 POSITIVE = [1e-3, 0.05, 0.3, 0.5, 0.9, 1.0, 1.5, 2.2, 3.0, 7.5, 40.0, 1e4]
 CASES = [("tanh", {}, XS), ("exp", {}, XS), ("log", {}, POSITIVE), ("abs", {}, XS),
+         ("sinh", {}, [-89.25, -80.0, *XS, 80.0, 89.25]),
+         ("cosh", {}, [-89.25, -80.0, *XS, 80.0, 89.25]),
+         ("log1p", {}, [-1 + 2**-20, -0.875, -0.25, -2**-26, 0.0, 2**-26, 0.5, 4.0, 2**28]),
+         ("acosh", {}, [1 + 2**-23, 1 + 2**-10, 1.5, 2.0, 2.25, 100.0, 2**24, 2**126]),
          ("clamp", {"min": -1.0, "max": 2.2}, XS), ("clamp", {"min": 0.0}, XS), ("clamp", {"max": 0.5}, XS),
          ("leaky_relu", {"slope": 0.01}, XS), ("softplus", {}, XS),
          ("softplus", {"beta": 2.0, "threshold": 10.0}, XS), ("gelu_erf", {}, XS),
@@ -193,3 +197,15 @@ def test_training_mode_batchnorm_uses_batch_statistics():
         f"parameter:{norm}.{stat}" for norm in ("norm", "norm1d")
         for stat in ("running_mean", "running_var", "num_batches_tracked")
     }
+
+
+@pytest.mark.parametrize("name", ["log1p", "sinh", "cosh", "acosh"])
+def test_captured_hyperbolic_math_matches_pytorch_gradients(name):
+    from tests.test_model_operators import compare
+
+    class Apply(torch.nn.Module):
+        def forward(self, x):
+            return getattr(torch, name)(x)
+
+    x = torch.linspace(1.01, 4.0, 18).reshape(3, 6)
+    compare(Apply(), (x,), False, False)

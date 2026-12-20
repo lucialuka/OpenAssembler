@@ -159,6 +159,12 @@ def _make_oa_tracer(torch, example_inputs, root_module):
                 return self._oa_meta.dim()
             return super().__getattr__("dim")()
 
+        def item(self):
+            value = self.tracer.inference_state_scalar(self.node)
+            if value is None:
+                return self.tracer.create_proxy("call_method", "item", (self,), {})
+            return value
+
         @property
         def T(self):
             # Route the matrix property through the checked rank-two t() path.
@@ -193,6 +199,11 @@ def _make_oa_tracer(torch, example_inputs, root_module):
             self.proxy_buffer_attributes = True
             self.scratch_results = {}
             self._example_inputs = example_inputs
+            self._state = None if root_module.training else {
+                **dict(root_module.named_parameters(remove_duplicate=False)),
+                **dict(root_module.named_buffers(remove_duplicate=False)),
+            }
+            self._scalar_reads = {}
             self._placeholder_idx = 0
             self._meta_root = copy.deepcopy(root_module).to("meta")
             for module in self._meta_root.modules():
@@ -200,6 +211,46 @@ def _make_oa_tracer(torch, example_inputs, root_module):
                     # Cumulative normalization reads the counter as a host int.
                     # Its momentum does not affect the output shape or dtype.
                     module.momentum = 0.1
+
+        def inference_state_scalar(self, node):
+            """Evaluate a small pure expression of immutable inference state."""
+            if self._state is None:
+                return None
+            if node in self._scalar_reads:
+                return self._scalar_reads[node]
+
+            def value_of(arg, depth):
+                if depth < 0:
+                    raise ValueError("inference scalar expression is too deep")
+                if type(arg) in (int, float, bool) or arg is None:
+                    return arg
+                if not isinstance(arg, torch.fx.Node):
+                    raise ValueError("inference scalar expression is not statically known")
+                if arg.op == "get_attr":
+                    tensor = self._state.get(arg.target)
+                    if tensor is None or tensor.numel() != 1:
+                        raise ValueError("inference scalar must depend on scalar model state")
+                    return tensor.detach()
+                if arg.op == "call_function" and arg.target in (torch.exp, torch.clamp):
+                    operation = arg.target
+                elif arg.op == "call_method" and arg.target in ("clamp", "exp", "detach"):
+                    operation = getattr(torch.Tensor, arg.target)
+                else:
+                    raise ValueError("inference scalar expression depends on runtime values or unsupported operations")
+                args = tuple(value_of(a, depth - 1) for a in arg.args)
+                kwargs = {k: value_of(v, depth - 1) for k, v in arg.kwargs.items()}
+                return operation(*args, **kwargs)
+
+            try:
+                with torch.no_grad():
+                    tensor = value_of(node, 6)
+                    value = tensor.item()
+                if type(value) not in (bool, int, float) or not math.isfinite(value):
+                    return None
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                return None
+            self._scalar_reads[node] = value
+            return value
 
         def create_args_for_root(self, root_fn, is_module, concrete_args=None):
             from .record_inputs import RecordForward
@@ -453,6 +504,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.repeat_interleave: "repeat_interleave",
         torch.arange: "arange", torch.ones: "ones", torch.zeros: "zeros", torch.full: "full",
         torch.tanh: "tanh", functional.tanh: "tanh", torch.exp: "exp", torch.log: "log", torch.abs: "abs",
+        torch.log1p: "log1p", torch.cosh: "cosh", torch.sinh: "sinh", torch.acosh: "acosh",
         torch.pow: "pow", operator.pow: "pow", torch.clamp: "clamp", torch.clip: "clamp",
         functional.hardtanh: "hardtanh", functional.relu6: "relu6", functional.leaky_relu: "leaky_relu",
         functional.softplus: "softplus", functional.hardsigmoid: "hardsigmoid", functional.hardswish: "hardswish",
@@ -479,7 +531,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
     methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
-               "tanh", "exp", "log", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
+               "tanh", "exp", "log", "log1p", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
@@ -534,6 +586,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         plan["contract"]["input_dtype"] = "declared per input: f32, i64 indices, bool masks"
     if autograd_functions:
         plan["autograd_functions"] = autograd_functions
+    if tracer._scalar_reads:
+        plan["inference_scalar_reads"] = {node.name: value for node, value in tracer._scalar_reads.items()}
     values, constants, aliases = {}, {}, {}
     owned_buffers = dict(model.named_buffers(remove_duplicate=False))
     state_versions = {}
@@ -2181,7 +2235,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if isinstance(value, str) and value in plan["buffers"]:
                     fail(node, f"{op} {label} must be a Python scalar, not a tensor")
                 return None if value is None else scalar(value, node)
-            if op in ("tanh", "exp", "log", "abs"):
+            if op in ("tanh", "exp", "log", "log1p", "cosh", "sinh", "acosh", "abs"):
                 emit(op, [x], name)
             elif op == "pow":
                 exponent = constant(get(1, "exponent"), "exponent")
@@ -2462,7 +2516,7 @@ _MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill
 _NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast",
                           "batch_norm_running"})
 
-UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
+UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "log1p", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
                              "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
                              "adaptive_avg_pool2d", "max_pool2d", "avg_pool2d", "batch_norm"})
 # Pointwise ops whose derivative kernel takes (upstream, forward input).
@@ -2654,6 +2708,14 @@ def _differentiate(plan, trainable):
             accumulate(args[0], emit("mul", [dy, out], shapes[0]))
         elif op == "log":
             accumulate(args[0], emit("divide", [dy, args[0]], shapes[0]))
+        elif op == "log1p":
+            denom = emit("add", [args[0]], shapes[0], {"scalar": 1.0})
+            accumulate(args[0], emit("divide", [dy, denom], shapes[0]))
+        elif op in ("cosh", "sinh"):
+            derivative = emit("sinh" if op == "cosh" else "cosh", [args[0]], shapes[0])
+            accumulate(args[0], emit("mul", [dy, derivative], shapes[0]))
+        elif op == "acosh":
+            accumulate(args[0], emit("acosh_backward", [dy, args[0]], shapes[0]))
         elif op == "max_pool2d":
             accumulate(args[0], emit("max_pool2d_backward", [dy, args[0]], shapes[0], attrs))
         elif op == "avg_pool2d":

@@ -165,7 +165,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch; small depthwise filters use a direct spatial kernel; backward includes tiled dense, split-K weight, and direct depthwise gradients. |
 | Transposed convolution | `ConvTranspose1d`, `ConvTranspose2d`, `F.conv_transpose1d`, and `F.conv_transpose2d` accept batched and unbatched FP32 input, groups, stride, dilation, numeric zero padding, static output padding, and static module `output_size`. Input, weight, and bias gradients are supported. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
-| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
+| Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `log1p`, `sinh`, `cosh`, `acosh`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
 | Comparisons, casts & masks | `<`, `<=`, `>`, `>=`, `==`, `!=`, `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
 | Reductions & normalization | Static-axis FP32 `sum`/`mean` up to rank 8, `F.normalize` (FP32, p=2, rank 1–4, positive epsilon), one-axis Euclidean `torch.norm`/`Tensor.norm`/`torch.linalg.norm`/`torch.linalg.vector_norm` (FP32 rank 1–4, zero gradient at zero length), last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation (module and functional forms). |
@@ -379,11 +379,23 @@ repo/output/
   model-discovery.json         static discovery output & assisted provenance
 ```
 
+Inference can specialize a scalar `.item()` on immutable model state. The
+compiler evaluates a bounded expression of scalar parameters or buffers with
+`clamp`, `exp` and `detach`, and records the resulting constants in
+`plan.json`. The rule does not apply during training or to runtime inputs.
+CPU capture and eager verification report CUDA unavailable so repository
+code selects its CPU reference branches.
+
 The native artifact archive accepts up to 1,280 MiB of expanded files. Source and
 example-batch archive limits remain 256 MiB. The archive stores raw weight files
 without ZIP compression. Modal builds return the artifact ZIP in 8 MiB chunks
 and check the total size and SHA-256 before publishing. Subsequent validation
 still checks the individual artifact manifest, plan, ledger and weight files.
+Weight files retain the existing little-endian FP32, int64 and bool encoding.
+With NumPy installed, the serializer writes contiguous typed buffers directly.
+A local 64 MiB comparison measured a median 43 ms over three writes versus
+384 ms before the change. Bytes and hashes matched. These times exclude
+native assembly, GPU verification and transfer.
 
 
 Keep the full output directory for `run`.

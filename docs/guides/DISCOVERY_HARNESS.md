@@ -167,7 +167,8 @@ does not compile the surrounding Python application or validate training.
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | The original audit stopped on the missing `forward`. The [method profile](#selecting-an-observed-forward-method) now passes CPU preflight. |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
-| 11–17 | Batch records still need exact dimensions and types. Cases 11–13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
+| 12–17 | Batch records still need exact dimensions and types. Cases 12, 13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
 
 The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
@@ -285,6 +286,31 @@ The standalone kernel separately passed six generic PTX interpreter versus SASS 
 trials. The A100 checks exercise the captured model. They do not establish that the
 application would dispatch the standalone extension or that both implementations agree.
 In one Modal run 88.6 seconds of the 184.2-second build went to the standalone file.
+
+### Full build with named example batches
+
+Case 11's `DualCurvatureTemporalKGForecaster` compiled with the unchanged
+configuration and all 71,807,364 initialized parameters. Use `--infer` and
+repeat `--example-batch` with NPZ archives containing the following named fields.
+The default scope includes the original standalone CUDA unit.
+
+| Array names | Shapes | Type |
+|---|---|---|
+| `batch.delta_t` | `[1]` | FP32 |
+| `batch.dst`, `batch.rel`, `batch.src` | `[1]` | int64 |
+| `batch.nbr_dt` | `[1,32]` | FP32 |
+| `batch.nbr_mask` | `[1,32]` | bool |
+| `batch.nbr_nodes`, `batch.nbr_rels` | `[1,32]` | int64 |
+| `batch.neg_dst` | `[1,64]` | int64 |
+
+One batch used 32 valid neighbors and the other used 11. IDs and time
+intervals varied between them. The 1,020-step native plan passed all seven
+output comparisons on each of three iterations, for 21/21 checks on the
+Modal A100-SXM4-40GB at `atol=1e-5` and `rtol=1e-4`. No provider call was made. The standalone CUDA source
+also passed its interpreter checks. The complete build took 394.8 seconds
+including 309.6 seconds of artifact transfer. The initialized inference
+graph uses [scalar model state and hyperbolic operators](../reference/MODELS.md).
+The streaming application and checkpoint data remain outside this build.
 
 ### Component builds
 

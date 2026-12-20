@@ -423,3 +423,46 @@ def test_deployment_files_include_custom_kernels(tmp_path, monkeypatch):
     deployed = deployment_files(tmp_path)
     assert "native_custom/c0/native.cubin" in deployed
     assert deployed["native_custom/c0/native.cubin"] == b"oa-custom"
+
+
+def test_cpu_capture_hides_cuda_availability_until_worker_execution(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.worker import _cpu_capture
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    with _cpu_capture():
+        assert not torch.cuda.is_available()
+        with pytest.raises(ValueError, match="must run on CPU"):
+            torch.cuda.init()
+    assert torch.cuda.is_available()
+
+
+def test_inference_scalar_specialization_is_limited_to_model_state():
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import ModelGraphError, capture_model, extract_weights
+    from openassembler.modelfront.reference import CPUReference
+
+    class Gain(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.log_scale = torch.nn.Parameter(torch.tensor(0.25))
+
+        def forward(self, x):
+            gain = float(self.log_scale.clamp(-2.0, 2.0).exp().item())
+            return x * gain
+
+    model = Gain().eval()
+    x = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+    plan = capture_model(model, (x,))
+    assert len(plan["inference_scalar_reads"]) == 1
+    reference = CPUReference(plan, extract_weights(model, plan)).forward((x,))
+    torch.testing.assert_close(reference[plan["outputs"][0]], model(x))
+    with pytest.raises(ModelGraphError, match=r"float\(\)"):
+        capture_model(model.train(), (x,))
+
+    class ReadInput(torch.nn.Module):
+        def forward(self, x):
+            return x * x.sum().item()
+
+    with pytest.raises(ModelGraphError, match="item|unsupported"):
+        capture_model(ReadInput().eval(), (x,))

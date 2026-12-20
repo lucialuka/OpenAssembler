@@ -31,7 +31,10 @@ def _cpu_capture():
     from unittest.mock import patch
     def reject(*args, **kwargs):
         raise ValueError('native model factories and capture must run on CPU; GPU work starts in the OA runtime')
-    with patch.object(torch.cuda, '_lazy_init', reject), patch.object(torch.cuda, 'init', reject):
+    # Extension loaders may consult CUDA availability before they inspect
+    # their input tensors. Capture and the eager reference use CPU branches.
+    with (patch.object(torch.cuda, 'is_available', lambda: False),
+          patch.object(torch.cuda, '_lazy_init', reject), patch.object(torch.cuda, 'init', reject)):
         yield
 
 

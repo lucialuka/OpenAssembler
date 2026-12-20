@@ -110,6 +110,57 @@ class _Body:
                                                       _f(exponent)))
 
 
+def _log1p(B, x):
+    u = B.op("add.rn.f32", _f(1.0), x)
+    diff = B.op("sub.rn.f32", u, _f(1.0))
+    logarithm = B.log(u)
+    small, large = B.p(), B.p()
+    B(f"setp.eq.f32 {small},{diff},{_f(0.0)};",
+      f"setp.gt.f32 {large},{x},{_f(2**24)};")
+    corrected = B.op("mul.rn.f32", logarithm, B.op("div.rn.f32", x, diff))
+    return B.select(large, logarithm, B.select(small, x, corrected))
+
+
+def _hyperbolic(B, x, *, odd):
+    absolute = B.op("abs.f32", x)
+    exp_pos = B.exp(absolute)
+    exp_neg = B.exp(B.op("neg.f32", absolute))
+    operation = "sub" if odd else "add"
+    middle = B.op("mul.rn.f32", B.op(f"{operation}.rn.f32", exp_pos, exp_neg), _f(0.5))
+    # (exp(|x|/2)/2)*exp(|x|/2) keeps a finite intermediate near FP32 overflow.
+    half_exp = B.exp(B.op("mul.rn.f32", absolute, _f(0.5)))
+    far = B.op("mul.rn.f32", B.op("mul.rn.f32", half_exp, _f(0.5)), half_exp)
+    big = B.p()
+    B(f"setp.gt.f32 {big},{absolute},{_f(80.0)};")
+    result = B.select(big, far, middle)
+    if odd:
+        negative, small = B.p(), B.p()
+        B(f"setp.lt.f32 {negative},{x},{_f(0.0)};",
+          f"setp.lt.f32 {small},{absolute},{_f(0.5)};")
+        result = B.select(negative, B.op("neg.f32", result), result)
+        square = B.op("mul.rn.f32", x, x)
+        factor = B.horner(square, (1 / 6, 1 / 120, 1 / 5040, 1 / 362880, 1 / 39916800))
+        series = B.op("fma.rn.f32", B.op("mul.rn.f32", x, square), factor, x)
+        result = B.select(small, series, result)
+    return result
+
+
+def _acosh(B, x):
+    below = B.op("sub.rn.f32", x, _f(1.0))
+    above = B.op("add.rn.f32", x, _f(1.0))
+    part = B.op("sqrt.rn.f32", B.op("mul.rn.f32", below, above))
+    middle = _log1p(B, B.op("add.rn.f32", below, part))
+    big = B.p()
+    B(f"setp.gt.f32 {big},{x},{_f(2**24)};")
+    return B.select(big, B.op("add.rn.f32", B.log(x), _f(LN2)), middle)
+
+
+def _acosh_backward(B, dy, x, attrs):
+    below = B.op("sqrt.rn.f32", B.op("sub.rn.f32", x, _f(1.0)))
+    above = B.op("sqrt.rn.f32", B.op("add.rn.f32", x, _f(1.0)))
+    return B.op("div.rn.f32", B.op("div.rn.f32", dy, above), below)
+
+
 def _tanh(B, x):
     a = B.op("abs.f32", x)
     r = B.op("rcp.approx.ftz.f32", B.op("add.rn.f32", B.exp(B.op("add.rn.f32", a, a)), _f(1.0)))
@@ -209,6 +260,8 @@ def _reference(op, xs, attrs):
     if op == "tanh_backward": return xs[0] * (1 - xs[1] * xs[1])
     if op == "exp": return torch.exp(xs[0])
     if op == "log": return torch.log(xs[0])
+    if op in ("cosh", "sinh", "acosh", "log1p"): return getattr(torch, op)(xs[0])
+    if op == "acosh_backward": return xs[0] / (xs[1] + 1).sqrt() / (xs[1] - 1).sqrt()
     if op == "abs": return torch.abs(xs[0])
     if op == "abs_backward": return xs[0] * torch.sign(xs[1])
     if op == "clamp": return torch.clamp(xs[0], attrs.get("min"), attrs.get("max"))
@@ -294,6 +347,11 @@ TABLE = {
         "fma.rn.f32", B.op("neg.f32", y), y, _f(1.0)))),
     "exp": (1, (), (), lambda B, x, a: B.exp(x)),
     "log": (1, (), (), lambda B, x, a: B.log(x)),
+    "log1p": (1, (), (), lambda B, x, a: _log1p(B, x)),
+    "cosh": (1, (), (), lambda B, x, a: _hyperbolic(B, x, odd=False)),
+    "sinh": (1, (), (), lambda B, x, a: _hyperbolic(B, x, odd=True)),
+    "acosh": (1, (), (), lambda B, x, a: _acosh(B, x)),
+    "acosh_backward": (2, (), (), _acosh_backward),
     "abs": (1, (), (), lambda B, x, a: B.op("abs.f32", x)),
     "abs_backward": (2, (), (), lambda B, dy, x, a: _abs_backward(B, dy, x)),
     "clamp": (1, (), ("min", "max"), _clamp),

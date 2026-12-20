@@ -342,3 +342,24 @@ def test_repeated_launch_sequences_replay_as_one_graph(monkeypatch):
     assert events == ["graph", "graph"] and len(runs) == 4
     runtime.close()
     assert "destroy" in events
+
+
+def test_native_weight_bytes_keep_exact_types_and_bits(tmp_path):
+    import struct
+    from openassembler.modelfront.runtime import save_weights
+
+    torch = pytest.importorskip("torch")
+    tensors = {
+        "fp": torch.tensor([-0.0, 0.0, 1.25, -9.5]),
+        "idx": torch.tensor([-2**63, 2**63 - 1, 2**54 + 1]),
+        "mask": torch.tensor([True, False, True]),
+    }
+    plan = {"parameters": [dict(name=k, shape=list(v.shape), dtype=dtype)
+                           for (k, v), dtype in zip(tensors.items(), ("f32", "i64", "bool"), strict=True)]}
+    manifest = save_weights(tensors, plan, tmp_path)
+    for name, expect in {"fp": struct.pack("<4f", -0.0, 0.0, 1.25, -9.5),
+                         "idx": struct.pack("<3q", -2**63, 2**63 - 1, 2**54 + 1),
+                         "mask": b"\x01\x00\x01"}.items():
+        assert (tmp_path / manifest[name]["path"]).read_bytes() == expect
+    for name, value in load_weights(tmp_path, plan, torch, device="cpu").items():
+        torch.testing.assert_close(value, tensors[name], atol=0, rtol=0)

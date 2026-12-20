@@ -126,8 +126,13 @@ def save_weights(weights, plan, root):
     """Store only raw little-endian bytes, never executable pickle payloads."""
     import array
     import sys
+    try:
+        import numpy
+    except ImportError:
+        numpy = None
     root = Path(root)
     metadata = {}
+    storage_types = {"f32": "<f4", "i64": "<i8", "bool": "u1"}
     dtype_checks = {"f32": "torch.float32", "i64": "torch.int64", "bool": "torch.bool"}
     for spec in plan.get("parameters", []):
         name = spec["name"]
@@ -135,19 +140,19 @@ def save_weights(weights, plan, root):
         tensor = weights.get(name, weights.get(spec.get("target")))
         if tensor is None or tuple(tensor.shape) != shape_of(spec, dtypes=("f32", "i64", "bool")) or str(tensor.dtype) != dtype_checks[dtype]:
             raise ValueError(f"missing or incompatible native model weight: {name}")
-        flat = tensor.detach().cpu().contiguous().reshape(-1).tolist()
-        if dtype == "f32":
-            values = array.array("f", flat)
-            if sys.byteorder != "little":
-                values.byteswap()
-            raw = values.tobytes()
-        elif dtype == "i64":
-            values = array.array("q", flat)
+        flat = tensor.detach().cpu().contiguous().reshape(-1)
+        if numpy is not None:
+            # The storage layout already matches the native ABI on common
+            # hosts. Cast only for byte order and canonical Boolean bytes.
+            encoded = flat.numpy().astype(storage_types[dtype], copy=False)
+            raw = memoryview(encoded).cast("B")
+        elif dtype in ("f32", "i64"):
+            values = array.array("f" if dtype == "f32" else "q", flat.tolist())
             if sys.byteorder != "little":
                 values.byteswap()
             raw = values.tobytes()
         else:
-            raw = bytes(1 if v else 0 for v in flat)
+            raw = bytes(1 if v else 0 for v in flat.tolist())
         relative = "weights/" + hashlib.sha256(name.encode()).hexdigest() + ".bin"
         path = root / relative; path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(raw)
         metadata[name] = {"path": relative, "shape": list(spec["shape"]), "dtype": dtype,
@@ -173,13 +178,20 @@ def load_weights(root, plan, torch, *, device="cuda"):
         dtype = spec.get("dtype", "f32")
         if shape_of(entry, dtypes=("f32", "i64", "bool")) != shape_of(spec, dtypes=("f32", "i64", "bool")) or entry.get("dtype", "f32") != dtype:
             raise ValueError(f"weight metadata mismatch: {name}")
-        raw = _file(root, entry.get("path")).read_bytes()
-        if len(raw) != item_sizes[dtype] * math.prod(shape_of(spec, dtypes=("f32", "i64", "bool"))) or hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
+        path = _file(root, entry.get("path"))
+        size = item_sizes[dtype] * math.prod(shape_of(spec, dtypes=("f32", "i64", "bool")))
+        if path.stat().st_size != size:
+            raise ValueError(f"weight integrity check failed: {name}")
+        raw = bytearray(size)
+        with path.open("rb") as stream:
+            if stream.readinto(raw) != size or stream.read(1):
+                raise ValueError(f"weight integrity check failed: {name}")
+        if hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
             raise ValueError(f"weight integrity check failed: {name}")
         checked[name] = (raw, dtype)
     torch_dtypes = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
     for name, (raw, dtype) in checked.items():
-        cpu = torch.frombuffer(bytearray(raw), dtype=torch_dtypes[dtype]).reshape(expected[name]["shape"])
+        cpu = torch.frombuffer(raw, dtype=torch_dtypes[dtype]).reshape(expected[name]["shape"])
         weights[name] = cpu.to(device=device)
     return weights
 
