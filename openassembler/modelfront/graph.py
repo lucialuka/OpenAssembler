@@ -201,6 +201,16 @@ def _make_oa_tracer(torch, example_inputs, root_module):
                     # Its momentum does not affect the output shape or dtype.
                     module.momentum = 0.1
 
+        def create_args_for_root(self, root_fn, is_module, concrete_args=None):
+            from .record_inputs import RecordForward
+            if is_module and isinstance(self.root, RecordForward):
+                fields = self.root.input_fields
+                if concrete_args or len(fields) != len(self._example_inputs):
+                    raise ModelGraphError("record input count does not match the example batch")
+                inputs = [self.create_proxy("placeholder", "batch_" + name, (), {}) for name in fields]
+                return root_fn, [self.root, *inputs]
+            return super().create_args_for_root(root_fn, is_module, concrete_args)
+
         def create_arg(self, value):
             if id(value) in self.scratch_results:
                 return self.scratch_results[id(value)][1].node

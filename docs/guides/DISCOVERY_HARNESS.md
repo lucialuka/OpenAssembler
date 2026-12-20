@@ -67,8 +67,8 @@ of how a candidate was selected.
 1. **Identify the model locally.** The AST pass records all candidates. When an independent
    model exists, implicit selection excludes loss modules and composed children. For a unique
    unresolved class, `scaffolding.forward_interface` records required arguments and source lines.
-   A required list, a matched batch dataclass or a missing `forward` with only `forward_*` methods
-   is reported before a hosted call. Explicit entrypoints still select individual classes.
+   A required list, a batch dataclass without bound fields or a missing `forward` with only
+   `forward_*` methods is reported before a hosted call. Explicit entrypoints still select individual classes.
 2. **Build candidate contracts locally.** The context compiler resolves constructors, nested
    configuration, typed calls, training settings and custom kernels. It keeps those values on
    the client. For indirect calls such as `evaluate(Net, samples, mask)`, it records the ordered
@@ -166,7 +166,7 @@ does not compile the surrounding Python application or validate training.
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | The application exposes `forward_flow` without `forward` |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
-| 11–17 | Batch records with named fields, including irregular and complex-valued inputs in some cases |
+| 11–17 | Batch records still need exact dimensions and types. Cases 11–13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
 
 The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
@@ -174,6 +174,12 @@ For the files under `kernels/`, cases 08–11, 15 and 16 passed the generic PTX/
 Cases 06 and 07 use partial-warp shuffles. Case 12 requires `selp.u16`. Cases 13 and 14
 produced cubins but hit the emulator step limit. Case 17 failed numerical comparison
 in the backward kernel. This test alone gives no coverage credit for the parent model.
+
+With explicit named example batches, direct tensor fields are bound locally before any
+provider call. A synthetic model with two FP32 fields of the same shape and a bool mask
+passed 6/6 output checks during compilation and 6/6 during saved-bundle replay on a
+Modal A100-SXM4-40GB. The named layout alone does not resolve the remaining operator
+and data-loading gaps in cases 11–17.
 
 A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
 a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took

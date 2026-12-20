@@ -110,6 +110,7 @@ build_backend = "modal"
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
+| `input_fields` | omitted for positional inputs | Sorted field names for one statically matched tensor record argument. Named example batches infer this field order. |
 | `input_dtypes` | `f32` each | `f32`, `i64`, or `bool` |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`-2^31 <= lo < hi <= 2^31`) for synthetic `i64` inputs. `EmbeddingBag` offsets follow the bag's token-count contract. |
 | `math` | `fp32` | `f16_rne_f32_accum` and `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. `tf32x3_f32_accum` uses three TF32 products for selected FP32 forward projections. |

@@ -1,0 +1,129 @@
+"""Named batches preserve the public field layout through capture and reloading."""
+import io
+from pathlib import Path
+
+import pytest
+
+from openassembler.modelfront.discovery import config_text, discover_model
+from openassembler.modelfront.example_batches import load_batches
+from openassembler.modelfront.frontend import ModelError, load_config
+
+
+SOURCE = """import torch
+from dataclasses import dataclass
+
+@dataclass
+class Inputs:
+    value: torch.Tensor
+    bias: torch.Tensor
+    allow: torch.Tensor
+    unused: torch.Tensor
+
+class Model(torch.nn.Module):
+    def __init__(self, dim=3):
+        super().__init__()
+        self.linear = torch.nn.Linear(dim, 2)
+
+    def forward(self, batch: Inputs):
+        out = self.linear(torch.where(batch.allow, batch.value - batch.bias, batch.bias))
+        return out, out.sum(-1)
+"""
+
+
+def archive(**arrays):
+    np = pytest.importorskip("numpy")
+    buf = io.BytesIO()
+    np.savez(buf, **arrays)
+    return buf.getvalue()
+
+
+def arrays():
+    np = pytest.importorskip("numpy")
+    return {"batch.value": np.arange(6, dtype="float32").reshape(2, 3),
+            "batch.allow": np.array([[True, False, False]] * 2, dtype="bool"),
+            "batch.bias": np.ones((2, 3), dtype="float32")}
+
+
+def test_record_discovery_fx_and_eager_preserve_order(tmp_path):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+    from openassembler.modelfront.worker import _batch_inputs, _model
+
+    (tmp_path / "network.py").write_text(SOURCE)
+    batch = load_batches([archive(**arrays())])[0]
+    config = load_config(tmp_path, example_batch=batch, overrides={"mode": "inference"})
+    assert config["input_fields"] == ["allow", "bias", "value"]
+    assert config["input_dtypes"] == ["bool", "f32", "f32"]
+    model = _model(tmp_path, config)
+    inputs = _batch_inputs(batch)
+    plan = capture_model(model, inputs)
+    assert [item["name"] for item in plan["inputs"]] == ["batch_allow", "batch_bias", "batch_value"]
+    prepare(plan)
+    expected = model(*inputs)
+    reference = CPUReference(plan, extract_weights(model, plan)).forward(inputs)
+    for name, eager in zip(plan["outputs"], expected, strict=True):
+        torch.testing.assert_close(reference[name], eager)
+    (tmp_path / "openassembler.toml").write_text(config_text(config))
+    assert load_config(tmp_path)["input_fields"] == config["input_fields"]
+    with pytest.raises(ModelError, match="fields disagree"):
+        positional = load_batches([archive(**{f"input_{i}": v for i, v in enumerate(batch.inputs)})])[0]
+        load_config(tmp_path, example_batch=positional)
+    (tmp_path / "network.py").write_text(SOURCE.replace("batch.bias", "batch.unused"))
+    with pytest.raises(ModelError, match="must match forward fields"):
+        load_config(tmp_path)
+
+
+@pytest.mark.parametrize("change", [
+    ("batch.bias", "batch.unused"),
+    ("return out, out.sum(-1)", "return out, self.helper(batch)"),
+    ("batch.value - batch.bias", "getattr(batch, 'value') - batch.bias"),
+    ("return out, out.sum(-1)", "batch.bias = out\n        return out"),
+    ("    bias: torch.Tensor", "    bias: int"),
+    ("def forward(self, batch: Inputs):", "def forward(self, batch: Inputs, *rest):"),
+])
+def test_record_layout_refuses_unknown_or_unproven_fields(tmp_path, change):
+    (tmp_path / "network.py").write_text(SOURCE.replace(*change))
+    batch = load_batches([archive(**arrays())])[0]
+    with pytest.raises(ModelError, match="named batch fields"):
+        load_config(tmp_path, example_batch=batch)
+
+
+def test_named_batch_archives_require_the_same_fields():
+    np = pytest.importorskip("numpy")
+    batch = arrays()
+    another = dict(batch)
+    another["batch.other"] = another.pop("batch.bias")
+    with pytest.raises(ValueError, match="same input fields"):
+        load_batches([archive(**batch), archive(**another)])
+    with pytest.raises(ValueError, match="consecutive input_0"):
+        load_batches([archive(input_0=np.ones(2, dtype="float32"), **batch)])
+    with pytest.raises(ValueError, match="consecutive input_0"):
+        load_batches([archive(**{"batch.__dict__": batch["batch.value"]})])
+
+
+def test_explicit_named_layout_allows_a_constructor_from_toml(tmp_path):
+    source = SOURCE.replace("dim=3", "dim").replace("Linear(dim, 2)", "Linear(dim['width'], 2)")
+    (tmp_path / "network.py").write_text(source)
+    batch = load_batches([archive(**arrays())])[0]
+    (tmp_path / "openassembler.toml").write_text(
+        '[model]\nentrypoint="network.py"\nfactory="Model"\nfactory_args=[{width=3}]\n'
+        'input_shapes=[[2,3],[2,3],[2,3]]\ninput_fields=["allow","bias","value"]\n'
+        'input_dtypes=["bool","f32","f32"]\n')
+    assert load_config(tmp_path, example_batch=batch)["factory_args"] == [{"width": 3}]
+
+
+@pytest.mark.parametrize("case,fields", [
+    (11, ["delta_t", "dst", "nbr_dt", "nbr_mask", "nbr_nodes", "nbr_rels", "neg_dst", "rel", "src"]),
+    (12, ["depth", "imu_delta_pose", "init_poses", "intrinsics", "rgb", "timestamps"]),
+    (13, ["eeg", "eeg_cov", "fnirs", "fnirs_times"]),
+    (14, None),
+    (15, None),
+    (16, ["event_dt_ms", "event_types", "init_inventory", "lob_state", "signed_vol"]),
+    (17, ["dem_geo", "hsi", "optical_valid", "sar_complex", "wavelengths_nm"]),
+])
+def test_unchanged_repositories_report_named_fields(case, fields):
+    root = next((Path(__file__).resolve().parents[1] / "testcases").glob(f"{case:02d}_*"))
+    report = discover_model(root)
+    assert report["scaffolding"]["forward_interface"].get("input_fields") == fields

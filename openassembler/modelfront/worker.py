@@ -120,6 +120,9 @@ def _model(root: Path, config: dict):
                     buf.data = buf.data.detach().to(device='cpu').contiguous()
     if any(p.device.type != 'cpu' or p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError('model factory must create FP32 CPU parameters; GPU initialization is outside capture')
+    if config.get('input_fields'):
+        from .record_inputs import bind_record
+        model = bind_record(model, config['input_fields'])
     return model.train(config['mode'] == 'training')
 
 
@@ -726,6 +729,8 @@ def process(request: dict) -> dict:
         config = request['config']
         from .example_batches import load_batches
         batches = load_batches([base64.b64decode(blob, validate=True) for blob in request.get('example_batches', [])])
+        if batches and list(batches[0].fields) != config.get('input_fields', []):
+            raise ValueError('example batch input fields disagree with the saved model')
         if batches and (batches[0].shapes != config['input_shapes'] or batches[0].dtypes != config['input_dtypes']):
             raise ValueError('example batch inputs disagree with the model shapes or dtypes')
         if request['action'] == 'preflight':

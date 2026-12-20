@@ -131,9 +131,11 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     path = Path(root) / 'openassembler.toml'
     report = None
     is_tracker = _is_stage_tracker(progress)
+    batch_fields = list(example_batch.fields) if example_batch is not None else []
+    input_fields = batch_fields
 
     def discover(entry, shapes, *, dtypes=None, explicit_constructor=False):
-        if discovered_report is not None and discovered_report.get('ready'):
+        if not input_fields and discovered_report is not None and discovered_report.get('ready'):
             if is_tracker:
                 m = discovered_report.get('model') or {}
                 det = f"{m.get('entrypoint')}:{m.get('factory')}" if m.get('entrypoint') else 'ready'
@@ -153,7 +155,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             if scanned_plan is not None and scanned_plan.model_discovery and entry is None and shapes is None:
                 result = scanned_plan.model_discovery
             else:
-                result = discover_model(root, files, entrypoint=entry, input_shapes=shapes)
+                result = discover_model(root, files, entrypoint=entry, input_shapes=shapes,
+                                        **({"input_fields": input_fields} if input_fields else {}))
         except ValueError as exc:
             if is_tracker:
                 progress.fail('discover', detail=str(exc)[:120], ms=(time.perf_counter() - t_disc) * 1000)
@@ -241,7 +244,25 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 # invalidates all model-specific settings from the parent.
                 explicit_model = {k: explicit_model[k] for k in ('build_backend', 'host', 'gpu', 'budget')
                                   if k in explicit_model}
+        if 'input_fields' in explicit_model:
+            input_fields = explicit_model['input_fields']
+            if example_batch is not None and input_fields != batch_fields:
+                raise ModelError('example batch input fields disagree with model.input_fields')
         complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
+        if input_fields and complete_toml:
+            # A saved layout is valid only while the forward still reads
+            # precisely this set of fields from the same record argument.
+            from .discovery import validate_record_fields
+            entry = explicit_model['entrypoint']
+            factory = explicit_model.get('factory', 'create_model')
+            if eff_ep:
+                entry, _, factory = eff_ep.rpartition(':')
+            files = list(scanned_plan.files) if scanned_plan is not None else None
+            try:
+                validate_record_fields(root, entry, factory, input_fields, files)
+            except ValueError as exc:
+                raise ModelError(str(exc)) from None
+            explicit_model['input_fields'] = input_fields
         if not complete_toml:
             disc_ep = eff_ep
             if disc_ep is None and isinstance(explicit_model.get('entrypoint'), str):
@@ -382,6 +403,15 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
                   learning_rate=model.get('learning_rate', 0.01), rtol=model.get('rtol', 1e-4),
                   atol=model.get('atol', 1e-5), build_backend=kind, build_host=host,
                   gpu=model.get('gpu', 'A100-40GB'), budget=model.get('budget', 900))
+    if 'input_fields' in model:
+        fields = model['input_fields']
+        if (not isinstance(fields, list) or len(fields) != len(shapes) or len(fields) > 64
+                or not all(isinstance(f, str) and f.isascii() and f.isidentifier() and f[0].isalpha()
+                           and len(f) <= 64 for f in fields) or fields != sorted(set(fields))):
+            raise ModelError('model.input_fields must be sorted unique public field names, one per input')
+        values['input_fields'] = fields
+    if example_batch is not None and list(example_batch.fields) != values.get('input_fields', []):
+        raise ModelError('example batch input fields disagree with the model')
     if example_batch is not None and example_batch.target is not None and mode != 'training':
         raise ModelError('example batch targets require training mode')
     if type(model.get('storage_views', True)) is not bool:
@@ -1047,6 +1077,8 @@ def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | No
     validate_bundle(out_dir)
     config = dict(metadata['config'])
     example, example_request = _example_request(example_batches or ())
+    if example is not None and list(example.fields) != config.get('input_fields', []):
+        raise ModelError('example batch input fields disagree with the saved model')
     if example is not None and (example.shapes != config['input_shapes']
                                 or example.dtypes != config['input_dtypes']):
         raise ModelError('example batch input shapes or dtypes disagree with the saved model')

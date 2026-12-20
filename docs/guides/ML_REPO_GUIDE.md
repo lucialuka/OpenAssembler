@@ -122,8 +122,9 @@ For `hybrid` and `nemotron`, the compiler sends only a bounded menu of possible 
 The provider ranks IDs, and the compiler checks each selection locally. Missing shape evidence,
 unsupported batch records or an excessive parameter count can end discovery before any API call.
 Check `inspect --preflight --json` for `model_discovery.scaffolding.forward_interface`.
-An `--example-batch` supplies positional tensors when sizes are unknown. It cannot express
-a variable-length list or replace a missing `forward` method. Explicit CLI flags, `openassembler.toml` keys, and
+An `--example-batch` supplies exact shapes and dtypes for positional tensors or an eligible
+named tensor record. Variable-length lists and classes without `forward` still need
+a supported entrypoint. Explicit CLI flags, `openassembler.toml` keys, and
 `--example-batch` archives always take precedence. See
 [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for architecture and G55/Ollama/repo-audit metrics.
 
@@ -184,6 +185,20 @@ np.savez(
 openassembler compile my_repo --train --loss cross_entropy --example-batch batch.npz --verify
 openassembler run my_repo --example-batch batch.npz --verify-application
 ```
+
+For `forward(self, batch)` with a single matching dataclass and direct tensor field reads,
+name the arrays `batch.FIELD`. Use the exact fields reported in
+`model_discovery.scaffolding.forward_interface.input_fields`. Fields the model never
+reads stay out of the archive. The saved bundle records the field order and checks it
+during replay. For example, for a model that reads `batch.values` and `batch.mask`:
+
+```python
+np.savez("named.npz", **{"batch.values": values.astype(np.float32), "batch.mask": mask.astype(bool)})
+```
+
+Use the same `--example-batch named.npz` flag for compile and run. You can include
+`target` for training. The archive supports FP32, int64 and bool tensors.
+
 
 - The first batch establishes exact fixed shapes and dtypes (`f32`, `i64`, `bool`). Repeat
   `--example-batch` with matching shapes to cycle multiple batches over `steps`.

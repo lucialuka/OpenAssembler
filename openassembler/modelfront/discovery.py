@@ -92,10 +92,10 @@ def _apply_model_policy(model, hints):
         model["allow_inplace"] = True
 
 
-def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None) -> dict:
-    """Return a JSON report with an optional inferred ``model`` configuration."""
+def _parse_model_sources(root_path, files):
     from openassembler import project
-    root = Path(root).resolve()
+
+    root = Path(root_path).resolve()
     if files is None:
         files, _ = project.walk(root, root / 'output')
     files = list(files)
@@ -149,6 +149,26 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
 
     definitions = {(rel, node.name): node for rel, unit in units.items()
                    for node in unit['tree'].body if isinstance(node, (ast.ClassDef, ast.FunctionDef))}
+    return root, files, units, modules, definitions, canonical, local_key
+
+
+def _require_record_fields(interface, input_fields):
+    expected = (interface or {}).get("input_fields")
+    if not expected:
+        raise ValueError("named batch fields require a single read-only tensor record in forward")
+    if expected != input_fields:
+        raise ValueError(f"named batch fields must match forward fields {expected}. Got {input_fields}")
+
+
+def validate_record_fields(root, entrypoint, factory, input_fields, files=None):
+    """Check the record layout independently of whether we can infer a constructor."""
+    _, _, _, _, definitions, canonical, _ = _parse_model_sources(root, files)
+    _require_record_fields(forward_interface((entrypoint, factory), definitions, canonical), input_fields)
+
+
+def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None, input_fields=None) -> dict:
+    """Return a JSON report with an optional inferred ``model`` configuration."""
+    root, files, units, modules, definitions, canonical, local_key = _parse_model_sources(root, files)
     classes = set()
     while True:
         more = {key for key, node in definitions.items() if isinstance(node, ast.ClassDef)
@@ -454,7 +474,11 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
     if effective_model and input_shapes is not None:
         key = effective_model["entrypoint"], effective_model["factory"]
         interface = forward_interface(key, definitions, canonical)
-        if interface and interface["issues"]:
+        if input_fields:
+            _require_record_fields(interface, input_fields)
+            effective_model["input_fields"] = input_fields
+            scaffolding.update(ready=True, model_config=effective_model, forward_interface=interface)
+        elif interface and interface["issues"]:
             error = f"{key[1]}: " + " / ".join(interface["issues"])
             scaffolding.update(ready=False, model_config=None, forward_interface=interface)
             effective_model = None
@@ -469,6 +493,8 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                 names = ", ".join(arg["name"] for arg in interface["required"])
                 error = (f"cannot infer exact FP32 input shapes for {key[0]}:{key[1]} "
                          f"forward({names}). Provide a representative --example-batch or --input-shapes")
+    if input_fields and (not effective_model or effective_model.get("input_fields") != input_fields):
+        raise ValueError(error or "named batch fields cannot bind the selected model")
     scope = (
         'Inferred training model with synthetic inputs at the discovered shapes; host data loading and extension launch logic are not compiled.'
         if (effective_model or {}).get('mode') == 'training'
@@ -1831,7 +1857,7 @@ def config_text(config: dict, *, minimal: bool = False) -> str:
         'loss': 'mse', 'dropout': 'error', 'allow_inplace': False, 'prepare': 'strict',
         'autograd_functions': 'error', 'label_smoothing': 0.0, 'optimizer_fusion': False,
     }
-    fields = ['entrypoint', 'factory', 'input_shapes', 'math', 'mode', 'seed', 'steps',
+    fields = ['entrypoint', 'factory', 'input_shapes', 'input_fields', 'math', 'mode', 'seed', 'steps',
               'learning_rate', 'rtol', 'atol', 'storage_views', 'reuse_storage', 'tensor_packing',
               'execution', 'sass_listings', 'gpu', 'budget', 'build_backend']
     lines = ['# Inferred by OpenAssembler; source files were not modified.', '[model]']

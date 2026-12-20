@@ -22,7 +22,15 @@ def _record_fields(definitions, canonical):
             fields = {s.target.id for s in node.body
                       if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)}
             if fields:
-                yield name, fields
+                tensor_fields = set()
+                if (not node.bases and not node.keywords and len(node.decorator_list) == 1
+                        and all(isinstance(s, ast.AnnAssign) or
+                                isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                                for s in node.body)):
+                    tensor_fields = {s.target.id for s in node.body if isinstance(s, ast.AnnAssign)
+                                     and isinstance(s.target, ast.Name) and s.value is None
+                                     and canonical(rel, s.annotation) == "torch.Tensor"}
+                yield name, fields, tensor_fields
 
 
 def forward_interface(key, definitions, canonical):
@@ -55,15 +63,29 @@ def forward_interface(key, definitions, canonical):
             reads = {n.attr for n in ast.walk(forward)
                      if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                      and n.value.id == arg.arg and isinstance(n.ctx, ast.Load)}
-            matches = [(record, sorted(fields & reads)) for record, fields in records
+            matches = [(record, fields, tensor_fields) for record, fields, tensor_fields in records
                        if record == kind or (not kind and len(reads) >= 2 and reads <= fields)]
             if len(matches) == 1:
-                item["container"], item["fields"] = matches[0]
+                record, fields, tensor_fields = matches[0]
+                item["container"], item["fields"] = record, sorted(fields & reads)
+                # A name-based projection preserves the call only when every
+                # occurrence is a plain field read. Reject passing the record,
+                # calling methods, mutation, destructuring and dynamic lookup.
+                refs = {n for n in ast.walk(forward) if isinstance(n, ast.Name) and n.id == arg.arg}
+                attrs = {n.value for n in ast.walk(forward) if isinstance(n, ast.Attribute)
+                         and isinstance(n.ctx, ast.Load) and n.value in refs}
+                if (len(required) == 1 and arg in positional and not args.vararg and not args.kwarg
+                        and 0 < len(reads) <= 64 and reads <= tensor_fields and refs == attrs
+                        and all(f.isascii() and f[0].isalpha() and len(f) <= 64 for f in reads)):
+                    result["input_fields"] = sorted(reads)
         if "container" in item:
             fields = f" ({', '.join(item['fields'])})" if item.get("fields") else ""
+            requirement = "Native capture requires positional tensors with fixed shapes"
+            if result.get("input_fields"):
+                requirement = ("Supply --example-batch with named arrays " +
+                               ", ".join("batch." + f for f in result["input_fields"]))
             result["issues"].append(
-                f"{rel}:{arg.lineno}: forward argument {arg.arg!r} uses {item['container']}{fields}. "
-                "Native capture requires positional tensors with fixed shapes"
+                f"{rel}:{arg.lineno}: forward argument {arg.arg!r} uses {item['container']}{fields}. {requirement}"
             )
         result["required"].append(item)
     return result

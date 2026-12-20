@@ -1,4 +1,4 @@
-"""Read positional model inputs and optional training targets from NumPy archives."""
+"""Read positional or named-record model inputs and optional training targets from NumPy archives."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 class ExampleBatch:
     inputs: tuple[ndarray, ...]
     target: ndarray | None
+    fields: tuple[str, ...] = ()
 
     @property
     def shapes(self) -> list[list[int]]:
@@ -70,9 +71,14 @@ def load_batches(archives: list[bytes]) -> list[ExampleBatch]:
                 names = {item.filename for item in members}
                 inputs = [name for name in names if re.fullmatch(r"input_(0|[1-9][0-9]*)\.npy", name)]
                 ordered = [f"input_{i}.npy" for i in range(len(inputs))]
-                if (not ordered or set(ordered) != set(inputs) or len(names) != len(members)
-                        or names - set(inputs) - {"target.npy"}):
-                    raise ValueError("expected consecutive input_0, input_1, ... arrays and an optional target")
+                fields = tuple(sorted(name[6:-4] for name in names
+                                      if re.fullmatch(r"batch\.[A-Za-z][A-Za-z_0-9]{0,63}\.npy", name)))
+                if fields:
+                    ordered = [f"batch.{field}.npy" for field in fields]
+                if (not ordered or len(names) != len(members) or len(fields) > 64
+                        or names - set(ordered) - {"target.npy"}):
+                    raise ValueError("expected consecutive input_0, input_1, ... arrays or named batch.FIELD arrays "
+                                     "and an optional target")
 
                 def array(name: str, *, is_target: bool = False):
                     with archive.open(name) as stream:
@@ -99,9 +105,11 @@ def load_batches(archives: list[bytes]) -> list[ExampleBatch]:
                     return np.asarray(value, order="C")
 
                 target = array("target.npy", is_target=True) if "target.npy" in names else None
-                batch = ExampleBatch(tuple(array(name) for name in ordered), target)
+                batch = ExampleBatch(tuple(array(name) for name in ordered), target, fields)
         except (ValueError, EOFError, zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
             raise ValueError(f"example batch {index}: {exc}") from None
+        if batches and batch.fields != batches[0].fields:
+            raise ValueError(f"example batch {index}: every batch must use the same input fields")
         if batches and (batch.shapes != batches[0].shapes or batch.dtypes != batches[0].dtypes):
             raise ValueError(f"example batch {index}: every batch must use the same input shapes and dtypes")
         if batches and ((batch.target is None) != (batches[0].target is None)):
