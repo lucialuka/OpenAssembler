@@ -10,6 +10,7 @@ import base64
 import hashlib
 import importlib.util
 import importlib
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -18,7 +19,8 @@ import time
 import traceback
 from contextlib import contextmanager
 
-from openassembler.torchfront.archive import pack, unpack
+from openassembler.torchfront.archive import unpack
+from .artifact_archive import pack_artifacts, unpack_artifacts, write_artifacts
 from .precision import MATRIX_OPERANDS
 
 
@@ -120,10 +122,19 @@ def _model(root: Path, config: dict):
                     buf.data = buf.data.detach().to(device='cpu').contiguous()
     if any(p.device.type != 'cpu' or p.dtype != torch.float32 for p in model.parameters()):
         raise ValueError('model factory must create FP32 CPU parameters; GPU initialization is outside capture')
+    method = config.get('forward_method', 'forward')
+    if method != 'forward':
+        if (not isinstance(method, str) or not method.isidentifier() or method.startswith('_')
+                or not inspect.isfunction(inspect.getattr_static(type(model), method, None))):
+            raise ValueError(f"selected entrypoint {method!r} must be a public instance method")
     if config.get('input_fields'):
         from .record_inputs import bind_record
-        model = bind_record(model, config['input_fields'])
+        model = bind_record(model, config['input_fields'], method)
     return model.train(config['mode'] == 'training')
+
+
+def _capture_method(config):
+    return 'forward' if config.get('input_fields') else config.get('forward_method', 'forward')
 
 
 def _custom_op_checks(plan: dict, runtime, config: dict) -> list:
@@ -387,6 +398,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
             source_root = output / '_verification_source'
             unpack((output / 'model-source.zip').read_bytes(), source_root)
         reference = _model(source_root, config)
+        method = _capture_method(config)
+        eager_forward = reference if method == 'forward' else getattr(reference, method)
         # Build always snapshots the factory's actual weights. Restore them for
         # replay rather than assuming random initialization remains equivalent.
         saved = json.loads((output / 'weights.json').read_text())
@@ -456,7 +469,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                         expected_values = [expected_outputs[name] for name in plan['outputs']]
                 else:
                     with _cpu_capture():
-                        expected = reference(*cpu)
+                        expected = eager_forward(*cpu)
                     from openassembler.modelfront.graph import flatten_outputs
                     expected_outputs = flatten_outputs(plan, expected)
                     expected_values = [expected_outputs[name] for name in plan['outputs']]
@@ -711,7 +724,7 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
             runtime.close()
 
 
-def process(request: dict) -> dict:
+def process(request: dict, *, artifact_output: Path | None = None) -> dict:
     active_stage: tuple[str, str, float] | None = None
 
     def emit(stage_id: str, label: str, state: str = 'running', *,
@@ -743,6 +756,7 @@ def process(request: dict) -> dict:
                     model, example_inputs,
                     math_mode=config.get('math', 'fp32'), source_root=source, seed=config.get('seed', 7),
                     output_key=config.get('output_key'), output_index=config.get('output_index'),
+                    forward_method=_capture_method(config),
                     allow_inplace=config.get('allow_inplace', False), dropout=config.get('dropout', 'error'),
                     autograd_functions=config.get('autograd_functions', 'error'),
                     optimizer_name=config.get('optimizer_policy', {'name': 'sgd'})['name'],
@@ -755,6 +769,7 @@ def process(request: dict) -> dict:
                             math_mode=config.get('math', 'fp32'), source_root=source,
                             seed=config.get('seed', 7),
                             output_key=config.get('output_key'), output_index=config.get('output_index'),
+                            forward_method=_capture_method(config),
                             allow_inplace=config.get('allow_inplace', False),
                             dropout=config.get('dropout', 'error'),
                         )
@@ -824,6 +839,7 @@ def process(request: dict) -> dict:
                         seed=config.get('seed', 7),
                         output_key=config.get('output_key'),
                         output_index=config.get('output_index'),
+                        forward_method=_capture_method(config),
                     )
                 capture_ms = (time.perf_counter()-started)*1000
                 _check_training_contract(plan, config)
@@ -931,14 +947,18 @@ def process(request: dict) -> dict:
                 emit('package', 'Packaging model bundle & build report', 'running')
                 pkg_started = time.perf_counter()
                 (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))
-                files = {p.relative_to(output).as_posix(): p.read_bytes() for p in output.rglob('*')
+                files = {p.relative_to(output).as_posix(): p for p in output.rglob('*')
                          if p.is_file() and p.name != 'writer.lock'}
-                packed = base64.b64encode(pack(files)).decode()
+                if artifact_output is None:
+                    payload = {"artifacts": base64.b64encode(
+                        pack_artifacts({name: path.read_bytes() for name, path in files.items()})).decode()}
+                else:
+                    payload = {"artifact_transfer": write_artifacts(files, artifact_output)}
                 emit('package', 'Packaging model bundle & build report', 'done',
                      detail=f'{len(files)} artifact(s)', ms=(time.perf_counter()-pkg_started)*1000)
-                return {'artifacts': packed, 'report': report}
+                return {**payload, 'report': report}
             if request['action'] == 'run':
-                unpack(base64.b64decode(request['artifacts'], validate=True), output)
+                unpack_artifacts(base64.b64decode(request['artifacts'], validate=True), output)
                 return {'report': _run(output, config, bool(request.get('verify')), batches=batches)}
             raise ValueError('unknown native model request')
     except Exception as exc:
@@ -956,12 +976,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--request', type=Path, required=True)
     parser.add_argument('--result', type=Path, required=True)
+    parser.add_argument('--artifact-output', type=Path)
     args = parser.parse_args()
     wrapper = Path(__file__).resolve().parents[2] / 'env/cuda.sh'
     request = json.loads(args.request.read_text())
     if request['action'] != 'preflight' and wrapper.is_file():
         wrapper.chmod(wrapper.stat().st_mode | 0o100)
-    args.result.write_text(json.dumps(process(request), allow_nan=False))
+    args.result.write_text(json.dumps(process(request, artifact_output=args.artifact_output), allow_nan=False))
 
 
 if __name__ == '__main__':

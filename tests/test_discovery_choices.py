@@ -97,7 +97,6 @@ def test_no_raw_fx_feedback_or_repeating_failed_options(tmp_path, monkeypatch):
 @pytest.mark.parametrize("case,model,reason", [
     (6, "HybridMambaMoELM", "estimated model size"),
     (7, "BEVFusionNet", "points"),
-    (9, "JointAudioVisualFlowModel", "forward_flow"),
     (10, "HybridFNOMeshNet3D", "missing_shape_evidence"),
 ])
 def test_complex_repositories_stop_before_http_or_fx(case, model, reason, mode, monkeypatch):
@@ -138,3 +137,15 @@ def test_dry_run_never_asks_for_nemotron_credentials(command, tmp_path, monkeypa
     monkeypatch.setattr(discovery_assistant, "resolve_nvidia_api_key", lambda *_: pytest.fail("no network"))
     assert main([command, str(tmp_path), "--dry-run", "--discovery-assistant", "nemotron"]) == 1
     assert not (tmp_path / "openassembler.toml").exists()
+
+
+def test_alternate_method_requires_public_symbol(tmp_path):
+    (tmp_path / "net.py").write_text("class Net:\n    def forward_data(self, x): return x\n")
+    draft = {"entrypoint": "net.py", "factory": "Net", "input_shapes": [[2, 3]]}
+    for method in ("__init__", "other", "forward_missing", ["forward_data"]):
+        ok, err, _ = discovery_harness.validate_gate1_static_security(
+            dict(draft, forward_method=method), tmp_path, {"net.py"})
+        assert not ok and "forward method" in err
+    ok, _, cfg = discovery_harness.validate_gate1_static_security(
+        dict(draft, forward_method="forward_data"), tmp_path, {"net.py"})
+    assert ok and cfg["forward_method"] == "forward_data"

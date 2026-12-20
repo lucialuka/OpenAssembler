@@ -107,6 +107,7 @@ build_backend = "modal"
 |---|---|---|
 | `entrypoint` | required (unless discovered) | Python file in the repository, relative to repo root |
 | `factory` | `create_model` (or discovered) | Top-level class or function returning a CPU FP32 `nn.Module` |
+| `forward_method` | `forward` | Public instance method used for CPU capture and verification. A static, typed inference helper can establish a `forward_*` method. |
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
@@ -377,6 +378,13 @@ repo/output/
   inferred-openassembler.toml  auto-discovered or assisted contract
   model-discovery.json         static discovery output & assisted provenance
 ```
+
+The native artifact archive accepts up to 1,280 MiB of expanded files. Source and
+example-batch archive limits remain 256 MiB. The archive stores raw weight files
+without ZIP compression. Modal builds return the artifact ZIP in 8 MiB chunks
+and check the total size and SHA-256 before publishing. Subsequent validation
+still checks the individual artifact manifest, plan, ledger and weight files.
+
 
 Keep the full output directory for `run`.
 

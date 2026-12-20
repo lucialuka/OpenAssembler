@@ -67,8 +67,9 @@ of how a candidate was selected.
 1. **Identify the model locally.** The AST pass records all candidates. When an independent
    model exists, implicit selection excludes loss modules and composed children. For a unique
    unresolved class, `scaffolding.forward_interface` records required arguments and source lines.
-   A required list, a batch dataclass without bound fields or a missing `forward` with only
-   `forward_*` methods is reported before a hosted call. Explicit entrypoints still select individual classes.
+   A required list or a batch dataclass without bound fields is reported before a hosted call.
+   When a class exposes only `forward_*` methods, the compiler checks whether an inference
+   helper establishes a complete method binding. Explicit entrypoints still select individual classes.
 2. **Build candidate contracts locally.** The context compiler resolves constructors, nested
    configuration, typed calls, training settings and custom kernels. It keeps those values on
    the client. For indirect calls such as `evaluate(Net, samples, mask)`, it records the ordered
@@ -164,7 +165,7 @@ does not compile the surrounding Python application or validate training.
 | 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
 | 07 | Required per-example point lists and dynamic scatter |
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
-| 09 | The application exposes `forward_flow` without `forward` |
+| 09 | The original audit stopped on the missing `forward`. The [method profile](#selecting-an-observed-forward-method) now passes CPU preflight. |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
 | 11–17 | Batch records still need exact dimensions and types. Cases 11–13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
 
@@ -219,6 +220,23 @@ In one fresh-cache Modal A100-SXM4-40GB run, hybrid discovery took 3.47 seconds 
 difference below 7.16 × 10⁻⁷ at `atol=1e-5`, `rtol=1e-4`. Total time was 180.2 seconds,
 including 88.8 seconds compiling and verifying the independent CUDA file.
 The input profile is static. Other lengths and trained checkpoints remain untested.
+
+### Selecting an observed forward method
+
+For a typed inference helper, the static shape pass can follow one nested helper
+call, including captured tensor arguments and finite scalar defaults. It can use
+fixed integer dimensions assigned in the observed constructor, literal integer
+arrays, and concatenation of equal-shaped tensors. For case 09 this binds
+`JointAudioVisualFlowModel.forward_flow` with input shapes
+`[[2,512,1536],[2,150,256],[2],[2]]`. The fourth input is int64 with range
+`[7,257)` for synthetic examples. The constructor keeps all 12 configured blocks.
+CPU FX preflight accepts the observed method without a provider request.
+
+`--forward-method NAME` also selects a public instance method explicitly, with
+`--example-batch` or other shape evidence. The compiled plan fixes optional
+method defaults and accepts only its flat tensor inputs. Its configuration
+preserves the method name for saved-bundle verification. The host integration
+loop and calls to other methods are separate application code.
 
 ### Full forward build with example inputs
 

@@ -33,19 +33,23 @@ def _record_fields(definitions, canonical):
                 yield name, fields, tensor_fields
 
 
-def forward_interface(key, definitions, canonical):
+def forward_interface(key, definitions, canonical, method="forward"):
     """Describe required arguments only. Never turn a list or a record into a tensor."""
     rel, name = key
     cls = definitions.get(key)
     if not isinstance(cls, ast.ClassDef):
         return None
     methods = {s.name: s for s in cls.body if isinstance(s, ast.FunctionDef)}
-    forward = methods.get("forward")
+    forward = methods.get(method)
     result = {"entrypoint": rel, "factory": name, "required": [], "issues": []}
     if forward is None:
+        if method != "forward":
+            result["issues"].append(f"{rel}:{cls.lineno}: no method named {method!r} on {name}")
+            return result
         alternatives = sorted(m for m in methods if m.startswith("forward_"))
         if not alternatives:
             return None  # Possibly inherited.
+        result["alternate_methods"] = alternatives
         result["issues"].append(f"{rel}:{cls.lineno}: missing forward() (found {', '.join(alternatives)})")
         return result
     args = forward.args
@@ -85,7 +89,7 @@ def forward_interface(key, definitions, canonical):
                 requirement = ("Supply --example-batch with named arrays " +
                                ", ".join("batch." + f for f in result["input_fields"]))
             result["issues"].append(
-                f"{rel}:{arg.lineno}: forward argument {arg.arg!r} uses {item['container']}{fields}. {requirement}"
+                f"{rel}:{arg.lineno}: {method} argument {arg.arg!r} uses {item['container']}{fields}. {requirement}"
             )
         result["required"].append(item)
     return result

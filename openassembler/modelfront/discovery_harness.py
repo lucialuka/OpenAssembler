@@ -28,12 +28,12 @@ from .optimizer import optimizer_options
 from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
-HARNESS_VERSION = "3.2"
+HARNESS_VERSION = "3.3"
 ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
     # Core
-    "entrypoint", "factory", "input_shapes", "input_dtypes", "input_ranges", "math", "mode",
+    "entrypoint", "factory", "forward_method", "input_shapes", "input_dtypes", "input_ranges", "math", "mode",
     # Construction
     "factory_args", "factory_kwargs", "factory_config",
     # Training / inference
@@ -201,6 +201,12 @@ def validate_gate1_static_security(
         return False, "could not parse the proposed Python entrypoint", None
     if not any(isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name == symbol for node in tree.body):
         return False, "the proposed factory is missing from the selected Python file", None
+
+    if "forward_method" in cfg:
+        method = cfg["forward_method"]
+        if (not isinstance(method, str) or not method.startswith("forward_") or not method.isidentifier()
+                or not _ast_has_symbol(entry_path, f"{symbol}.{method}")):
+            return False, "the selected forward method must be a discovered forward_* method", None
 
     if input_shapes_hint is not None:
         if cfg.get("input_shapes", input_shapes_hint) != input_shapes_hint:
@@ -400,7 +406,7 @@ def _build_worker_config(cfg: dict) -> dict:
         "autograd_functions": cfg.get("autograd_functions", "error"),
         "label_smoothing": cfg.get("label_smoothing", 0.0),
     }
-    for opt_k in ("factory_config", "ignore_index", "output_key", "output_index", "clip_grad_norm", "lr_schedule", "custom_ops"):
+    for opt_k in ("factory_config", "forward_method", "ignore_index", "output_key", "output_index", "clip_grad_norm", "lr_schedule", "custom_ops"):
         if cfg.get(opt_k) is not None:
             out[opt_k] = cfg[opt_k]
     return out
@@ -1060,7 +1066,9 @@ def discover_with_harness(
     stage_ms: dict[str, float] = {}
 
     interface = (base_report.get("scaffolding") or {}).get("forward_interface") or {}
-    if interface.get("issues") and (not entrypoint or entrypoint == f"{interface['entrypoint']}:{interface['factory']}"):
+    unresolved_interface = (interface.get("issues")
+                            and (not entrypoint or entrypoint == f"{interface['entrypoint']}:{interface['factory']}"))
+    if unresolved_interface and not interface.get("alternate_methods"):
         raise da.AssistError(" / ".join(interface["issues"]), code="unsupported_interface")
 
     # Extract AST repository context
@@ -1071,6 +1079,13 @@ def discover_with_harness(
     inspected_py = set(context["repo_map"]["python"])
     stage_ms["context_ms"] = round((time.perf_counter() - t_ctx) * 1000, 2)
     _stage_done(progress, "discover_context", detail=f"{len(inspected_py)} Python file(s)", ms=stage_ms["context_ms"])
+
+    if unresolved_interface and not any(
+        (row["target_file"], row["target"]) == (interface["entrypoint"], interface["factory"])
+        and row["forward_method"] in interface["alternate_methods"]
+        for row in context["symbols"]["training_signals"]["inference_profiles"]
+    ):
+        raise da.AssistError(" / ".join(interface["issues"]), code="unsupported_interface")
 
     if not inspected_py:
         raise da.AssistError("there are no Python sources for model discovery")

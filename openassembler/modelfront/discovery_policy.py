@@ -933,7 +933,7 @@ def synthesize_candidates(
             shape_strength = 0.90
             evidence.append(f"example_inputs:{matching_ex[0]['file']}:{matching_ex[0]['line']}")
         elif profiles:
-            fields = ("inputs", "factory_args", "factory_kwargs", "factory_config")
+            fields = ("inputs", "forward_method", "factory_args", "factory_kwargs", "factory_config")
             if all(all(row[key] == profiles[0][key] for key in fields) for row in profiles):
                 profile = profiles[0]
                 shapes = [list(t["shape"]) for t in profile["inputs"]]
@@ -954,6 +954,8 @@ def synthesize_candidates(
             "input_shapes": shapes,
             "math": "fp32",
         }
+        if profiles and shapes and profiles[0]["forward_method"] != "forward":
+            model_cfg["forward_method"] = profiles[0]["forward_method"]
         if f_args:
             model_cfg["factory_args"] = f_args
         if f_kwargs:
@@ -997,7 +999,7 @@ def synthesize_candidates(
         non_composed_ratio = (1.0 - (other_top / total_modules)) if is_top else 0.0
 
         built.append({
-            **({"input_profile": {key: profiles[0][key] for key in ("file", "line", "helper")}}
+            **({"input_profile": {key: profiles[0][key] for key in ("file", "line", "helper", "forward_method")}}
                if profiles and shapes else {}),
             "model": model_cfg,
             "evidence": evidence,

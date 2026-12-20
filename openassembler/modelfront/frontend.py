@@ -26,6 +26,7 @@ from openassembler.torchfront.archive import pack, unpack
 from openassembler.ui.progress import PROGRESS_MODES, StageTracker
 from .discovery_harness import ASSIST_MODES
 from .example_batches import ExampleBatch, load_batches, read_archives
+from .artifact_archive import pack_artifacts, unpack_artifacts
 from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
 
 
@@ -133,9 +134,11 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     is_tracker = _is_stage_tracker(progress)
     batch_fields = list(example_batch.fields) if example_batch is not None else []
     input_fields = batch_fields
+    method_hint = (overrides or {}).get('forward_method')
+    method = method_hint or 'forward'
 
     def discover(entry, shapes, *, dtypes=None, explicit_constructor=False):
-        if not input_fields and discovered_report is not None and discovered_report.get('ready'):
+        if method == 'forward' and not input_fields and discovered_report is not None and discovered_report.get('ready'):
             if is_tracker:
                 m = discovered_report.get('model') or {}
                 det = f"{m.get('entrypoint')}:{m.get('factory')}" if m.get('entrypoint') else 'ready'
@@ -152,11 +155,13 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
         else:
             files, _ = project.walk(Path(root).resolve(), (out_dir or Path(root) / 'output').resolve())
         try:
-            if scanned_plan is not None and scanned_plan.model_discovery and entry is None and shapes is None:
+            if (method == 'forward' and scanned_plan is not None and scanned_plan.model_discovery
+                    and entry is None and shapes is None):
                 result = scanned_plan.model_discovery
             else:
                 result = discover_model(root, files, entrypoint=entry, input_shapes=shapes,
-                                        **({"input_fields": input_fields} if input_fields else {}))
+                                        **({"input_fields": input_fields} if input_fields else {}),
+                                        **({"forward_method": method} if method != 'forward' else {}))
         except ValueError as exc:
             if is_tracker:
                 progress.fail('discover', detail=str(exc)[:120], ms=(time.perf_counter() - t_disc) * 1000)
@@ -200,6 +205,9 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 if str(exc) in reason:
                     raise ModelError(reason) from None
                 raise ModelError(f'{reason}. {label} discovery: {exc}') from None
+            if method_hint is not None and result.get('model', {}).get('forward_method', 'forward') != method_hint:
+                raise ModelError(f'assisted discovery found evidence for a different method. '
+                                 f'Supply exact inputs to compile {method_hint!r}.')
             if is_tracker:
                 asst = result.get('assistance') or {}
                 parts = [str(asst.get('provider', discovery_assistant))]
@@ -244,6 +252,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 # invalidates all model-specific settings from the parent.
                 explicit_model = {k: explicit_model[k] for k in ('build_backend', 'host', 'gpu', 'budget')
                                   if k in explicit_model}
+        method_hint = ov.get('forward_method', explicit_model.get('forward_method'))
+        method = method_hint or 'forward'
         if 'input_fields' in explicit_model:
             input_fields = explicit_model['input_fields']
             if example_batch is not None and input_fields != batch_fields:
@@ -259,7 +269,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 entry, _, factory = eff_ep.rpartition(':')
             files = list(scanned_plan.files) if scanned_plan is not None else None
             try:
-                validate_record_fields(root, entry, factory, input_fields, files)
+                validate_record_fields(root, entry, factory, input_fields, files, forward_method=method)
             except ValueError as exc:
                 raise ModelError(str(exc)) from None
             explicit_model['input_fields'] = input_fields
@@ -403,6 +413,12 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
                   learning_rate=model.get('learning_rate', 0.01), rtol=model.get('rtol', 1e-4),
                   atol=model.get('atol', 1e-5), build_backend=kind, build_host=host,
                   gpu=model.get('gpu', 'A100-40GB'), budget=model.get('budget', 900))
+    if 'forward_method' in model:
+        method = model['forward_method']
+        if not isinstance(method, str) or not method.isidentifier() or method.startswith('_'):
+            raise ModelError('model.forward_method must name a public method')
+        if method != 'forward':
+            values['forward_method'] = method
     if 'input_fields' in model:
         fields = model['input_fields']
         if (not isinstance(fields, list) or len(fields) != len(shapes) or len(fields) > 64
@@ -767,6 +783,11 @@ def _request(request: dict, config: dict, *, tracker=None) -> dict:
         result = json.loads(res.read_text())
         if 'error' in result:
             raise ModelError(result['error'])
+        if kind == 'modal' and 'artifact_transfer' in result:
+            artifact_path = res.with_name('artifacts.zip')
+            if not artifact_path.is_file() or artifact_path.stat().st_size != result['artifact_transfer']['bytes']:
+                raise ModelError('the Modal worker returned an incomplete native artifact archive')
+            result['artifact_bytes'] = artifact_path.read_bytes()
         return result
 
 
@@ -946,12 +967,14 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
 
             t_pub = time.perf_counter()
             active_tracker.start('publish', 'Validating & publishing compiled bundle')
-            artifacts = base64.b64decode(result['artifacts'], validate=True)
+            artifacts = result.get('artifact_bytes')
+            if artifacts is None:
+                artifacts = base64.b64decode(result['artifacts'], validate=True)
             # Validate in isolation before publishing. The model artifact tree owns its
             # output directory; unrelated native builds and user files are never retired.
             with tempfile.TemporaryDirectory(prefix='oa-model-publish-') as d:
                 staging = Path(d)
-                unpack(artifacts, staging)
+                unpack_artifacts(artifacts, staging)
                 if not (staging / 'plan.json').is_file() or not (staging / 'native-ledger.json').is_file():
                     active_tracker.fail('publish', detail='incomplete bundle')
                     raise ModelError('worker did not produce a complete native model bundle')
@@ -1052,7 +1075,7 @@ def deployment_files(out_dir: Path, *, verification: bool = False) -> dict[str, 
 def export_model(out_dir: Path, destination: Path, *, verification: bool = False) -> Path:
     """Export a portable OA-only deployment ZIP without reference/toolkit data."""
     destination = Path(destination)
-    project.write_atomic(destination, pack(deployment_files(out_dir, verification=verification)))
+    project.write_atomic(destination, pack_artifacts(deployment_files(out_dir, verification=verification)))
     return destination
 
 
@@ -1096,7 +1119,7 @@ def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | No
         return 0
     files = deployment_files(out_dir, verification=verify)
     result = _request({'action': 'run', 'config': config, 'verify': verify,
-                       'artifacts': base64.b64encode(pack(files)).decode(), **example_request}, config)
+                       'artifacts': base64.b64encode(pack_artifacts(files)).decode(), **example_request}, config)
     report = result['report']
     project.write_atomic(out_dir / 'model-run.json', json.dumps(report, indent=2, allow_nan=False) + '\n')
     _print_report(report, out_dir / 'model-run.json')

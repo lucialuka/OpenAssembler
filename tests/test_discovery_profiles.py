@@ -143,3 +143,43 @@ def test_unchanged_full_inference_profile_validates_without_http():
     assert result["assistance"]["input_profile"]["file"] == "infer.py"
     assert result["assistance"]["provider_rounds"] == 0
     assert result["assistance"]["gates"]["fx_preflight"] == "ok"
+
+
+def test_unchanged_alternate_method_profile_uses_inference_constructor():
+    root = next((Path(__file__).resolve().parents[1] / "testcases").glob("09_*"))
+    base = discover_model(root)
+    assert base["scaffolding"]["forward_interface"]["alternate_methods"] == ["forward_flow"]
+    context = build_repo_context(root, None, base, max_files=0)
+    rank = LocalDiscoveryPolicy().rank(context, base)
+    assert not rank["abstained"]
+    contract = rank["candidates"][0]["model"]
+    assert contract["forward_method"] == "forward_flow"
+    assert contract["input_shapes"] == [[2, 512, 1536], [2, 150, 256], [2], [2]]
+    assert contract["input_dtypes"] == ["f32", "f32", "f32", "i64"]
+    assert contract["input_ranges"][-1] == [7, 257]
+    assert contract["factory_args"][0]["model"]["n_layers"] == 12
+    assert contract["mode"] == "inference"
+
+
+@pytest.mark.parametrize("change", ["", "    width = dynamic_value()\n",
+                                    "    if dynamic_flag: width = 5\n"])
+def test_static_profile_projects_only_proven_constructor_dimensions(tmp_path, change):
+    (tmp_path / "net.py").write_text(
+        "import torch\nclass Net(torch.nn.Module):\n"
+        " def __init__(self, size):\n"
+        "    width = size * 2\n" + change + "    self.width = width\n"
+        " def forward_data(self, x): return x\n")
+    (tmp_path / "driver.py").write_text(
+        "import torch\nfrom net import Net\n"
+        "@torch.inference_mode()\ndef demo(net: Net):\n"
+        "    x = torch.randn(2, net.width)\n"
+        "    def step(values):\n        return net.forward_data(values)\n"
+        "    for i in range(2):\n        y = step(x)\n"
+        "net = Net(7)\ndemo(net)\n")
+    profiles = build_repo_context(tmp_path, None, None, max_files=0)["symbols"]["training_signals"]["inference_profiles"]
+    if change:
+        assert not profiles
+    else:
+        assert len(profiles) == 1
+        assert profiles[0]["inputs"][0]["shape"] == [2, 14]
+        assert profiles[0]["forward_method"] == "forward_data"

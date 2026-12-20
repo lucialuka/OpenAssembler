@@ -126,8 +126,8 @@ def flatten_outputs(plan, actual):
     return result
 
 
-def _build_concrete_args(model, num_inputs):
-    sig = inspect.signature(model.forward)
+def _build_concrete_args(method, num_inputs):
+    sig = inspect.signature(method)
     params = [p for p in sig.parameters.values()
               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)]
     if len(params) <= num_inputs:
@@ -210,6 +210,13 @@ def _make_oa_tracer(torch, example_inputs, root_module):
                 inputs = [self.create_proxy("placeholder", "batch_" + name, (), {}) for name in fields]
                 return root_fn, [self.root, *inputs]
             return super().create_args_for_root(root_fn, is_module, concrete_args)
+
+        def _proxy_placeholder(self, name, concrete_args, signature, fn_for_analysis):
+            # Optional arguments fixed by the compiler never enter the native ABI.
+            # Only real batch inputs receive FX placeholders and shape metadata.
+            if concrete_args and name in concrete_args:
+                return concrete_args[name]
+            return super()._proxy_placeholder(name, concrete_args, signature, fn_for_analysis)
 
         def create_arg(self, value):
             if id(value) in self.scratch_results:
@@ -303,7 +310,7 @@ def _make_oa_tracer(torch, example_inputs, root_module):
 
 def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   allow_inplace=False, dropout="error", seed=7,
-                  output_key=None, output_index=None):
+                  output_key=None, output_index=None, forward_method="forward"):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
     Supported operations include Linear, FP32 convolutions, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
@@ -381,10 +388,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             return original_apply(cls, *args, **kwargs)
         return raw_apply.__get__(None, cls)(*args, **kwargs)
 
-    concrete = _build_concrete_args(captured, len(example_inputs))
+    if forward_method != "forward":
+        if not inspect.isfunction(inspect.getattr_static(type(captured), forward_method, None)):
+            raise ModelGraphError(f"selected entrypoint {forward_method!r} must be a plain instance method")
+    concrete = _build_concrete_args(getattr(captured, forward_method), len(example_inputs))
     try:
         # Never execute shape propagation against the caller's mutable state.
         tracer = _make_oa_tracer(torch, example_inputs, captured)
+        tracer.traced_func_name = forward_method
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
             with capture_scratch(torch, tracer) if allow_inplace else nullcontext():
@@ -2846,7 +2857,7 @@ def preflight_model_graph(
     autograd_functions="error",
     math_mode="fp32",
     optimizer_name="sgd",
-    source_root=None, seed=7, output_key=None, output_index=None,
+    source_root=None, seed=7, output_key=None, output_index=None, forward_method="forward",
 ):
     """Inspect a PyTorch module and return structured compatibility diagnostics without raising on graph issues."""
     import torch
@@ -2884,7 +2895,7 @@ def preflight_model_graph(
             model,
             example_inputs,
             math_mode=math_mode, source_root=source_root, seed=seed,
-            output_key=output_key, output_index=output_index,
+            output_key=output_key, output_index=output_index, forward_method=forward_method,
             allow_inplace=allow_inplace,
             dropout=dropout,
         )

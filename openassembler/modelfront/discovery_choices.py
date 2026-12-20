@@ -91,6 +91,8 @@ def _bindings(candidate, signals, input_shapes):
                 "entrypoint", "factory", "input_shapes", "math", "prepare", "custom_ops", "allow_inplace",
             )}
             cfg["mode"] = "inference"
+            if call["forward_method"] != "forward":
+                cfg["forward_method"] = call["forward_method"]
             for k in ("factory_args", "factory_kwargs", "factory_config"):
                 if call[k]:
                     cfg[k] = call[k]
@@ -122,12 +124,14 @@ def choices(ranked, context, input_shapes, attempted):
             shapes = cfg["input_shapes"]
             if len(shapes) > 8 or any(len(s) > 8 for s in shapes):
                 continue
-            if params and not required <= len(shapes) <= len(params):
+            if not cfg.get("forward_method") and params and not required <= len(shapes) <= len(params):
                 continue
             key = fingerprint(cfg)
             if key in seen:
                 continue
             seen.add(key)
+            if cfg.get("forward_method"):
+                facts["method"] = cfg["forward_method"][:48]
             facts.update(factory=cfg["factory"][:64], forward=[p[:32] for p in params[:8]],
                          shapes=shapes, dtypes=cfg.get("input_dtypes", ["f32"] * len(shapes)))
             for name, layers in mod.get("arg_layers", {}).items():

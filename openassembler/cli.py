@@ -64,6 +64,7 @@ def _model_overrides(a: argparse.Namespace) -> dict:
     elif getattr(a, 'infer', False):
         ov['mode'] = 'inference'
     for attr, key in (
+        ('forward_method', 'forward_method'),
         ('loss', 'loss'),
         ('optimizer', 'optimizer'),
         ('lr', 'learning_rate'),
@@ -1088,6 +1089,8 @@ def _add_compile_args(pc: argparse.ArgumentParser) -> None:
                     help='compile only the selected model graph, skipping standalone repository kernels')
     pc.add_argument('--entrypoint', metavar='FILE:FACTORY', default=None,
                     help='select a Python model factory or class without writing a configuration file')
+    pc.add_argument('--forward-method', metavar='NAME', default=None,
+                    help='capture a public model method instead of forward')
     pc.add_argument('--input-shapes', type=shapes_option, metavar='JSON', default=None,
                     help='exact FP32 model shapes, e.g. \'[[17,8]]\'; overrides configuration/discovery')
     pc.add_argument('--discovery-assistant', choices=ASSISTANTS, default=None,
