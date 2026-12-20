@@ -13,7 +13,9 @@ import math
 import operator
 from pathlib import Path
 
-from .fx_scratch import capture_scratch, index_sum, scratch_zeros, slice_replace
+from .fx_scratch import (
+    capture_scratch, collect_slice_writes, index_sum, scratch_zeros, slice_replace, stack_slice_writes,
+)
 from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
 from .spectral import ComplexValue, transform
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
@@ -218,6 +220,9 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                 return False
             return super().__getattr__("is_cuda")
 
+        def __setitem__(self, key, value):
+            self.tracer.create_proxy("call_function", operator.setitem, (self, key, value), {})
+
     class OAFxTracer(torch.fx.Tracer):
         def __init__(self):
             super().__init__()
@@ -354,7 +359,7 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                             meta = torch.empty(res.shape, dtype=res.dtype, device="meta")
                         elif isinstance(res, (tuple, list)):
                             meta = tuple(torch.empty(r.shape, dtype=r.dtype, device="meta") if isinstance(r, torch.Tensor) else r for r in res)
-                    elif getattr(target, "__module__", "") != "torch.fx._symbolic_trace":
+                    elif target is not operator.setitem and getattr(target, "__module__", "") != "torch.fx._symbolic_trace":
                         ma = self._unwrap_meta(args)
                         mk = self._unwrap_meta(kwargs)
                         with torch.no_grad():
@@ -518,6 +523,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if node.users:
                     continue
             raise ModelGraphError(f"{node.name}: capture requires finite FP32 values outside direct additive SDPA masks")
+    slice_writes = collect_slice_writes(torch, traced.graph, allow_inplace)
     function_ops = {
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
         operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
@@ -579,7 +585,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     spectral_functions = {torch.fft.rfftn, torch.fft.irfftn, torch.view_as_real, torch.view_as_complex,
                           torch.complex, scratch_zeros, slice_replace}
     methods.add("cfloat")
-    shape_ops = {operator.getitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
+    shape_ops = {operator.getitem, operator.setitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
         supported = node.op in ("placeholder", "get_attr", "output")
         if node.op == "call_module":
@@ -609,6 +615,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         # ShapeProp retains the failing node in its error. Its stack_trace now
         # also identifies the user's call site, including call_module nodes.
         raise ModelGraphError(f"CPU model shape propagation failed: {exc}") from exc
+    stack_slice_writes(torch, traced.graph, slice_writes)
     plan = {"schema": 1, "arch": "sm_80", "math": math_mode, "inputs": [], "parameters": [],
             "buffers": {}, "steps": [], "outputs": [],
             "contract": {"backend": "openassembler-native", "device_compute": "OA-emitted SASS only",
@@ -2051,10 +2058,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             keep = resolve(get(3, "keepdim", False))
             if (len(node.args) > 4 or set(node.kwargs) - {"input", "ord", "p", "dim", "keepdim", "dtype", "out"}
                     or node.kwargs.get("out") is not None or node.kwargs.get("dtype") not in (None, torch.float32)
-                    or p not in (2, "fro", None) or type(keep) is not bool or type(dim) is not int
-                    or not 1 <= len(xs) <= 4 or not -len(xs) <= dim < len(xs)):
-                fail(node, "norm requires FP32 Euclidean distance along one static axis of rank 1–4")
-            axis = dim % len(xs)
+                    or p not in (2, "fro", None) or type(keep) is not bool or not 1 <= len(xs) <= 4
+                    or dim is not None and (type(dim) is not int or not -len(xs) <= dim < len(xs))):
+                fail(node, "norm requires FP32 Euclidean length of a rank 1–4 tensor, with no dim or one static axis")
+            if dim is None:
+                x = view([x], fresh("norm_flat", [math.prod(xs)])) if len(xs) > 1 else x
+                axis = 0
+            else:
+                axis = dim % len(xs)
             view([euclidean_length(x, axis)], name)
         elif op == "normalize":
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
@@ -2518,13 +2529,28 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             if op in ("tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs"):
                 emit(op, [x], name)
             elif op == "pow":
-                exponent = constant(get(1, "exponent"), "exponent")
-                if exponent == 1:
-                    emit("copy", [x], name)
-                elif exponent == 2:
-                    emit("mul", [x, x], name)
+                exponent = resolve(get(1, "exponent"))
+                if isinstance(exponent, str) and exponent in plan["buffers"]:
+                    import base64
+
+                    encoded = plan.get("constants", {}).get(x)
+                    if encoded is None or plan["buffers"][exponent]["dtype"] != "f32":
+                        fail(node, "tensor pow exponent requires FP32 and a positive constant base")
+                    base = torch.frombuffer(bytearray(base64.b64decode(encoded)), dtype=torch.float32)
+                    if not bool((base > 0).all()):
+                        fail(node, "tensor pow exponent requires a strictly positive constant base")
+                    log_base = _register_constant(base.log().reshape(plan["buffers"][x]["shape"]),
+                                                  CONSTANT_PREFIX + node.name + "_log_base", node)
+                    scaled = emit("broadcast_mul", [log_base, exponent], fresh("pow_scaled", dims))
+                    emit("exp", [scaled], name)
                 else:
-                    emit("pow", [x], name, {"exponent": exponent})
+                    exponent = scalar(exponent, node)
+                    if exponent == 1:
+                        emit("copy", [x], name)
+                    elif exponent == 2:
+                        emit("mul", [x, x], name)
+                    else:
+                        emit("pow", [x], name, {"exponent": exponent})
             elif op in ("clamp", "clamp_min", "clamp_max", "hardtanh", "relu6"):
                 if op == "clamp":
                     bounds = constant(get(1, "min"), "min"), constant(get(2, "max"), "max")

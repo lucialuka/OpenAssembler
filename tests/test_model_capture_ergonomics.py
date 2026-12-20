@@ -98,6 +98,48 @@ def _check_forward_and_backward(model, *inputs, atol=2e-4, rtol=1e-4, **capture_
     return plan
 
 
+def test_complete_scratch_scan_with_tensor_exponent_and_global_norm():
+    class Scan(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.exponent = nn.Parameter(torch.tensor(-0.2))
+
+        def forward(self, x):
+            state = torch.zeros_like(x[:, 0])
+            result = torch.zeros_like(x)
+            lag = torch.arange(1, x.shape[-1] + 1, device=x.device, dtype=x.dtype)
+            weights = lag.pow(self.exponent)
+            weights = weights / weights.norm().clamp(min=1e-5)
+            for step in reversed(range(x.shape[1])):
+                state = 0.8 * state + x[:, step] * weights
+                result[:, step] = state
+            return result
+
+    batch = torch.linspace(-1, 1, 42).reshape(2, 7, 3)
+    plan = _check_forward_and_backward(Scan(), batch, allow_inplace=True)
+    assert sum(step["kernel"] == "concat" for step in plan["steps"]) == 1
+
+
+@pytest.mark.parametrize("kind, message", [
+    ("input", "fresh torch.zeros_like"),
+    ("early_read", "read before its final assignment"),
+    ("repeat", "cover each index of the axis exactly once"),
+    ("broadcast", "identical slice shape and dtype"),
+])
+def test_invalid_scratch_slice_assignments_are_rejected(kind, message):
+    class Write(nn.Module):
+        def forward(self, x):
+            dest = x if kind == "input" else torch.zeros_like(x)
+            first = x[:, 0]
+            dest[:, 0] = first.sum(dim=-1, keepdim=True) if kind == "broadcast" else first
+            second = dest[:, 0] + 1 if kind == "early_read" else x[:, 1]
+            dest[:, 0 if kind == "repeat" else 1] = second
+            return dest
+
+    with pytest.raises(ModelGraphError, match=message):
+        capture_model(Write(), torch.zeros(2, 2, 3), allow_inplace=True)
+
+
 def test_shape_arithmetic_and_optional_forward_kwargs():
     class CausalSelfAttn(nn.Module):
         def __init__(self, n_embd=16, n_head=4):

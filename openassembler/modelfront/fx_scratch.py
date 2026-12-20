@@ -1,6 +1,7 @@
 """Functional FX capture of proven writes into fresh zero-filled scratch tensors."""
 from __future__ import annotations
 
+import operator
 import weakref
 
 
@@ -19,6 +20,70 @@ def slice_replace(base, replacement, key):
     result = base.clone()
     result[key] = replacement
     return result
+
+
+def collect_slice_writes(torch, graph, enabled):
+    """Prove indexed writes have a fresh destination with no intervening readers."""
+    from .graph import ModelGraphError, _node_error
+
+    writes = [node for node in graph.nodes if node.op == "call_function" and node.target is operator.setitem]
+    if not writes:
+        return {}
+
+    def reject(node, reason):
+        raise ModelGraphError(_node_error(node, reason))
+
+    groups = {}
+    for write in writes:
+        dest, key, value = write.args
+        if (not enabled or not isinstance(dest, torch.fx.Node) or dest.op != "call_function"
+                or dest.target is not torch.zeros_like or len(dest.args) != 1 or dest.kwargs
+                or not isinstance(value, torch.fx.Node) or value is dest):
+            reject(write, "native indexed writes require allow_inplace and fresh torch.zeros_like scratch")
+        key = key if isinstance(key, tuple) else (key,)
+        indices = [(axis, item) for axis, item in enumerate(key) if type(item) is int]
+        if len(indices) != 1 or any(type(item) is not int and item != slice(None) for item in key):
+            reject(write, "scratch assignment must select one fixed index and full slices")
+        axis, index = indices[0]
+        groups.setdefault(dest, []).append((write, axis, index, len(key)))
+
+    positions = {node: i for i, node in enumerate(graph.nodes)}
+    for dest, items in groups.items():
+        last, last_axis, *_ = items[-1]
+        assignments = {write for write, *_ in items}
+        if len(items) > 256 or any(axis != last_axis for _, axis, _, _ in items):
+            reject(last, "scratch writes require one axis and at most 256 assignments")
+        if any(user not in assignments and positions[user] <= positions[last] for user in dest.users):
+            reject(last, "scratch tensor is read before its final assignment")
+    return groups
+
+
+def stack_slice_writes(torch, graph, groups):
+    """Replace complete writes along one axis with a stack of the assigned values."""
+    from .graph import ModelGraphError, _node_error
+
+    for dest, items in groups.items():
+        last, axis, *_ = items[-1]
+        meta = dest.meta["tensor_meta"]
+        if (meta.dtype != torch.float32 or len(meta.shape) > 8 or axis >= len(meta.shape)
+                or any(key_size > len(meta.shape) for _, _, _, key_size in items)):
+            raise ModelGraphError(_node_error(last, "scratch assignment requires an FP32 tensor and a valid axis"))
+        axis_size = meta.shape[axis]
+        indexed = {idx % axis_size: write.args[2] for write, _, idx, _ in items if -axis_size <= idx < axis_size}
+        if len(indexed) != len(items) or len(indexed) != axis_size:
+            raise ModelGraphError(_node_error(last, "scratch assignments must cover each index of the axis exactly once"))
+        slice_shape = (*meta.shape[:axis], *meta.shape[axis + 1:])
+        for write, *_ in items:
+            src_meta = write.args[2].meta.get("tensor_meta")
+            if (not hasattr(src_meta, "shape") or tuple(src_meta.shape) != slice_shape or src_meta.dtype != meta.dtype):
+                raise ModelGraphError(_node_error(write, "scratch assignment requires identical slice shape and dtype"))
+        with graph.inserting_after(last):
+            stack = graph.call_function(torch.stack, ([indexed[i] for i in range(axis_size)],), {"dim": axis})
+            stack.meta = dict(dest.meta)
+        dest.replace_all_uses_with(stack)
+        for write, *_ in items:
+            graph.erase_node(write)
+        graph.erase_node(dest)
 
 
 def capture_scratch(torch, tracer):

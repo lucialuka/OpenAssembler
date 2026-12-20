@@ -175,7 +175,8 @@ does not compile the surrounding Python application or validate training.
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
-| 12–16 | Batch records still need exact dimensions and types. Cases 12, 13 and 16 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 12–15 | Batch records still need exact dimensions and types. Cases 12 and 13 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
 The independent CUDA smoke test uses
@@ -223,9 +224,7 @@ Fixed-shape `torch.randn` stays in the native inference plan as a runtime
 operation. In a separate synthetic A100 model with two `[1, 4099]` draws and a
 scalar draw, all 16 output checks passed across four calls against the eager
 CPU model supplied with the same reference samples. The largest absolute
-difference was `2.21e-6`. Saved-bundle replay also passed all 16 checks. The case
-16 model still needs support for indexed
-writes into a fresh tensor before capture can complete.
+difference was `2.21e-6`. Saved-bundle replay also passed all 16 checks.
 
 ### Discovering a fixed inference profile
 
@@ -445,6 +444,27 @@ also passed its interpreter checks. The complete build took 394.8 seconds
 including 309.6 seconds of artifact transfer. The initialized inference
 graph uses [scalar model state and hyperbolic operators](../reference/MODELS.md).
 The streaming application and checkpoint data remain outside this build.
+
+### Full build with static scans and runtime randomness
+
+Case 16’s configured `HierarchicalLOBStochasticController` compiled with the
+original 128-step input scan and 16-step stochastic rollout. Two synthetic
+archives supplied `batch.event_dt_ms` and `batch.event_types` at `[1, 128]`,
+`batch.init_inventory` at `[1]`, `batch.lob_state` at `[1, 128, 20, 4]`, and
+`batch.signed_vol` at `[1, 128]`. Event types used int64 values from `[0, 6)`.
+The other fields used FP32. The external contract used the checked-in YAML
+constructor configuration and set `allow_inplace = true` and
+`cpu_device_branches = true` for the original CPU reference branches. The
+bundle includes the repository’s separately compiled CUDA source.
+
+The compiler proved that the scan’s indexed assignments covered one full axis
+of fresh scratch before the first read. It emitted a stack and kept normal
+draws in the runtime plan. No provider request was made. The 2,243-step plan
+passed 15/15 output checks across three iterations on a Modal A100-SXM4-40GB.
+The maximum absolute error was `1.79e-7`. Both standalone CUDA kernels passed
+their generic checks. The build took 192.0 seconds, including 145.9 seconds for
+native assembly and 2.08 seconds to transfer 4.0 MiB. All 97 artifact hashes
+matched. The verification used initialized weights and synthetic inputs.
 
 ### Complex64 inference with named batches
 
