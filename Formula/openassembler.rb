@@ -1,10 +1,10 @@
 class Openassembler < Formula
   desc "Python/CUDA C/C++/PTX to NVIDIA SASS and CUDA binary compiler"
   homepage "https://github.com/lucialuka/OpenAssembler"
-  url "https://github.com/lucialuka/OpenAssembler/archive/f108239193fbdf37dfe818ab8df0a0fae52fbd13.tar.gz"
-  sha256 "d12b09d3e6cb8f7d7976d34155a9f044df64b9c3eb63ebd4e4ca9568462375a7"
+  url "https://github.com/lucialuka/OpenAssembler/archive/7300aa306b455b11fdc4af19772b9a0c26dea6e0.tar.gz"
+  sha256 "3adcc2da844e16aaaabb08a44b9c4fda8190a0bbe215872f7829ef86ccfde97e"
   version "1.0.0"
-  revision 57
+  revision 58
   license "Apache-2.0"
 
   # OpenAssembler's compiler and emulator use only the Python standard library.
