@@ -740,11 +740,13 @@ def _request(request: dict, config: dict, *, tracker=None) -> dict:
                            '--request', str(req), '--result', str(res)]
             else:
                 raise ModelError(f'unsupported model transport {kind}')
-            env = dict(os.environ)
-            env.pop('NVIDIA_API_KEY', None)
-            env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
             if request['action'] == 'preflight':
-                env['PYTHONDONTWRITEBYTECODE'] = '1'
+                from .discovery_harness import preflight_environment
+                env = preflight_environment()
+            else:
+                env = dict(os.environ)
+                env.pop('NVIDIA_API_KEY', None)
+                env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2]) + os.pathsep + env.get('PYTHONPATH', '')
             if kind == 'modal' and request.get('source_root'):
                 from .requirements import model_requirements
                 extra = model_requirements(Path(request['source_root']), config['entrypoint'],

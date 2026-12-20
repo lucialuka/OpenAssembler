@@ -497,6 +497,23 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
                 names = ", ".join(arg["name"] for arg in interface["required"])
                 error = (f"cannot infer exact FP32 input shapes for {key[0]}:{key[1]} "
                          f"forward({names}). Provide a representative --example-batch or --input-shapes")
+    input_profile = None
+    if (effective_model is None and input_shapes is None and not input_fields and not unique
+            and not constructor_error and not entrypoint and forward_method == "forward"
+            and any(isinstance(node, ast.FunctionDef) and any(
+                isinstance(decorator, ast.Call) and canonical(rel, decorator.func) == "torch.inference_mode"
+                for decorator in node.decorator_list) for (rel, _), node in definitions.items())):
+        from .discovery_profiles import static_inference_contract
+
+        selected_profile = static_inference_contract(root, files, roots)
+        if selected_profile:
+            effective_model, input_profile = selected_profile
+            error = None
+            scaffolding.update(ready=True, model_config=effective_model, input_profile=input_profile,
+                               mode=effective_model["mode"], entrypoint=effective_model["entrypoint"],
+                               factory=effective_model["factory"], input_shapes=effective_model["input_shapes"],
+                               input_dtypes=effective_model.get("input_dtypes", []),
+                               input_ranges=effective_model.get("input_ranges", []))
     if input_fields and (not effective_model or effective_model.get("input_fields") != input_fields):
         raise ValueError(error or "named batch fields cannot bind the selected model")
     if effective_model and forward_method != "forward":
@@ -504,10 +521,11 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
     scope = (
         'Inferred training model with synthetic inputs at the discovered shapes; host data loading and extension launch logic are not compiled.'
         if (effective_model or {}).get('mode') == 'training'
-        else 'Forward inference with synthetic FP32 inputs at the discovered shapes; host training loops, losses, optimizers and extension launch logic are not compiled.'
+        else 'Forward inference with typed synthetic inputs at the discovered shapes; host training loops, losses, optimizers and extension launch logic are not compiled.'
     )
     return {'schema': 1, 'ready': effective_model is not None, 'model': effective_model, 'candidates': defaults,
             'observations': list(unique.values()), 'error': error,
+            **({'input_profile': input_profile} if input_profile else {}),
             'scaffolding': scaffolding,
             'scope': scope}
 

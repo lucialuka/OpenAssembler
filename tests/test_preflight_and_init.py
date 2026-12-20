@@ -576,10 +576,8 @@ def main(net):
     warnings = "\n".join(pf["warnings"])
     info = "\n".join(pf["info"])
 
-    assert "torch.nn.Conv3d" in blockers
-    assert "torch.fft.rfftn" in blockers
-    assert "torch.cdist" in blockers
-    assert "index_add_" in blockers
+    for operation in ("torch.nn.Conv3d", "torch.fft.rfftn", "torch.cdist", "index_add_"):
+        assert operation in warnings and operation not in blockers
     assert "defines forward_flow without a forward() method" in blockers
     assert "losses/geom_loss.py" in host_notices
     assert "train.py" in host_notices

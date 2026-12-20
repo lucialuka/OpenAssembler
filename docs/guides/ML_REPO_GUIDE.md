@@ -126,7 +126,10 @@ An `--example-batch` supplies exact shapes and dtypes for positional tensors or 
 named tensor record. Variable-length lists and classes without `forward` still need
 a supported entrypoint. Explicit CLI flags, `openassembler.toml` keys, and
 `--example-batch` archives always take precedence. Use `--model-config FILE.toml`
-to reuse a complete inferred contract from outside the checkout. See
+to reuse a complete inferred contract from outside the checkout. A fixed dataset
+can provide a static input profile when a typed inference helper consumes
+the synthetic tensor fields and the call sites agree. Run `inspect --preflight`
+to see the selected method and the CPU capture result. See
 [DISCOVERY_HARNESS.md](DISCOVERY_HARNESS.md) for architecture and G55/Ollama/repo-audit metrics.
 
 ---

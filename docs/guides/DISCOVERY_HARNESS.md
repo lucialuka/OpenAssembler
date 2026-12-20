@@ -72,8 +72,9 @@ of how a candidate was selected.
    helper establishes a complete method binding. Explicit entrypoints still select individual classes.
 2. **Build candidate contracts locally.** The context compiler resolves constructors, nested
    configuration, typed calls, training settings and custom kernels. It keeps those values on
-   the client. For indirect calls such as `evaluate(Net, samples, mask)`, it records the ordered
-   tensor group as a possible binding. The local policy uses 20 features. It abstains below
+   the client. A unique typed inference profile can bind the default compile directly.
+   Indirect calls such as `evaluate(Net, samples, mask)` contribute possible bindings.
+   The local scoring policy uses 20 features for unresolved cases. It abstains below
    confidence 0.62 or margin 0.12 and on missing shapes or unsupported while loops.
 3. **Ask one bounded question when needed.** For hosted discovery the client offers at most
    eight distinct, statically valid bindings. The user message is capped at 4,096 ASCII bytes
@@ -158,10 +159,11 @@ A [read-only audit](../../compiler_exp/discovery_harness/bindings-audit.json) ra
 and hybrid paths on cases 06–17. Reproduce with
 `python compiler_exp/discovery_harness/audit_bindings.py testcases`. The callback
 records requests and would abstain. All 12 cases identified the primary class and made
-zero provider requests. Cases 08 and 09 passed CPU preflight. Ten stopped earlier.
+zero provider requests. Discovery took 49–92 ms per repository. Cases 08, 09 and 10
+resolved a static inference contract. The other nine stopped during discovery.
 
 A separate CLI run with the same unchanged checkouts, default repository scope and
-no shape, entrypoint, mode or batch hints completed **2/12** full inference builds.
+no shape, entrypoint, mode or batch hints completed **3/12** full inference builds.
 These results cover the primary model's forward and separate native sources. A build
 does not compile the surrounding Python application or validate training.
 
@@ -171,7 +173,7 @@ does not compile the surrounding Python application or validate training.
 | 07 | Required per-example point lists and dynamic scatter |
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
-| 10 | [Full inference build with supplied positional batches](#full-build-with-3d-spectral-layers) |
+| 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–17 | Batch records still need exact dimensions and types. Cases 12, 13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
 
@@ -261,13 +263,47 @@ method defaults and accepts only its flat tensor inputs. Its configuration
 preserves the method name for saved-bundle verification. The host integration
 loop and calls to other methods are separate application code.
 
+### Discovering inputs from a fixed dataset
+
+The static compiler can bind a repository-local, imported `Dataset` constructor
+from the caller’s literal and configuration arguments. The shape pass follows
+a fixed sample index, checked tensor-producing expressions, named dictionary
+fields, and the caller’s batch dimension and device-only conversions. An
+explicit synthetic branch can supply a profile for a dataset that also has a
+file-backed path. Discovery does not import the dataset or read the sample
+files. File-backed shapes can be provided with `--example-batch`. A public
+method such as `step_once` is eligible when its tensor interface and an
+observed inference call are both available.
+
+Case 10’s default configuration yields FP32 shapes
+`[1,5,32,32,32]`, `[1,1]` and `[1,256,3]`, with int64
+`[1,2,2048]` edge indices in `[0,256)`. The static compiler resolves
+one contract before any assisted ranking. Competing observed profiles can
+still use the bounded assistant. To reproduce the fixed-shape build, run
+
+```bash
+python -m openassembler compile testcases/10_pino_fluid_surrogate \
+  --backend modal --verify --build-budget 1200 --out-dir /tmp/oa-auto-10
+```
+
+The verification run used the same contract with hybrid discovery enabled.
+Cold CPU preflight took 3.92 seconds, with zero provider calls. The verified
+full build reused that contract. It lowered the unchanged `step_once` method
+to 1,772 steps and passed all 3 A100 model comparisons with maximum absolute
+difference 8.35 × 10⁻⁷ at `atol=1e-5` and `rtol=1e-4`. The standalone
+CUDA source passed as well, and 113 published artifact hashes were verified.
+The build took 532.3 seconds, including 453.9 seconds of artifact transfer.
+A separate default `inspect --preflight` selected the same method, constructor,
+typed inputs and mutation policy. The compiled method computes one step of
+the original model. The Python rollout, dataset I/O and training remain outside
+the compiled graph.
+
 ### Full build with 3D spectral layers
 
 Case 10’s unchanged `HybridFNOMeshNet3D` compiled with all four configured
 Fourier blocks. Two external archives supplied the FP32 field, Reynolds
 number and mesh positions, and the int64 edge list. Discovery resolved the
-primary class and constructor in 0.03 seconds without a provider call. The
-no-hint probe still needs an exact tensor contract at the dataset boundary.
+primary class and constructor in 0.03 seconds without a provider call.
 
 ```bash
 python - <<'PY'

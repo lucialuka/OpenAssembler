@@ -28,7 +28,7 @@ from .optimizer import optimizer_options
 from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
-HARNESS_VERSION = "3.3"
+HARNESS_VERSION = "3.4"
 ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
@@ -166,6 +166,7 @@ def validate_gate1_static_security(
     entrypoint_hint: str | None = None,
     input_shapes_hint: list[list[int]] | None = None,
     input_dtypes_hint: list[str] | None = None,
+    observed_methods: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> tuple[bool, str | None, dict | None]:
     """Gate 1: Strict allowlist, path containment, AST symbol existence, and hint consistency."""
     if proposal is None:
@@ -204,9 +205,10 @@ def validate_gate1_static_security(
 
     if "forward_method" in cfg:
         method = cfg["forward_method"]
-        if (not isinstance(method, str) or not method.startswith("forward_") or not method.isidentifier()
+        if (not isinstance(method, str) or method.startswith("_") or not method.isidentifier()
+                or not (method.startswith("forward_") or (name, symbol, method) in observed_methods)
                 or not _ast_has_symbol(entry_path, f"{symbol}.{method}")):
-            return False, "the selected forward method must be a discovered forward_* method", None
+            return False, "the selected forward method must be a discovered public tensor method", None
 
     if input_shapes_hint is not None:
         if cfg.get("input_shapes", input_shapes_hint) != input_shapes_hint:
@@ -604,19 +606,28 @@ def _memory_guard(cfg: dict) -> dict | None:
     return None
 
 
+def preflight_environment() -> dict[str, str]:
+    """Pass interpreter and toolchain settings into the CPU preflight process."""
+    allowed = (
+        "PATH", "PYTHONPATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR",
+        "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+        "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+        "CUDA_HOME", "CUDA_PATH", "OPENASSEMBLER_CUDA_HOME",
+        "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+    )
+    env = {key: os.environ[key] for key in allowed if key in os.environ}
+    root = str(Path(__file__).resolve().parents[2])
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (root, env.get("PYTHONPATH"))))
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
 def run_local_fx_preflight(root: Path, cfg: dict, *, timeout: float = 30.0) -> dict:
     """Gate 3: Run CPU FX preflight inside a fresh isolated Python subprocess."""
     if blocked := _memory_guard(cfg):
         return blocked
     worker_cfg = _build_worker_config(cfg)
     payload = json.dumps({"source_root": str(Path(root).resolve()), "config": worker_cfg})
-    env = dict(os.environ)
-    env.pop("NVIDIA_API_KEY", None)
-    env.pop("OPENASSEMBLER_ENV_FILE", None)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    repo_root = str(Path(__file__).resolve().parents[2])
-    existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
     try:
         proc = subprocess.run(
             [sys.executable, "-c", _PREFLIGHT_SUBPROC_CODE],
@@ -624,7 +635,7 @@ def run_local_fx_preflight(root: Path, cfg: dict, *, timeout: float = 30.0) -> d
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=env,
+            env=preflight_environment(),
         )
     except subprocess.TimeoutExpired:
         return {"status": "timeout", "ok": False, "errors": [f"local CPU FX preflight timed out after {timeout:.0f}s"], "warnings": [], "detected": {}}
@@ -919,11 +930,13 @@ def _verify_through_gates(
 ) -> tuple[bool, dict | None, str | None, dict, list[str], dict | None]:
     gates: dict[str, str] = {"static_security": "pending", "config_schema": "pending", "fx_preflight": "skipped"}
     repairs: list[str] = []
+    profiles = (context or {}).get("symbols", {}).get("training_signals", {}).get("inference_profiles", ())
+    observed_methods = frozenset((p["target_file"], p["target"], p["forward_method"]) for p in profiles)
 
     ok1, err1, cfg = validate_gate1_static_security(
         proposal, root, inspected_py,
         entrypoint_hint=entrypoint_hint, input_shapes_hint=input_shapes_hint,
-        input_dtypes_hint=input_dtypes_hint,
+        input_dtypes_hint=input_dtypes_hint, observed_methods=observed_methods,
     )
     if not ok1 or cfg is None:
         gates["static_security"] = "failed"
@@ -957,7 +970,7 @@ def _verify_through_gates(
         ok1r, err1r, cfg_r = validate_gate1_static_security(
             repaired_cfg, root, inspected_py,
             entrypoint_hint=entrypoint_hint, input_shapes_hint=input_shapes_hint,
-            input_dtypes_hint=input_dtypes_hint,
+            input_dtypes_hint=input_dtypes_hint, observed_methods=observed_methods,
         )
         ok2r, err2r = validate_gate2_config(cfg_r) if (ok1r and cfg_r is not None) else (False, err1r)
         if not (ok1r and ok2r and cfg_r is not None):

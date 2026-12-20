@@ -161,6 +161,68 @@ def test_unchanged_alternate_method_profile_uses_inference_constructor():
     assert contract["mode"] == "inference"
 
 
+def test_unchanged_synthetic_dataset_profile_passes_cpu_fx_without_http():
+    pytest.importorskip("torch")
+    root = next((Path(__file__).resolve().parents[1] / "testcases").glob("10_*"))
+    deterministic = discover_model(root)
+    assert deterministic["ready"] and deterministic["input_profile"]["dataset_profile"]
+    result = harness.discover_with_harness(
+        root, None, deterministic, provider="hybrid",
+        call_fn=lambda *args: pytest.fail("a fixed dataset profile reached the provider"), use_cache=False)
+    cfg = result["model"]
+    for field in ("entrypoint", "factory", "forward_method", "factory_args", "input_shapes",
+                  "input_dtypes", "input_ranges", "allow_inplace"):
+        assert deterministic["model"][field] == cfg[field]
+    assert cfg["factory"] == "HybridFNOMeshNet3D"
+    assert cfg["forward_method"] == "step_once" and cfg["mode"] == "inference"
+    assert cfg["input_shapes"] == [[1, 5, 32, 32, 32], [1, 1], [1, 256, 3], [1, 2, 2048]]
+    assert cfg["input_dtypes"] == ["f32", "f32", "f32", "i64"]
+    assert cfg["input_ranges"][-1] == [0, 256]
+    assert cfg["allow_inplace"]
+    assert result["assistance"]["input_profile"]["dataset_profile"]
+    assert result["assistance"]["provider_rounds"] == 0
+    assert result["assistance"]["gates"]["fx_preflight"] == "ok"
+
+
+@pytest.mark.parametrize("extra", [
+    "",
+    "    sample['x'] = other_data()\n",
+    "    alias = sample\n    alias['x'] = other_data()\n",
+    "    sample.update(other_data())\n",
+    "    change(sample)\n",
+    "    if condition(): sample = other_data()\n",
+])
+def test_fixed_dataset_profile_requires_unchanged_metadata(tmp_path, extra):
+    (tmp_path / "dataset.py").write_text(
+        "import torch\nfrom torch.utils.data import Dataset\n"
+        "class ExampleDataset(Dataset):\n"
+        "    def __init__(self, width): self.width = width\n"
+        "    def __getitem__(self, idx): return {'x': torch.zeros(self.width)}\n"
+        "raise RuntimeError('dataset import should never run')\n"
+    )
+    (tmp_path / "net.py").write_text(
+        "import torch\nclass Net(torch.nn.Module):\n"
+        "    def update_step(self, x: torch.Tensor): return x * 2\n"
+        "    def forward(self, x): return self.update_step(x)\n"
+    )
+    (tmp_path / "run.py").write_text(
+        "import torch\nfrom net import Net\nfrom dataset import ExampleDataset\n"
+        "@torch.inference_mode()\n"
+        "def predict(model: Net, x: torch.Tensor): return model.update_step(x)\n"
+        "def run():\n"
+        "    model = Net()\n    ds = ExampleDataset(4)\n    sample = ds[0]\n" + extra +
+        "    return predict(model=model, x=sample['x'].unsqueeze(0))\n"
+    )
+    context = build_repo_context(tmp_path, None, None, max_files=0)
+    profiles = context["symbols"]["training_signals"]["inference_profiles"]
+    if extra:
+        assert profiles == []
+    else:
+        assert len(profiles) == 1
+        assert profiles[0]["inputs"] == [{"shape": [1, 4], "dtype": "f32", "range": [0, 1]}]
+        assert profiles[0]["forward_method"] == "update_step"
+
+
 @pytest.mark.parametrize("change", ["", "    width = dynamic_value()\n",
                                     "    if dynamic_flag: width = 5\n"])
 def test_static_profile_projects_only_proven_constructor_dimensions(tmp_path, change):

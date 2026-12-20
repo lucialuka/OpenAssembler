@@ -999,7 +999,8 @@ def synthesize_candidates(
         non_composed_ratio = (1.0 - (other_top / total_modules)) if is_top else 0.0
 
         built.append({
-            **({"input_profile": {key: profiles[0][key] for key in ("file", "line", "helper", "forward_method")}}
+            **({"input_profile": {key: profiles[0][key] for key in (
+                "file", "line", "helper", "forward_method", "dataset_profile") if key in profiles[0]}}
                if profiles and shapes else {}),
             "model": model_cfg,
             "evidence": evidence,

@@ -6,11 +6,33 @@ loads a checkpoint, or interprets a tensor value as a dimension.
 from __future__ import annotations
 
 import ast
+import json
 
 from .discovery_context import (
     _UNKNOWN, _apply_slice_to_shape, _assign_const_target, _dotted,
     _eval_const, _eval_tensor_spec, _extract_func_params, _is_valid_shape, _import_target,
 )
+from .discovery_datasets import DatasetProfiles
+
+
+def static_inference_contract(root, files, roots):
+    """Build the one observed profile when all eligible call sites agree."""
+    from .discovery_context import build_repo_context
+    from .discovery_policy import synthesize_candidates
+
+    context = build_repo_context(root, files, None, max_files=0)
+    profiles = context["symbols"]["training_signals"]["inference_profiles"]
+    relevant = [p for p in profiles if (p["target_file"], p["target"]) in roots]
+    fields = ("target_file", "target", "forward_method", "inputs", "factory_args", "factory_kwargs", "factory_config")
+    if len({json.dumps([profile[k] for k in fields], sort_keys=True) for profile in relevant}) != 1:
+        return None
+    selected = relevant[0]
+    for candidate in synthesize_candidates(context, None):
+        model = candidate["model"]
+        if ("input_profile" in candidate and not candidate["features"]["has_unsupported_while"]
+                and (model["entrypoint"], model["factory"]) == (selected["target_file"], selected["target"])):
+            return model, candidate["input_profile"]
+    return None
 
 
 def first_iteration(stmt, env):
@@ -169,7 +191,7 @@ class _Shapes:
                 continue
             if isinstance(stmt, ast.Return) and not model:
                 return self.expr(stmt.value)
-            if not isinstance(stmt, (ast.Assign, ast.Return)):
+            if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Return)):
                 return None
             value = stmt.value
             if model and isinstance(value, ast.Call):
@@ -195,9 +217,14 @@ class _Shapes:
                     return None
                 if allow_closure and name in self.closures:
                     return self._closure(self.closures[name], value, model, methods)
-            if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            if isinstance(stmt, ast.AnnAssign):
+                if stmt.value is None:
+                    continue
+                target = stmt.target
+            elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target = stmt.targets[0]
+            else:
                 return None
-            target = stmt.targets[0]
             if isinstance(target, ast.Name) and target.id != model:
                 spec, constant = self.expr(value), _eval_const(value, self.env)
                 self.closures.pop(target.id, None)
@@ -316,6 +343,7 @@ def collect_profiles(rel, units, module_to_rel, modules, profiles):
             helpers[fn.name] = fn
     if not helpers:
         return None
+    datasets = DatasetProfiles(rel, units, module_to_rel)
 
     # Resolve at most one additional plain, single-tensor transform.
     transforms = {}
@@ -330,21 +358,23 @@ def collect_profiles(rel, units, module_to_rel, modules, profiles):
 
     budget = 32
 
-    def probe(call, model_vars, caller, iteration):
+    def probe(call, model_vars, caller, iteration, data_values):
         nonlocal budget
-        if (not budget or not isinstance(call.func, ast.Name) or call.func.id not in helpers
-                or not call.args or not isinstance(call.args[0], ast.Name)):
+        if not budget or not isinstance(call.func, ast.Name) or call.func.id not in helpers:
             return
-        info = model_vars.get(call.args[0].id)
+        fn = helpers[call.func.id]
+        params = fn.args.args
+        model = params[0].arg
+        model_arg = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == model), None)
+        if not isinstance(model_arg, ast.Name):
+            return
+        info = model_vars.get(model_arg.id)
         if not info or info["is_factory"] or not info["constructor_resolved"] or len(profiles) >= 32:
             return
         if iteration:
             caller = {**caller, **iteration}
         budget -= 1
         mod = modules[info["target"]]
-        fn = helpers[call.func.id]
-        params = fn.args.args
-        model = params[0].arg
         annotation = _import_target(_dotted(params[0].annotation), imports)
         module, _, typ = annotation.rpartition(".")
         if (typ != mod["name"] or (module_to_rel.get(module) if module else rel) != mod["file"]
@@ -353,31 +383,47 @@ def collect_profiles(rel, units, module_to_rel, modules, profiles):
         names = [arg.arg for arg in params]
         env = {name: _eval_const(default, {}) for name, default in
                zip(reversed(names), reversed(fn.args.defaults))}
-        bound = set(names[:len(call.args)])
-        for name, arg in zip(names[1:], call.args[1:]):
-            env[name] = _eval_const(arg, caller)
+        bound = dict(zip(names, call.args))
         for kw in call.keywords:
             if kw.arg not in names or kw.arg in bound:
                 return
-            bound.add(kw.arg)
-            env[kw.arg] = _eval_const(kw.value, caller)
-        if set(names) - bound - set(env):
+            bound[kw.arg] = kw.value
+        if set(names) - bound.keys() - env.keys():
             return
         cls = next((c for c in units[mod["file"]]["tree"].body
                     if isinstance(c, ast.ClassDef) and c.name == mod["name"]), None)
         if cls is None:
             return
-        methods = {m.name: _extract_func_params(m, {}, skip_self=True)
-                   for m in cls.body if isinstance(m, ast.FunctionDef)
-                   and (m.name == "forward" or m.name.startswith("forward_"))
-                   and _plain_parameters(m) and not m.decorator_list}
+        target_imports = units[mod["file"]]["imports"]
+        methods = {}
+        for m in cls.body:
+            if (not isinstance(m, ast.FunctionDef) or not _plain_parameters(m)
+                    or m.decorator_list or m.name.startswith("_")):
+                continue
+            all_tensors = len(m.args.args) > 1 and all(
+                _import_target(_dotted(p.annotation), target_imports) == "torch.Tensor" for p in m.args.args[1:])
+            if m.name == "forward" or m.name.startswith("forward_") or all_tensors:
+                methods[m.name] = _extract_func_params(m, {}, skip_self=True)
         env.update(_constructor_dimensions(cls, info, model))
-        binding = _Shapes(env, imports, transforms).block(fn.body, model, methods)
+        shape_pass = _Shapes(env, imports, transforms)
+        dataset_input = False
+        for name, arg in bound.items():
+            if name == model:
+                continue
+            value = _eval_const(arg, caller)
+            env[name] = value
+            if datasets.classes:
+                spec = datasets.read(arg, caller, data_values)
+                if isinstance(spec, dict) and set(spec) == {"shape", "dtype", "range"}:
+                    shape_pass.tensors[name] = spec
+                    dataset_input = True
+        binding = shape_pass.block(fn.body, model, methods)
         if not binding:
             return
         profiles.append({"target": mod["name"], "target_file": mod["file"],
                          "file": rel, "line": call.lineno, "helper": fn.name, **binding,
                          "factory_args": info["args"], "factory_kwargs": info["kwargs"],
-                         "factory_config": info["factory_config"]})
+                         "factory_config": info["factory_config"],
+                         **({"dataset_profile": True} if dataset_input else {})})
 
-    return probe
+    return probe, datasets if datasets.classes else None

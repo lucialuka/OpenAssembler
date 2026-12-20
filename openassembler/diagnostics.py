@@ -167,13 +167,21 @@ def save_failure(args, error: str, rc: int = 1, details: dict | None = None) -> 
 _UNSUPPORTED_PYTORCH_OPS = {
     "torch.cumsum", "torch.cumprod", "torch.unique", "torch.nonzero",
     "torch.sort", "torch.topk", "torch.argsort",
-    "torch.cdist", "torch.bincount", "torch.scatter_add",
-    "torch.view_as_complex", "torch.view_as_real",
-    "torch.fft.rfftn", "torch.fft.irfftn", "torch.fft.fftn", "torch.fft.ifftn",
-    "torch.nn.functional.grid_sample", "torch.nn.functional.interpolate",
-    "torch.nn.Conv3d", "torch.nn.ConvTranspose3d",
+    "torch.bincount", "torch.scatter_add",
+    "torch.fft.fftn", "torch.fft.ifftn", "torch.nn.functional.interpolate",
+    "torch.nn.ConvTranspose3d",
     "torch.nn.LSTM", "torch.nn.GRU", "torch.nn.RNN",
     "torch.nn.Transformer", "torch.nn.TransformerDecoder", "torch.nn.TransformerEncoder",
+}
+_BOUNDED_PYTORCH_OPS = {
+    "torch.cdist": "FP32 tensors of rank 2 or 3 with p=2",
+    "torch.view_as_complex": "paired FP32 intermediates",
+    "torch.view_as_real": "complex64 intermediates",
+    "torch.fft.rfftn": "at most three fixed axes of length at most 64 and FP32 input",
+    "torch.fft.irfftn": "at most three fixed axes of length at most 64 and paired complex64 input",
+    "torch.nn.functional.grid_sample": "FP32 bilinear mode with zero padding",
+    "torch.nn.Conv3d": "1×1×1 kernels with no padding and unit stride, dilation and groups",
+    "torch.nn.functional.conv3d": "1×1×1 kernels with no padding and unit stride, dilation and groups",
 }
 _SAFE_IF_ATTRS = {"training", "downsample", "bias", "weight"}
 _HOST_DRIVER_FILENAMES = {
@@ -217,6 +225,8 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
     cuda_kernels_parsed: list[dict] = []
     parsed_units: dict[str, dict] = {}
     distributed_wrappers: set[str] = set()
+    warnings: list[str] = []
+    host_notices: list[str] = []
 
     cfg = toml_model or {}
     ep_raw = cfg.get("entrypoint")
@@ -305,7 +315,9 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
                 methods = [m for m in node.body if isinstance(m, ast.FunctionDef)]
                 has_fwd = any(m.name == "forward" for m in methods)
                 alt_fwds = [m.name for m in methods if m.name.startswith("forward_")]
-                if is_mod and not has_fwd and alt_fwds and not node.name.endswith(("Loss", "Criterion")):
+                selected = (rel == ep_file and node.name == cfg.get("factory")
+                            and cfg.get("forward_method") in alt_fwds)
+                if is_mod and not has_fwd and alt_fwds and not selected and not node.name.endswith(("Loss", "Criterion")):
                     unsupported_idioms.append({
                         "kind": "missing_forward",
                         "detail": f"{node.name} defines {', '.join(alt_fwds)} without a forward() method; add a thin forward() wrapper",
@@ -348,7 +360,13 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
                     "file": rel,
                     "line": sub.lineno,
                 })
-            elif isinstance(sub.func, ast.Attribute) and sub.func.attr in ("index_add_", "scatter_add_"):
+            elif cname in _BOUNDED_PYTORCH_OPS:
+                message = f"{rel}:{sub.lineno}: {cname} capture requires {_BOUNDED_PYTORCH_OPS[cname]}"
+                (host_notices if _is_host_or_driver(rel, ep_file) else warnings).append(message)
+            elif isinstance(sub.func, ast.Attribute) and sub.func.attr == "index_add_":
+                message = f"{rel}:{sub.lineno}: index_add_ capture requires fresh zero scratch and allow_inplace"
+                (host_notices if _is_host_or_driver(rel, ep_file) else warnings).append(message)
+            elif isinstance(sub.func, ast.Attribute) and sub.func.attr == "scatter_add_":
                 unsupported_idioms.append({
                     "kind": "unsupported_op",
                     "detail": f"in-place {sub.func.attr} scatter is not supported by OpenAssembler native model capture",
@@ -386,9 +404,7 @@ def _static_ast_preflight(source: Path, files: list[Path], toml_model: dict | No
             elif cname == "torch.nn.RMSNorm":
                 handled_features.add("nn.RMSNorm")
 
-    warnings: list[str] = []
     blockers = list((scaffolding.get("forward_interface") or {}).get("issues", []))
-    host_notices: list[str] = []
     info: list[str] = []
 
     adam_warnings = list(scaffolding.get("adam_zero_grad_bias_warnings", []))
@@ -555,7 +571,7 @@ def preflight_source(
     """Inspect a file or repository with full static AST (+ optional CPU FX) preflight."""
     source = Path(source).resolve()
     report = inspect_source(source, out_dir, discovery_assistant=discovery_assistant)
-    assisted_report: dict | None = None
+    discovered_report: dict | None = None
     if source.is_dir():
         files, _ = project.walk(source, (out_dir or source / "output").resolve())
         toml_path = source / "openassembler.toml"
@@ -569,8 +585,8 @@ def preflight_source(
         if not discovery:
             from openassembler.modelfront.discovery import discover_model
             discovery = discover_model(source, files)
-        if discovery_assistant and discovery.get("ready") and isinstance(discovery.get("model"), dict):
-            assisted_report = discovery
+        if discovery.get("ready") and isinstance(discovery.get("model"), dict):
+            discovered_report = discovery
         scaffolding = discovery.get("scaffolding") or {}
     else:
         files = [source]
@@ -578,15 +594,15 @@ def preflight_source(
         scaffolding = {}
 
     effective_model = (
-        {**(assisted_report["model"] if assisted_report else {}), **(toml_model or {})} or None
-        if assisted_report is not None
+        {**discovered_report["model"], **(toml_model or {})}
+        if discovered_report is not None
         else toml_model
     )
     preflight = _static_ast_preflight(source, files, effective_model, scaffolding)
     if source.is_dir():
         ready = report["frontend"] == "model" and report["ready_for_capture_or_compilation"]
         preflight["fx_preflight"] = _optional_fx_preflight(
-            source, out_dir, ready, discovered_report=assisted_report
+            source, out_dir, ready, discovered_report=discovered_report
         )
     else:
         preflight["fx_preflight"] = {"status": "skipped", "reason": "single-file preflight"}

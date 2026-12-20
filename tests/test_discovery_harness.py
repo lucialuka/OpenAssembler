@@ -708,3 +708,15 @@ def test_dotenv_file_provides_nvidia_api_key_client_only(tmp_path, monkeypatch):
     dir_env.mkdir()
     monkeypatch.setenv("OPENASSEMBLER_ENV_FILE", str(dir_env))
     assert discovery_assistant.resolve_nvidia_api_key(repo) is None
+
+
+def test_preflight_environment_excludes_service_credentials(monkeypatch):
+    from openassembler.modelfront.discovery_harness import preflight_environment
+
+    for key in ("NVIDIA_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENASSEMBLER_ENV_FILE"):
+        monkeypatch.setenv(key, "fake-value")
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    env = preflight_environment()
+    assert all(key not in env for key in ("NVIDIA_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENASSEMBLER_ENV_FILE"))
+    assert env["OMP_NUM_THREADS"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"

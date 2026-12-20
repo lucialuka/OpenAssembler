@@ -97,7 +97,6 @@ def test_no_raw_fx_feedback_or_repeating_failed_options(tmp_path, monkeypatch):
 @pytest.mark.parametrize("case,model,reason", [
     (6, "HybridMambaMoELM", "estimated model size"),
     (7, "BEVFusionNet", "points"),
-    (10, "HybridFNOMeshNet3D", "missing_shape_evidence"),
 ])
 def test_complex_repositories_stop_before_http_or_fx(case, model, reason, mode, monkeypatch):
     root = next((Path(__file__).resolve().parents[1] / "testcases").glob(f"{case:02d}_*"))

@@ -1182,9 +1182,14 @@ def _apply_slice_to_shape(shape: list[int], slice_node: ast.AST, env: dict[str, 
     elts = list(slice_node.elts) if isinstance(slice_node, ast.Tuple) else [slice_node]
     out: list[int] = []
     dim_idx = 0
-    for elt in elts:
+    expanded = False
+    for pos, elt in enumerate(elts):
         if isinstance(elt, ast.Constant) and elt.value is Ellipsis:
-            remaining = len(elts) - (elts.index(elt) + 1)
+            if expanded:
+                return None
+            expanded = True
+            remaining = sum(not (isinstance(x, ast.Constant) and x.value is None)
+                            for x in elts[pos + 1:])
             take = len(shape) - dim_idx - remaining
             if take < 0:
                 return None
@@ -1216,7 +1221,7 @@ def _apply_slice_to_shape(shape: list[int], slice_node: ast.AST, env: dict[str, 
             out.append(length)
         else:
             idx = _eval_const(elt, env)
-            if type(idx) is int:
+            if type(idx) is int and -cur <= idx < cur:
                 continue  # integer indexing drops this axis
             return None
     if dim_idx < len(shape):
@@ -1400,6 +1405,8 @@ def _scan_statements_for_signals(
     cfg_vars: dict[str, dict] = {}
     output_vars: dict[str, str] = {}  # var -> target model name
     file_vars: dict[str, str] = {}  # file handle var -> config rel path
+    profile_probe, dataset_profiles = profile_probe or (None, None)
+    data_values = {}
 
     config_by_rel: dict[str, dict] = {}
     config_by_name: dict[str, list[tuple[str, dict]]] = {}
@@ -1434,21 +1441,49 @@ def _scan_statements_for_signals(
         if sp is not None and isinstance(tgt, ast.Name):
             tensor_env[tgt.id] = sp
 
+    def _forget_data_aliases(name):
+        if name in data_values:
+            old = data_values[name]
+            for alias in [k for k, v in data_values.items() if v is old]:
+                data_values.pop(alias)
+
+    def _forget_data_target(target):
+        if isinstance(target, ast.Name):
+            data_values.pop(target.id, None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                _forget_data_target(item)
+        elif isinstance(target, (ast.Attribute, ast.Subscript)):
+            for name in ast.walk(target.value):
+                if isinstance(name, ast.Name):
+                    _forget_data_aliases(name.id)
+
     def _visit_block(block: list[ast.stmt], profile_env=None) -> None:
         for stmt in block:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             # Recurse into control flow blocks while tracking assignments sequentially
             if isinstance(stmt, ast.If):
+                previous = dict(data_values)
                 _visit_block(stmt.body)
+                when_true = dict(data_values)
+                data_values.clear()
+                data_values.update(previous)
                 _visit_block(stmt.orelse)
+                for name in tuple(data_values):
+                    if data_values[name] is not when_true.get(name):
+                        data_values.pop(name)
                 continue
             if isinstance(stmt, ast.For):
+                previous = dict(data_values)
                 loop_env = None
                 if profile_probe:
                     from .discovery_profiles import first_iteration
                     loop_env = first_iteration(stmt, env)
                 _visit_block(stmt.body, loop_env)
+                for name in tuple(data_values):
+                    if data_values[name] is not previous.get(name):
+                        data_values.pop(name)
                 continue
             if isinstance(stmt, ast.With):
                 for witem in stmt.items:
@@ -1656,6 +1691,16 @@ def _scan_statements_for_signals(
                                 output_vars[tgt.id] = mv["target"]
                             elif isinstance(tgt, (ast.Tuple, ast.List)) and len(tgt.elts) >= 2:
                                 signals["observed_outputs"].append({"target": mv["target"], "output_index": 0, "file": rel, "line": stmt.lineno})
+                if dataset_profiles:
+                    value = dataset_profiles.read(val_node, env, data_values)
+                    for target in stmt.targets:
+                        if isinstance(target, ast.Name) and value is not _UNKNOWN:
+                            data_values[target.id] = value
+                        else:
+                            _forget_data_target(target)
+            elif data_values and isinstance(stmt, (ast.AnnAssign, ast.AugAssign, ast.Delete)):
+                for target in stmt.targets if isinstance(stmt, ast.Delete) else [stmt.target]:
+                    _forget_data_target(target)
 
             # Scan all calls inside stmt for model calls, losses, optimizers, schedulers, clip_grad, backward
             for sub in ast.walk(stmt):
@@ -1670,7 +1715,15 @@ def _scan_statements_for_signals(
                 dotted = _dotted(sub.func)
                 short = dotted.rsplit(".", 1)[-1]
                 if profile_probe and profile_env != {}:
-                    profile_probe(sub, model_vars, env, profile_env)
+                    profile_probe(sub, model_vars, env, profile_env, data_values)
+                if data_values:
+                    # A record passed to another function may escape.
+                    args = [*sub.args, *(k.value for k in sub.keywords)]
+                    if isinstance(sub.func, ast.Attribute):
+                        args.append(sub.func.value)
+                    for arg in args:
+                        if isinstance(arg, ast.Name) and dataset_profiles.mutable(data_values.get(arg.id)):
+                            _forget_data_aliases(arg.id)
                 # Helpers such as evaluate(Model, batch, mask) are evidence for
                 # an input binding, not proof that the helper calls forward.
                 # Preserve argument order and require every tensor to resolve.

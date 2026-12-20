@@ -254,6 +254,12 @@ The default is `forward`. The selected method is saved for capture and reference
 verification. Host training scripts are never executed or lowered to GPU code; see the
 [discovery contract](MODELS.md#selecting-the-model).
 
+A unique observed inference call can supply a static contract, including a
+public tensor method and fixed synthetic dataset fields. `inspect --preflight`
+reports the inferred input profile and runs the CPU capture check. The CPU
+preflight subprocess receives interpreter, toolchain and thread settings from
+the client environment through an allowlist.
+
 For explicit FP16-RNE linear training, `tensor_packing = "dual"` opts into
 per-iteration pack reuse and bounded matrix tails; see
 [configuration and limits](MODELS.md#numerics).
