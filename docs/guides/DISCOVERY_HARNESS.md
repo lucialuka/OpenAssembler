@@ -183,9 +183,11 @@ The independent CUDA smoke test uses
 For the files under `kernels/`, cases 08–12 and 15–17 passed the generic PTX/SASS checks.
 Both kernels in case 12 passed six trials after adding the 16-bit selection and predicate
 operations. Cases 13 and 14 produced cubins and reached the emulator step limit.
-Case 07's backward wrapper launches at least 32 threads and its first warp
-executes a shuffle whose mask names only lanes 0–7. That launch has undefined
-PTX shuffle behavior for the other lanes, so it has no verified backward result.
+Case 07's forward kernel passed an explicit A100 test using 35 channels and
+three intervals against an independent NumPy pooling reference. Its backward
+wrapper launches at least 32 threads and its first warp executes a shuffle
+whose mask names only lanes 0–7. That launch has undefined PTX shuffle behavior
+for the other lanes, so it has no verified backward result.
 Both kernels in case 17 passed
 six trials after isolating pointer regions in the generic verifier. The original
 checker let large strides in its synthetic inputs reach neighboring argument
@@ -216,6 +218,14 @@ a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validati
 5.16 seconds in one run. Native Modal A100-SXM4-40GB verification passed 3/3 checks.
 This measures a small example. The following historical experiments used an earlier
 whole-contract prompt and different fixtures.
+
+Fixed-shape `torch.randn` stays in the native inference plan as a runtime
+operation. In a separate synthetic A100 model with two `[1, 4099]` draws and a
+scalar draw, all 16 output checks passed across four calls against the eager
+CPU model supplied with the same reference samples. The largest absolute
+difference was `2.21e-6`. Saved-bundle replay also passed all 16 checks. The case
+16 model still needs support for indexed
+writes into a fresh tensor before capture can complete.
 
 ### Discovering a fixed inference profile
 

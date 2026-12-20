@@ -12,6 +12,7 @@ import math
 from .graph import ModelGraphError, _torch
 from .kernels_pointwise import POINTWISE_OPS, reference as pointwise_reference
 from .kernels_pool import POOL_OPS, reference as pool_reference
+from .model_rng import NORMAL_OP
 from .precision import MATRIX_OPERANDS, MODEL_MATH_MODES
 
 
@@ -27,7 +28,7 @@ def _decode_constants(plan, torch):
     return out
 
 
-def _philox_dropout_mask(count, p, seed, op_salt, rng_step, torch):
+def _philox_words(count, seed, op_salt, rng_step, torch):
     n_quads = (count + 3) // 4
     q = torch.arange(n_quads, dtype=torch.int64)
     c0 = q & 0xFFFFFFFF
@@ -50,9 +51,23 @@ def _philox_dropout_mask(count, p, seed, op_salt, rng_step, torch):
         if rnd < 9:
             k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
             k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
-    u32 = torch.stack((c0, c1, c2, c3), dim=1).reshape(-1)[:count]
+    return torch.stack((c0, c1, c2, c3), dim=1)
+
+
+def _philox_dropout_mask(count, p, seed, op_salt, rng_step, torch):
+    u32 = _philox_words(count, seed, op_salt, rng_step, torch).reshape(-1)[:count]
     u = u32.to(torch.float32) * float.fromhex("0x1.0p-32")
     return u >= float(p)
+
+
+def _philox_normal(shape, attrs, rng_step, torch):
+    count = math.prod(shape)
+    words = _philox_words(count, attrs["seed"], attrs["op_salt"], rng_step, torch)
+    uniforms = ((words >> 9).double() + 0.5) * 2**-23
+    radius = (-2 * uniforms[:, ::2].log()).sqrt()
+    angle = math.tau * uniforms[:, 1::2]
+    values = torch.stack((radius * angle.cos(), radius * angle.sin()), dim=-1)
+    return values.flatten()[:count].float().reshape(shape)
 
 
 def _decode_attention(torch, operands, attrs, partial):
@@ -461,6 +476,8 @@ class CPUReference:
                 ).reshape(dims)
                 inv_keep = torch.tensor(1.0 / (1.0 - float(attrs["p"])), dtype=torch.float32).item()
                 result = torch.where(mask, xs[0] * inv_keep, torch.zeros_like(xs[0]))
+            elif op == NORMAL_OP:
+                result = _philox_normal(dims, attrs, self._forward_rng_step, torch)
             elif op == "inv_valid":
                 ign = attrs["ignore_index"]
                 valid = int((xs[0] != ign).sum().item())

@@ -14,6 +14,7 @@ import operator
 from pathlib import Path
 
 from .fx_scratch import capture_scratch, index_sum, scratch_zeros, slice_replace
+from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
 from .spectral import ComplexValue, transform
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
 
@@ -342,7 +343,9 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                     if isinstance(attr, torch.Tensor):
                         meta = attr
                 elif kind == "call_function":
-                    if isinstance(target, CustomOp):
+                    if target is torch.randn:
+                        meta = torch.empty(args[0], dtype=torch.float32, device="meta")
+                    elif isinstance(target, CustomOp):
                         ma = self._unwrap_meta(args, cpu_fallback=True)
                         mk = self._unwrap_meta(kwargs, cpu_fallback=True)
                         with torch.no_grad():
@@ -485,7 +488,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         tracer.traced_func_name = forward_method
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
-            with capture_scratch(torch, tracer) if allow_inplace else nullcontext():
+            with (capture_scratch(torch, tracer) if allow_inplace else nullcontext(),
+                  capture_normal(torch, tracer, not model.training and math_mode == "fp32")):
                 graph = tracer.trace(captured, concrete_args=concrete)
             traced = torch.fx.GraphModule(captured, graph)
         finally:
@@ -584,6 +588,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
 
         elif node.op == "call_function":
             supported = (node.target in function_ops or node.target in shape_ops or node.target in spectral_functions
+                         or node.target is torch.randn
                          or isinstance(node.target, CustomOp)
                          or getattr(node.target, "__module__", "") == "torch.fx._symbolic_trace")
         elif node.op == "call_method":
@@ -596,7 +601,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             raise ModelGraphError(_node_error(node, f"{reason} {node.format_node()}"))
     try:
         from torch.fx.passes.shape_prop import ShapeProp
-        with torch.no_grad():
+        rng_shapes = (shape_propagation_normal(torch) if any(n.target is torch.randn for n in traced.graph.nodes)
+                      else nullcontext())
+        with torch.no_grad(), rng_shapes:
             ShapeProp(traced).propagate(*(x.detach().clone() for x in example_inputs))
     except Exception as exc:
         # ShapeProp retains the failing node in its error. Its stack_trace now
@@ -633,7 +640,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     trainable = set()
     reserved_names = {node.name for node in traced.graph.nodes}
     serial = 0
-    dropout_salt = 0
+    rng_salt = 0
 
     def fail(node, reason):
         raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
@@ -1546,6 +1553,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if node.op == "output":
             plan["output_structure"] = structure(node.args[0])
             continue
+        if node.op == "call_function" and node.target is torch.randn:
+            rng_salt += 1
+            values[node] = emit(NORMAL_OP, [], buffer(node.name, shape(node)), {"seed": seed, "op_salt": rng_salt})
+            continue
         meta = node.meta.get("tensor_meta")
         if (node.target in spectral_functions or getattr(meta, "dtype", None) == torch.complex64
                 or (node.target is getattr and isinstance(resolve(node.args[0]), ComplexValue))):
@@ -1790,9 +1801,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     fail(node, "dropout with p>0 in training mode needs a device RNG that matches PyTorch; "
                                "call model.eval() for inference or set p=0")
                 elif dropout == "rng":
-                    dropout_salt += 1
+                    rng_salt += 1
                     probs = emit("dropout_rng", [probs], fresh("mha_drop", sdims),
-                                 {"p": float(module.dropout), "seed": int(seed), "op_salt": dropout_salt})
+                                 {"p": float(module.dropout), "seed": int(seed), "op_salt": rng_salt})
             pv = view([probs], fresh("mha_pv", [B_d * H, L_d, S_d]))
             ov = emit("bmm", [pv, vv], fresh("mha_ov", [B_d * H, L_d, D]))
             ov4 = emit("permute", [view([ov], fresh("mha_ov4", [B_d, H, L_d, D]))], fresh("mha_ov4p", [B_d, L_d, H, D]), {"axes": [0, 2, 1, 3]})
@@ -2293,9 +2304,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     fail(node, "SDPA needs a Boolean mask or an FP32 additive mask")
             probs=emit("masked_softmax",args,fresh("probabilities",sdims),{"causal":causal})
             if dropout_p > 0 and dropout == "rng":
-                dropout_salt += 1
+                rng_salt += 1
                 probs = emit("dropout_rng", [probs], fresh("sdpa_drop", sdims),
-                             {"p": float(dropout_p), "seed": int(seed), "op_salt": dropout_salt})
+                             {"p": float(dropout_p), "seed": int(seed), "op_salt": rng_salt})
             pv=view([probs],fresh("probabilities3",[batch,length,width]))
             ov=emit("bmm",[pv,vv],fresh("attention_output",[batch,length,vs[-1]]))
             view([ov],name)
@@ -2558,9 +2569,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     if dropout == "eval":
                         emit("copy", [x], name)
                     elif dropout == "rng":
-                        dropout_salt += 1
+                        rng_salt += 1
                         emit("dropout_rng", [x], name,
-                             {"p": float(p), "seed": int(seed), "op_salt": dropout_salt})
+                             {"p": float(p), "seed": int(seed), "op_salt": rng_salt})
                 else:
                     emit("copy", [x], name)
             elif op == "expand":
@@ -2903,7 +2914,7 @@ def _differentiate(plan, trainable):
                 cubed = emit("mul",[squared,out],shapes[0])
                 scaled = emit("mul",[cubed,dy],shapes[0])
                 accumulate(args[0],emit("mul",[scaled],shapes[0],{"scalar":-0.5}))
-        elif op == "fill":
+        elif op in ("fill", NORMAL_OP):
             pass
         elif op == "copy":
             if plan["buffers"][args[0]]["dtype"] == "f32":
@@ -3153,6 +3164,8 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
     reuse_storage = validate_storage(plan) is not None
     if plan.get("complex_inputs") or plan.get("has_complex_outputs"):
         raise ModelGraphError("complex64 model interfaces support inference only")
+    if any(step["kernel"] == NORMAL_OP for step in plan["steps"]):
+        raise ModelGraphError("torch.randn requires FP32 inference capture")
     result = copy.deepcopy(plan)
     result.pop("mse_partials_for", None)
     output = result["outputs"][0]

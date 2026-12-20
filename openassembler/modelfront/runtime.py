@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
 from .kernels_mse import mse_partial_spec
 from .kernels_selected_backward import SHORTLIST_SGD_OPS, emit_shortlist_sgd
+from .model_rng import RNG_OPS
 from .optimization import shortlist_sgd_expansions
 
 
@@ -278,7 +279,7 @@ class Runtime:
         self._status = None
         self._rng_step = 0
         self._forward_rng_step = 0
-        self._has_rng_steps = any(s.get("kernel") in ("dropout_rng", "dropout_rng_backward") for s in self.steps)
+        self._has_rng_steps = any(s.get("kernel") in RNG_OPS for s in self.steps)
         self._clip_scratch = {}
         if self.recipes:
             from .tensor_schedule import workspace_plan
@@ -507,7 +508,7 @@ class Runtime:
             words.append(_f32_bits(kernel.attrs.get("lr", 0.01) if lr is None else lr))
         elif kernel.op in ("adam_update", "adam_fused"):
             words.extend(_f32_bits(x) for x in (lr, *correction))
-        elif kernel.op in ("dropout_rng", "dropout_rng_backward"):
+        elif kernel.op in RNG_OPS:
             words.append(self._forward_rng_step & 0xFFFFFFFFFFFFFFFF)
         elif kernel.op in ("embedding_bag", "embedding_bag_grad"):
             words.append(int(inputs[0].shape[0]))

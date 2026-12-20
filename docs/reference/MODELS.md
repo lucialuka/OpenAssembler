@@ -168,6 +168,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
 | Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `log10`, `log1p`, `sinh`, `cosh`, `acosh`, `abs`, `pow` (scalar exponent), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
+| Normal samples | `torch.randn` in FP32 inference with a fixed shape (rank 0–8) and CPU device during capture. The native kernel draws at runtime with the model seed. |
 | Comparisons, casts & masks | `<`, `<=`, `>`, `>=`, `==`, `!=`, `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
 | Reductions & normalization | Static-axis FP32 `sum`/`mean` up to rank 8, `F.normalize` (FP32, p=2, rank 1–4, positive epsilon), one-axis Euclidean `torch.norm`/`Tensor.norm`/`torch.linalg.norm`/`torch.linalg.vector_norm` (FP32 rank 1–4, zero gradient at zero length), last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation (module and functional forms). |
 | Pairwise distances | `torch.cdist` with p=2 on FP32 rank 2/3 tensors, including a broadcast batch dimension. The default uses matrix multiplication above 25 points in either input. Both explicit compute modes work. Matrix-based distance requires FP32 matrix math. Direct differences have a 2^28 element limit. |
@@ -189,6 +190,13 @@ Boolean-mask indexing, data-dependent control flow (`while` or tensor-value `if`
 per build, `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes,
 arbitrary mutable buffers beyond BatchNorm running state & RNG, cross-entropy class weights,
 parameter groups, and general AMP/autocast.
+
+Each captured `torch.randn` site receives its own Philox counter stream.
+Native forward calls advance the invocation counter. The same bundle, model
+seed and invocation order reproduce the samples. This stream belongs to
+OpenAssembler. Eager verification supplies its CPU reference samples to the
+original model's `torch.randn` calls. Custom generators, training capture and
+runtime-dependent sample shapes are outside this interface.
 
 For the finite-size real transforms, the compiler builds Fourier coefficient
 matrices and lowers each axis through the native FP32 linear kernels. With

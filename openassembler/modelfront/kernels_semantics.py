@@ -2,10 +2,11 @@
 import hashlib
 import math
 
+from .model_rng import NORMAL_OP, RNG_OPS
+
 INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_clamp", "one_hot"})
-SEMANTIC_OPS=INTEGER_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
+SEMANTIC_OPS=INTEGER_OPS | RNG_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
-                       'dropout_rng','dropout_rng_backward',
                        'grad_norm_sq','clip_grad_coef','clip_grad_scale',
                        'adam_m','adam_v','adam_update','adam_fused',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
@@ -102,7 +103,11 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     elif op=='clip_grad_scale':
         valid=(len(shapes)==2 and types==['f32','f32'] and shapes[0]==out
                and math.prod(shapes[1])==1 and not attrs)
-    elif op in ('dropout_rng','dropout_rng_backward'):
+    elif op == NORMAL_OP:
+        valid = (not inputs and len(out) <= 8 and set(attrs) == {"seed", "op_salt"}
+                 and type(attrs["seed"]) is int and type(attrs["op_salt"]) is int
+                 and 0 <= attrs["op_salt"] <= 0xffffffff)
+    elif op in RNG_OPS:
         valid=(len(shapes)==1 and types==['f32'] and shapes[0]==out
                and set(attrs)=={'p','seed','op_salt'}
                and isinstance(attrs['p'],(int,float)) and not isinstance(attrs['p'],bool)
@@ -128,7 +133,7 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     name='oa_model_'+hashlib.sha256(canonical(sig)).hexdigest()[:20]
     params=[f'.param .u64 a{i}' for i in range(len(inputs))]+['.param .u64 output']
     if op in ('adam_update','adam_fused'):params+=['.param .f32 rate','.param .f32 correction1','.param .f32 correction2']
-    if op in ('dropout_rng','dropout_rng_backward'):params.append('.param .u64 rng_step')
+    if op in RNG_OPS:params.append('.param .u64 rng_step')
     if op in STATUS_OPS:params.append('.param .u64 status')
     lines=[f'.visible .entry {name}({",".join(params)}) {{',
            '.reg .b32 %r<64>; .reg .b64 %d<16>; .reg .f32 %f<120>; .reg .pred %p<8>;']
@@ -146,10 +151,9 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
         lines.extend([f'mul.wide.u32 %d10,{idx},{size}; add.u64 %d11,%d{base},%d10;',f'ld.global.{kind} {reg},[%d11];'])
     def store(idx,reg='%f0'):
         lines.extend([f'mul.wide.u32 %d10,{idx},4; add.u64 %d11,%d4,%d10;',f'st.global.f32 [%d11],{reg};'])
-    if op in ('dropout_rng','dropout_rng_backward'):
+    if op in RNG_OPS:
         n_quads=(count+3)//4
         grid=((n_quads+127)//128,1,1)
-        p_val=attrs['p'];inv_keep=_float(1.0/(1.0-p_val));p_hex=_float(p_val)
         k0_init=attrs['seed']&0xFFFFFFFF;k1_init=((attrs['seed']>>32)^attrs['op_salt'])&0xFFFFFFFF
         lines += [
             'ld.param.u64 %d5,[rng_step]; mov.b64 {%r8,%r9},%d5;',
@@ -168,16 +172,34 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
             if rnd<9:
                 lines += ['add.u32 %r14,%r14,0x9e3779b9; add.u32 %r15,%r15,0xbb67ae85;']
         lines += ['shl.b32 %r20,%r2,2;']
-        for j in range(4):
-            lines += [
-                f'add.u32 %r21,%r20,{j}; setp.ge.u32 %p1,%r21,{count}; @%p1 bra done;',
-                f'cvt.u64.u32 %d6,%r{10+j}; cvt.rn.f32.u64 %f1,%d6;',
-                'mul.rn.f32 %f1,%f1,0f2f800000;',
-                f'setp.ge.f32 %p2,%f1,{p_hex};',
-                'mul.wide.u32 %d10,%r21,4; add.u64 %d11,%d0,%d10; ld.global.f32 %f0,[%d11];',
-                f'mul.rn.f32 %f0,%f0,{inv_keep}; selp.f32 %f0,%f0,0f00000000,%p2;',
-                'add.u64 %d11,%d4,%d10; st.global.f32 [%d11],%f0;',
-            ]
+
+        if op == NORMAL_OP:
+            # Midpoints of 23-bit uniform bins lie strictly between zero and one.
+            for j in range(4):
+                lines += [f'shr.u32 %r22,%r{10+j},9; cvt.rn.f32.u32 %f{j},%r22;',
+                          f'add.rn.f32 %f{j},%f{j},{_float(0.5)}; mul.rn.f32 %f{j},%f{j},{_float(2**-23)};']
+            for pair in (0, 2):
+                lines += [f'lg2.approx.f32 %f4,%f{pair}; mul.rn.f32 %f4,%f4,{_float(-2 * math.log(2))};',
+                          'sqrt.rn.f32 %f4,%f4;',
+                          f'mul.rn.f32 %f5,%f{pair+1},{_float(math.tau)};',
+                          'cos.approx.f32 %f6,%f5; sin.approx.f32 %f7,%f5;',
+                          'mul.rn.f32 %f6,%f4,%f6; mul.rn.f32 %f7,%f4,%f7;']
+                for lane, reg in enumerate(('%f6', '%f7'), pair):
+                    lines += [f'add.u32 %r21,%r20,{lane}; setp.ge.u32 %p1,%r21,{count}; @%p1 bra done;']
+                    store('%r21', reg)
+        else:
+            p_val = attrs['p']
+            inv_keep, p_hex = _float(1.0/(1.0-p_val)), _float(p_val)
+            for j in range(4):
+                lines += [
+                    f'add.u32 %r21,%r20,{j}; setp.ge.u32 %p1,%r21,{count}; @%p1 bra done;',
+                    f'cvt.u64.u32 %d6,%r{10+j}; cvt.rn.f32.u64 %f1,%d6;',
+                    'mul.rn.f32 %f1,%f1,0f2f800000;',
+                    f'setp.ge.f32 %p2,%f1,{p_hex};',
+                    'mul.wide.u32 %d10,%r21,4; add.u64 %d11,%d0,%d10; ld.global.f32 %f0,[%d11];',
+                    f'mul.rn.f32 %f0,%f0,{inv_keep}; selp.f32 %f0,%f0,0f00000000,%p2;',
+                    'add.u64 %d11,%d4,%d10; st.global.f32 [%d11],%f0;',
+                ]
     elif op=='inv_valid':
         warps=4;grid=(1,1,1);threads=128;total=math.prod(shapes[0]);ign=attrs['ignore_index']
         lines=[lines[0],'.shared .align 4 .b8 partials[16];']+lines[1:]

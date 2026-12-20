@@ -19,11 +19,54 @@ from openassembler.modelfront.graph import (  # noqa: E402
     extract_weights,
 )
 from openassembler.modelfront.kernels import emit_kernel, prepare  # noqa: E402
+from openassembler.modelfront.model_rng import replay_normal  # noqa: E402
 from openassembler.modelfront.optimization import optimize_plan  # noqa: E402
 from openassembler.modelfront.reference import CPUReference  # noqa: E402
 from openassembler.modelfront.replay import TrainingReplay  # noqa: E402
 from openassembler.modelfront.runtime import Runtime  # noqa: E402
 from openassembler.ops import custom_op  # noqa: E402
+
+
+def test_fixed_randn_uses_distinct_runtime_draws_and_preserves_capture_rng():
+    class RandomForward(nn.Module):
+        def forward(self, x):
+            return x + torch.randn(x.shape, dtype=x.dtype, device=x.device), torch.randn(size=x.shape)
+
+    model, batch = RandomForward().eval(), torch.zeros(1, 4099)
+    state = torch.get_rng_state()
+    plan = capture_model(model, (batch,), seed=29)
+    assert torch.equal(state, torch.get_rng_state())
+    assert capture_model(model, (batch,), seed=29) == plan
+    draws = [(plan["buffers"][s["output"]]["shape"], s["attrs"]) for s in plan["steps"] if s["kernel"] == "randn"]
+    assert len(draws) == 2
+    assert [attrs["op_salt"] for _, attrs in draws] == [1, 2]
+    assert not plan.get("constants")
+    ref = CPUReference(plan, {})
+    first = list(ref.forward([batch]).values())
+    second = list(ref.forward([batch]).values())
+    assert all(not torch.equal(a, b) for a, b in zip(first, second))
+    assert not torch.equal(first[0], first[1])
+    assert abs(first[0].mean().item()) < 0.05
+    assert abs(first[0].std().item() - 1.0) < 0.05
+    with replay_normal(torch, draws, 1):
+        eager = model(batch)
+    for got, expected in zip(second, eager):
+        torch.testing.assert_close(got, expected, rtol=0, atol=0)
+
+
+def test_randn_rejects_a_custom_generator_and_training_capture():
+    class RandomForward(nn.Module):
+        def forward(self, x):
+            kwargs = {"generator": self.generator} if self.generator is not None else {}
+            return x + torch.randn(x.shape, **kwargs)
+
+    model = RandomForward().eval()
+    model.generator = torch.Generator()
+    with pytest.raises(ModelGraphError, match="requires a fixed FP32 CPU shape and the model RNG"):
+        capture_model(model, torch.zeros(3))
+    model.generator = None
+    with pytest.raises(ModelGraphError, match="requires FP32 inference capture"):
+        capture_model(model.train(), torch.zeros(3))
 
 
 def _check_forward_and_backward(model, *inputs, atol=2e-4, rtol=1e-4, **capture_kw):

@@ -17,10 +17,11 @@ import sys
 import tempfile
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from openassembler.torchfront.archive import unpack
 from .artifact_archive import match_reusable_weights, pack_artifacts, unpack_artifacts, validate_artifact_size, write_artifacts
+from .model_rng import NORMAL_OP, replay_normal
 from .precision import MATRIX_OPERANDS
 
 
@@ -397,6 +398,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
     _check_example_targets(batches, plan, config)
     reference = None
     numeric_reference = None
+    normal_draws = [(plan['buffers'][s['output']]['shape'], s['attrs']) for s in plan['steps']
+                    if s['kernel'] == NORMAL_OP]
     if verify:
         if source_root is None:
             source_root = output / '_verification_source'
@@ -469,10 +472,12 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 reference.zero_grad(set_to_none=True)
                 if numeric_reference is not None:
                     if config['mode'] != 'training':
+                        numeric_reference._rng_step = runtime._rng_step
                         expected_outputs = numeric_reference.forward(dict(zip((s['name'] for s in plan['inputs']), cpu)))
                         expected_values = [expected_outputs[name] for name in plan['outputs']]
                 else:
-                    with _cpu_capture():
+                    draws = replay_normal(torch, normal_draws, runtime._rng_step) if normal_draws else nullcontext()
+                    with _cpu_capture(), draws:
                         expected = eager_forward(*cpu)
                     from openassembler.modelfront.graph import flatten_outputs
                     expected_outputs = flatten_outputs(plan, expected)
