@@ -26,7 +26,7 @@ from openassembler.torchfront.archive import pack, unpack
 from openassembler.ui.progress import PROGRESS_MODES, StageTracker
 from .discovery_harness import ASSIST_MODES
 from .example_batches import ExampleBatch, load_batches, read_archives
-from .artifact_archive import pack_artifacts, unpack_artifacts
+from .artifact_archive import pack_artifacts, restore_reused_weights, snapshot_weights, unpack_artifacts
 from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES
 
 
@@ -965,10 +965,16 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             active_tracker.done('bundle_src', detail=f'{len(files)} file(s)',
                                 ms=(time.perf_counter() - t_src) * 1000)
 
+            offered_weights = {}
+            weight_snapshot = None
+            if (out_dir / 'model-artifacts.json').is_file():
+                weight_snapshot = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='oa-model-weights-')))
+                offered_weights = snapshot_weights(out_dir, weight_snapshot, digest)
             result = _request({'action': 'compile', 'config': config, 'verify': verify, 'progress': True,
                                'model_only': model_only, 'source_root': str(root),
                                'source_digest': digest,
-                               'source': packed_source, **example_request}, config)
+                               'source': packed_source, **example_request,
+                               **({'available_weights': offered_weights} if offered_weights else {})}, config)
             if result.get('report', {}).get('passed') is False:
                 if getattr(active_tracker, '_by_id', {}).get('verify') and active_tracker._by_id['verify'].state != 'failed':
                     active_tracker.fail('verify', detail='CPU reference mismatch')
@@ -984,6 +990,8 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
             with tempfile.TemporaryDirectory(prefix='oa-model-publish-') as d:
                 staging = Path(d)
                 unpack_artifacts(artifacts, staging)
+                reused = result.get('reused_weights', {})
+                restore_reused_weights(staging, weight_snapshot, offered_weights, reused)
                 if not (staging / 'plan.json').is_file() or not (staging / 'native-ledger.json').is_file():
                     active_tracker.fail('publish', detail='incomplete bundle')
                     raise ModelError('worker did not produce a complete native model bundle')
@@ -1004,8 +1012,13 @@ def compile_model_repository(root: Path, out_dir: Path, *, backend: str | None =
                     (staging / 'inferred-openassembler.toml').write_text(config_text(config))
                     (staging / 'model-discovery.json').write_text(json.dumps(inferred_report, indent=2) + '\n')
                 # Bind storage bytes and configuration in addition to executable text.
-                manifest = {p.relative_to(staging).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                            for p in staging.rglob('*') if p.is_file() and not p.is_symlink()}
+                manifest = {}
+                for p in staging.rglob('*'):
+                    if p.is_file() and not p.is_symlink():
+                        with p.open('rb') as stream:
+                            manifest[p.relative_to(staging).as_posix()] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if any(manifest.get(name) != digest for name, digest in reused.items()):
+                    raise ModelError('reused weights differ from the verified local inventory')
                 (staging / 'model-artifacts.json').write_text(json.dumps({'schema': 1, 'files': manifest}, indent=2) + '\n')
                 with project.output_lock(out_dir):
                     for path in staging.rglob('*'):

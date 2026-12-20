@@ -20,7 +20,7 @@ import traceback
 from contextlib import contextmanager
 
 from openassembler.torchfront.archive import unpack
-from .artifact_archive import pack_artifacts, unpack_artifacts, write_artifacts
+from .artifact_archive import match_reusable_weights, pack_artifacts, unpack_artifacts, validate_artifact_size, write_artifacts
 from .precision import MATRIX_OPERANDS
 
 
@@ -949,17 +949,26 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
                 report['model_bundle_cache']={key:value for key,value in cache_result.items() if key!='native_ledger'}
                 emit('package', 'Packaging model bundle & build report', 'running')
                 pkg_started = time.perf_counter()
-                (output / 'model-build-report.json').write_text(json.dumps(report, indent=2, allow_nan=False))
                 files = {p.relative_to(output).as_posix(): p for p in output.rglob('*')
                          if p.is_file() and p.name != 'writer.lock'}
+                reused = match_reusable_weights(output, request.get('available_weights'))
+                if reused:
+                    report['artifact_reuse'] = {'files': len(reused), 'bytes': sum(files[name].stat().st_size for name in reused)}
+                report_path = output / 'model-build-report.json'
+                report_path.write_text(json.dumps(report, indent=2, allow_nan=False))
+                files[report_path.name] = report_path
+                if reused:
+                    validate_artifact_size(files)
+                    files = {name: path for name, path in files.items() if name not in reused}
                 if artifact_output is None:
                     payload = {"artifacts": base64.b64encode(
                         pack_artifacts({name: path.read_bytes() for name, path in files.items()})).decode()}
                 else:
                     payload = {"artifact_transfer": write_artifacts(files, artifact_output)}
                 emit('package', 'Packaging model bundle & build report', 'done',
-                     detail=f'{len(files)} artifact(s)', ms=(time.perf_counter()-pkg_started)*1000)
-                return {**payload, 'report': report}
+                     detail=f'{len(files)} artifact(s)' + (f', {len(reused)} weights reused' if reused else ''),
+                     ms=(time.perf_counter()-pkg_started)*1000)
+                return {**payload, 'report': report, **({'reused_weights': reused} if reused else {})}
             if request['action'] == 'run':
                 unpack_artifacts(base64.b64decode(request['artifacts'], validate=True), output)
                 return {'report': _run(output, config, bool(request.get('verify')), batches=batches)}

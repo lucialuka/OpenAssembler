@@ -400,6 +400,12 @@ example-batch archive limits remain 256 MiB. The archive stores raw weight files
 without ZIP compression. Modal builds return the artifact ZIP in 8 MiB chunks
 and check the total size and SHA-256 before publishing. Subsequent validation
 still checks the individual artifact manifest, plan, ledger and weight files.
+When recompiling the same source into an existing output directory,
+OpenAssembler snapshots byte-checked local weights. The build worker recompiles
+and verifies the model normally. It omits a weight from the transfer only when
+the freshly generated weight matches the local snapshot's SHA-256. Publication
+restores those bytes and validates the complete artifact manifest. The build
+report records the saved byte and file counts in `artifact_reuse`.
 Weight files retain the existing little-endian FP32, int64 and bool encoding.
 With NumPy installed, the serializer writes contiguous typed buffers directly.
 A local 64 MiB comparison measured a median 43 ms over three writes versus

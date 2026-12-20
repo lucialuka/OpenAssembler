@@ -298,6 +298,13 @@ typed inputs and mutation policy. The compiled method computes one step of
 the original model. The Python rollout, dataset I/O and training remain outside
 the compiled graph.
 
+A repeat through the default command reused 96 byte-matched weight files
+from the same output directory. Transfer fell from 488.3 MiB and 453.9 seconds
+to 1.1 MiB and 0.19 seconds in these runs. The repeat took 96.2 seconds overall,
+including a fresh worker build, all 3 A100 checks, standalone CUDA verification
+and validation of 113 published artifact hashes. A fresh output directory
+requires the full transfer.
+
 ### Full build with 3D spectral layers
 
 Case 10’s unchanged `HybridFNOMeshNet3D` compiled with all four configured

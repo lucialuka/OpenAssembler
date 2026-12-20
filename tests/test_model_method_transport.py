@@ -1,5 +1,7 @@
 """Regression coverage for alternate forward methods and native weight archives."""
+import hashlib
 import io
+import json
 import zipfile
 
 import pytest
@@ -75,3 +77,34 @@ def test_streamed_bundle_checks_sha256_before_publication(tmp_path, what):
         artifact_archive.receive_artifacts(iter(chunks), destination, metadata)
         artifact_archive.unpack_artifacts(destination, tmp_path / "out")
         assert (tmp_path / "out" / "plan.json").read_text() == "{}"
+
+
+def test_repeat_build_reuses_only_snapshotted_matching_weights(tmp_path):
+    output, snapshot, staging = (tmp_path / name for name in ("previous", "snapshot", "staging"))
+    (output / "weights").mkdir(parents=True)
+    weight = "weights/" + "a" * 64 + ".bin"
+    other = "weights/" + "b" * 64 + ".bin"
+    content = b"original"
+    digest = hashlib.sha256(content).hexdigest()
+    (output / weight).write_bytes(content)
+    (output / other).write_bytes(b"changed before snapshot")
+    (output / "model.json").write_text(json.dumps({"source_digest": "same-source"}))
+    (output / "model-artifacts.json").write_text(json.dumps({"schema": 1, "files": {weight: digest, other: digest}}))
+    assert artifact_archive.snapshot_weights(output, snapshot, "other-source") == {}
+    available = artifact_archive.snapshot_weights(output, snapshot, "same-source")
+    assert available == {weight: digest}
+    (output / weight).write_bytes(b"changed while the worker runs")
+
+    weights = {"p": {"path": weight, "sha256": digest}, "q": {"path": other, "sha256": digest}}
+    encoded = artifact_archive.pack_artifacts({"weights.json": json.dumps(weights).encode(), other: content})
+    artifact_archive.unpack_artifacts(encoded, staging)
+    reused = artifact_archive.match_reusable_weights(staging, available)
+    assert reused == {weight: digest}
+    artifact_archive.restore_reused_weights(staging, snapshot, available, reused)
+    assert (staging / weight).read_bytes() == content
+    with pytest.raises(ValueError, match="marked for reuse"):
+        artifact_archive.restore_reused_weights(staging, snapshot, available, reused)
+    with pytest.raises(ValueError, match="outside the verified local inventory"):
+        artifact_archive.restore_reused_weights(staging, snapshot, available, {other: digest})
+    with pytest.raises(ValueError, match="invalid reused weight inventory"):
+        artifact_archive.restore_reused_weights(staging, snapshot, available, {"../outside.bin": digest})
