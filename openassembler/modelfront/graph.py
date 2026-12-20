@@ -88,11 +88,21 @@ def flatten_outputs(plan, actual):
     torch = _torch()
     dtype_map = {"f32": torch.float32, "i64": torch.int64, "bool": torch.bool}
     result = {}
+    logical_outputs = {}
 
     def visit(structure, value, location):
         if "tensor" in structure:
             name = structure["tensor"]
             spec = plan["buffers"][name]
+            if "complex_shape" in structure:
+                dims = structure["complex_shape"]
+                if not isinstance(value, torch.Tensor) or value.dtype != torch.complex64 or list(value.shape) != dims:
+                    raise ModelGraphError(f"{location}: model output differs from captured complex64 shape {dims}")
+                if name in logical_outputs and logical_outputs[name] is not value:
+                    raise ModelGraphError(f"{location}: captured repeated tensor output no longer aliases the same value")
+                logical_outputs[name] = value
+                result[name] = torch.view_as_real(value.resolve_conj().resolve_neg()).reshape(spec["shape"])
+                return
             expected_dtype = dtype_map.get(spec.get("dtype", "f32"), torch.float32)
             if (not isinstance(value, torch.Tensor) or list(value.shape) != spec["shape"]
                     or value.dtype != expected_dtype):
@@ -140,7 +150,7 @@ def _build_concrete_args(method, num_inputs):
     return concrete or None
 
 
-def _make_oa_tracer(torch, example_inputs, root_module):
+def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False):
     from openassembler.ops import CustomOp
 
     class _OAMetaProxy(torch.fx.Proxy):
@@ -200,6 +210,12 @@ def _make_oa_tracer(torch, example_inputs, root_module):
         @property
         def device(self):
             return torch.device("cpu")
+
+        @property
+        def is_cuda(self):
+            if cpu_device_branches:
+                return False
+            return super().__getattr__("is_cuda")
 
     class OAFxTracer(torch.fx.Tracer):
         def __init__(self):
@@ -373,7 +389,7 @@ def _make_oa_tracer(torch, example_inputs, root_module):
 
 def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   allow_inplace=False, dropout="error", seed=7,
-                  output_key=None, output_index=None, forward_method="forward"):
+                  output_key=None, output_index=None, forward_method="forward", cpu_device_branches=False):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
     Supported operations include Linear, FP32 convolutions, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
@@ -398,6 +414,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         raise ModelGraphError("specify at most one of output_key or output_index")
     if not isinstance(model, torch.nn.Module):
         raise ModelGraphError("model factory must return a torch.nn.Module")
+    if type(cpu_device_branches) is not bool or (cpu_device_branches and model.training):
+        raise ModelGraphError("cpu_device_branches is a Boolean option for inference capture")
     if isinstance(example_inputs, torch.Tensor):
         example_inputs = (example_inputs,)
     elif isinstance(example_inputs, (tuple, list)):
@@ -412,11 +430,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         is_example = position < len(example_inputs)
         is_param = not is_example and isinstance(tensor, torch.nn.Parameter)
         allowed_dtypes = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
+        if is_example and not model.training and math_mode == "fp32":
+            allowed_dtypes += (torch.complex64,)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype not in allowed_dtypes or tensor.layout != torch.strided
                 or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
-            dtypes = "FP32" if is_param else "FP32, int64 index or Boolean mask"
+            dtypes = ("FP32" if is_param else "FP32, int64 index or Boolean mask"
+                      + (", or complex64 in FP32 inference" if is_example else ""))
             raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
+        if tensor.dtype == torch.complex64 and (tensor.is_conj() or tensor.is_neg()
+                or tensor.numel() > 2**27 or not bool(torch.isfinite(tensor).all())):
+            raise ModelGraphError("complex64 capture inputs require finite, materialized values within the storage limit")
         if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
             if not is_example or not bool((torch.isfinite(tensor) | torch.isneginf(tensor)).all()):
                 raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
@@ -457,7 +481,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     concrete = _build_concrete_args(getattr(captured, forward_method), len(example_inputs))
     try:
         # Never execute shape propagation against the caller's mutable state.
-        tracer = _make_oa_tracer(torch, example_inputs, captured)
+        tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches)
         tracer.traced_func_name = forward_method
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
@@ -781,6 +805,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             view([out], name)
         return name
 
+    complex_outputs = {}
+
     def structure(value):
         if value is None:
             return {"const": None}
@@ -800,6 +826,15 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                         plan["outputs"].append(item)
                     parts.append({"tensor": item})
                 return {"tuple" if isinstance(resolved, tuple) else "list": parts}
+            if isinstance(resolved, ComplexValue):
+                if model.training or math_mode != "fp32":
+                    fail(value, "complex64 outputs require FP32 inference")
+                dims = shape(value, complex_ok=True)
+                if value not in complex_outputs:
+                    complex_outputs[value] = pack_complex(resolved, math.prod(dims))
+                    plan["outputs"].append(complex_outputs[value])
+                    plan["has_complex_outputs"] = True
+                return {"tensor": complex_outputs[value], "complex_shape": dims}
             name = tensor(value, value)
             if name not in plan["outputs"]:
                 plan["outputs"].append(name)
@@ -1337,6 +1372,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         return emit("index_select", [source, index], buffer(node.name, dims, dtype=src["dtype"]),
                     {"dim": axis, "wrap_negative": wrap_negative})
 
+    def select_slice(name, key):
+        from .kernels_coverage import normalize_index
+        out, index = normalize_index(plan["buffers"][name]["shape"], key)
+        return emit("basic_slice", [name], fresh("spectral_slice", out), {"index": index})
+
+    def split_complex(packed, dims):
+        flat_dims = [math.prod(dims), 2]
+        if plan["buffers"][packed]["shape"] != flat_dims:
+            packed = view([packed], fresh("complex_pairs", flat_dims))
+        return ComplexValue(*(view([select_slice(packed, (slice(None), i))], fresh("complex_lane", dims))
+                              for i in (0, 1)))
+
+    def pack_complex(value, count):
+        columns = [view([v], fresh("paired_lane", [count, 1])) for v in (value.real, value.imag)]
+        return emit("concat", columns, fresh("paired_flat", [count, 2]), {"axis": 1})
+
     def lower_spectral_node(node):
         from .einsum import einsum_arguments, lower_einsum
         from .kernels_coverage import normalize_index
@@ -1353,10 +1404,6 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             if not isinstance(value, ComplexValue):
                 fail(node, "expected a captured complex64 operand")
             return value.real, value.imag
-
-        def select_slice(name, key):
-            out, index = normalize_index(plan["buffers"][name]["shape"], key)
-            return emit("basic_slice", [name], fresh("spectral_slice", out), {"index": index})
 
         if target in (torch.fft.rfftn, torch.fft.irfftn):
             if math_mode != "fp32" or set(node.kwargs) - {"input", "s", "dim", "norm"}:
@@ -1432,14 +1479,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if target is torch.view_as_complex:
             if not isinstance(first, str) or plan["buffers"][first]["dtype"] != "f32":
                 fail(node, "view_as_complex expects a contiguous paired FP32 tensor")
-            count = math.prod(dims)
-            flat = view([first], fresh("complex_pairs", [count, 2]))
-            return ComplexValue(*(view([select_slice(flat, (slice(None), i))], fresh("complex_lane", dims))
-                                  for i in (0, 1)))
+            return split_complex(first, dims)
         if target is torch.view_as_real:
-            count = math.prod(dims[:-1])
-            columns = [view([v], fresh("paired_lane", [count, 1])) for v in parts(first)]
-            merged = emit("concat", columns, fresh("paired_flat", [count, 2]), {"axis": 1})
+            if not isinstance(first, ComplexValue):
+                fail(node, "view_as_real expects a captured complex64 operand")
+            merged = pack_complex(first, math.prod(dims[:-1]))
             return view([merged], buffer(node.name, dims))
         if target is operator.getitem:
             key = _resolve_slice_arg(args[1])
@@ -1477,9 +1521,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     for node in traced.graph.nodes:
         if node.op == "placeholder":
             if input_index < len(example_inputs):
-                name = buffer(node.name, shape(node), {torch.float32:"f32", torch.int64:"i64", torch.bool:"bool"}[node.meta["tensor_meta"].dtype])
-                plan["inputs"].append({"name": name, **plan["buffers"][name]})
-                values[node] = name
+                dtype = node.meta["tensor_meta"].dtype
+                dims = shape(node, complex_ok=True)
+                if dtype == torch.complex64:
+                    name = buffer(node.name, [math.prod(dims), 2])
+                    plan["inputs"].append({"name": name, **plan["buffers"][name]})
+                    plan.setdefault("complex_inputs", {})[name] = dims
+                    values[node] = split_complex(name, dims)
+                else:
+                    name = buffer(node.name, dims, {torch.float32:"f32", torch.int64:"i64", torch.bool:"bool"}[dtype])
+                    plan["inputs"].append({"name": name, **plan["buffers"][name]})
+                    values[node] = name
                 input_index += 1
             elif node.args:
                 constants[node] = node.args[0]
@@ -2346,10 +2398,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 dim = (module.dim if module is not None else
                        resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim")))
                 dtype = node.args[2] if len(node.args) > 2 else node.kwargs.get("dtype")
-                if type(dim) is not int or dim not in (-1, len(dims)-1) or dtype is not None:
-                    fail(node, "native softmax requires the last dimension and unchanged FP32 dtype")
-                if not dims:
-                    fail(node, "native softmax needs at least one dimension")
+                if type(dim) is not int or not -len(dims) <= dim < len(dims) or dtype is not None:
+                    fail(node, "native softmax requires a static axis and unchanged FP32 dtype")
+                axis = dim % len(dims)
+                if axis != len(dims) - 1:
+                    if len(dims) > 5:
+                        fail(node, "non-last-axis softmax requires rank 2–5")
+                    axes = [i for i in range(len(dims)) if i != axis] + [axis]
+                    moved = [dims[i] for i in axes]
+                    x = emit("permute", [x], fresh("softmax_axis", moved), {"axes": axes})
+                    y = emit("softmax", [x], fresh("softmax_rows", moved))
+                    emit("permute", [y], name, {"axes": [axes.index(i) for i in range(len(dims))]})
+                    values[node] = name
+                    continue
             else:
                 approximate = (module.approximate if module is not None else
                                node.args[1] if len(node.args) > 1 else node.kwargs.get("approximate", "none"))
@@ -2682,6 +2743,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         values[node] = name
     if input_index != len(example_inputs) or not plan["outputs"]:
         raise ModelGraphError("capture input count differs from examples or produced no tensor output")
+    if cpu_device_branches:
+        plan["cpu_device_branches"] = True
     if output_key is not None and output_index is not None:
         raise ModelGraphError("specify at most one of output_key or output_index")
     if output_key is not None:
@@ -3088,6 +3151,8 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
     from .kernels_mse import mse_partial_spec, use_parallel_mse
     from .optimization import validate_storage, storage_layout
     reuse_storage = validate_storage(plan) is not None
+    if plan.get("complex_inputs") or plan.get("has_complex_outputs"):
+        raise ModelGraphError("complex64 model interfaces support inference only")
     result = copy.deepcopy(plan)
     result.pop("mse_partials_for", None)
     output = result["outputs"][0]
@@ -3131,6 +3196,7 @@ def preflight_model_graph(
     example_inputs,
     *,
     allow_inplace=False,
+    cpu_device_branches=False,
     dropout="error",
     autograd_functions="error",
     math_mode="fp32",
@@ -3175,6 +3241,7 @@ def preflight_model_graph(
             math_mode=math_mode, source_root=source_root, seed=seed,
             output_key=output_key, output_index=output_index, forward_method=forward_method,
             allow_inplace=allow_inplace,
+            cpu_device_branches=cpu_device_branches,
             dropout=dropout,
         )
         output_structure = plan.get("output_structure")

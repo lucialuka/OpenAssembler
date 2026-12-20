@@ -275,8 +275,12 @@ def validate_gate2_config(cfg: dict) -> tuple[bool, str | None]:
         return False, "model input exceeds the bounded native model element limit (2^28)"
 
     dtypes = cfg.get("input_dtypes", ["f32"] * len(shapes))
-    if not isinstance(dtypes, list) or len(dtypes) != len(shapes) or any(t not in ("f32", "i64", "bool") for t in dtypes):
-        return False, "model.input_dtypes must declare f32, i64 or bool for each input"
+    if not isinstance(dtypes, list) or len(dtypes) != len(shapes) or any(t not in ("f32", "i64", "bool", "c64") for t in dtypes):
+        return False, "model.input_dtypes must declare f32, i64, bool or c64 for each input"
+    if "c64" in dtypes and (cfg.get("mode", "inference") != "inference" or cfg.get("math", "fp32") != "fp32"):
+        return False, "c64 model inputs require FP32 inference"
+    if any(t == "c64" and math.prod(s) > 2**27 for s, t in zip(shapes, dtypes)):
+        return False, "c64 input exceeds the bounded model storage limit"
 
     ranges = cfg.get("input_ranges", [[0, 1] for _ in shapes])
     if not isinstance(ranges, list) or len(ranges) != len(shapes):

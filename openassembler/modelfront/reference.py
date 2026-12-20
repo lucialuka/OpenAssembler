@@ -493,6 +493,9 @@ class CPUReference:
             inputs = dict(zip((x["name"] for x in self.plan["inputs"]), inputs))
         if set(inputs) != {x["name"] for x in self.plan["inputs"]}:
             raise ModelGraphError("mathematical reference input names differ from capture")
+        if self.plan.get("complex_inputs"):
+            from .spectral import physical_inputs
+            inputs = physical_inputs(self.plan, inputs, self.torch)
         with self.torch.no_grad():
             self._forward_rng_step = self._rng_step
             self._rng_step += 1

@@ -27,7 +27,7 @@ class ExampleBatch:
 
     @property
     def dtypes(self) -> list[str]:
-        names = {"float32": "f32", "int64": "i64", "bool": "bool"}
+        names = {"float32": "f32", "int64": "i64", "bool": "bool", "complex64": "c64"}
         return [names[value.dtype.name] for value in self.inputs]
 
 
@@ -90,10 +90,10 @@ def load_batches(archives: list[bytes]) -> list[ExampleBatch]:
                         shape, _, dtype = header[version](stream)
                         allowed = (np.dtype("float32"), np.dtype("int64"))
                         if not is_target:
-                            allowed += (np.dtype("bool"),)
+                            allowed += (np.dtype("bool"), np.dtype("complex64"))
                         if dtype not in allowed:
                             raise ValueError(f"{name[:-4]} requires native-endian "
-                                             + ("float32 or int64" if is_target else "float32, int64, or bool"))
+                                             + ("float32 or int64" if is_target else "float32, int64, bool, or complex64"))
                         count = math.prod(shape)
                         if (any(dim <= 0 for dim in shape) or count > 2**28
                                 or (not shape and not is_target)):

@@ -11,6 +11,18 @@ class ComplexValue:
     imag: str
 
 
+def physical_inputs(plan, inputs, torch):
+    """Bind contiguous complex64 inputs to their interleaved FP32 storage views."""
+    result = dict(inputs)
+    for name, shape in plan.get("complex_inputs", {}).items():
+        value = inputs[name]
+        if (not isinstance(value, torch.Tensor) or value.dtype != torch.complex64 or list(value.shape) != shape
+                or not value.is_contiguous() or value.is_conj() or value.is_neg()):
+            raise ValueError(f"{name} needs a contiguous complex64 tensor of shape {shape}")
+        result[name] = torch.view_as_real(value).reshape(-1, 2)
+    return result
+
+
 def basis(torch, length, *, half=False, inverse=False, norm="backward"):
     """Rows are output positions and columns are input positions."""
     space = torch.arange(length, dtype=torch.float64)

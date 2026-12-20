@@ -14,17 +14,25 @@ from .graph import ModelGraphError
 from .precision import FP16_MATH
 
 
-def _restore(structure, outputs):
+def _restore(structure, outputs, complex_outputs=None):
+    if complex_outputs is None:
+        complex_outputs = {}
     if "const" in structure:
         return structure["const"]
     if "tensor" in structure:
-        return outputs[structure["tensor"]]
+        name = structure["tensor"]
+        value = outputs[name]
+        if "complex_shape" in structure:
+            if name not in complex_outputs:
+                complex_outputs[name] = torch.view_as_complex(value.view(*structure["complex_shape"], 2))
+            return complex_outputs[name]
+        return value
     if "tuple" in structure:
-        return tuple(_restore(x, outputs) for x in structure["tuple"])
+        return tuple(_restore(x, outputs, complex_outputs) for x in structure["tuple"])
     if "list" in structure:
-        return [_restore(x, outputs) for x in structure["list"]]
+        return [_restore(x, outputs, complex_outputs) for x in structure["list"]]
     if "dict" in structure:
-        return {key: _restore(value, outputs) for key, value in structure["dict"].items()}
+        return {key: _restore(value, outputs, complex_outputs) for key, value in structure["dict"].items()}
     raise ModelGraphError("invalid native model output structure")
 
 
@@ -266,6 +274,10 @@ class CompiledModel(torch.nn.Module):
             raise RuntimeError('close the prepared training replay before conventional autograd')
         if len(inputs) != len(self._input_names):
             raise ModelGraphError(f"native model expects {len(self._input_names)} tensor inputs")
+        if self.plan.get("complex_inputs") or self.plan.get("has_complex_outputs"):
+            if torch.is_grad_enabled():
+                raise ModelGraphError("complex64 model interfaces require native_forward or torch.no_grad inference")
+            return self.native_forward(inputs)
         states = tuple(getattr(self, name) for name in self._state_attributes)
         values = _NativeCall.apply(self, *inputs, *states)
         outputs = dict(zip(self.plan["outputs"], values))

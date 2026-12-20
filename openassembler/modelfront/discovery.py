@@ -1902,7 +1902,7 @@ def config_text(config: dict, *, minimal: bool = False) -> str:
     if config.get('loss') and (config['loss'] != 'mse' or (not minimal and config.get('mode') == 'training')):
         lines.append(f'loss = {_toml_value(config["loss"])}')
     for opt_field in ('ignore_index', 'label_smoothing', 'output_key', 'output_index',
-                      'dropout', 'allow_inplace', 'prepare', 'autograd_functions',
+                      'dropout', 'allow_inplace', 'cpu_device_branches', 'prepare', 'autograd_functions',
                       'clip_grad_norm',
                       'optimizer', 'beta1', 'beta2', 'epsilon', 'weight_decay',
                       'momentum', 'dampening', 'nesterov', 'maximize', 'amsgrad',

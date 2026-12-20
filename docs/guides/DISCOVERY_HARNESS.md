@@ -175,7 +175,8 @@ does not compile the surrounding Python application or validate training.
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
-| 12–17 | Batch records still need exact dimensions and types. Cases 12, 13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 12–16 | Batch records still need exact dimensions and types. Cases 12, 13 and 16 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 17 | [Model-only inference verified with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
 The independent CUDA smoke test uses
 `python -m openassembler compile FILE.cu --frontend native --verify --out-dir DIR`.
@@ -411,6 +412,43 @@ also passed its interpreter checks. The complete build took 394.8 seconds
 including 309.6 seconds of artifact transfer. The initialized inference
 graph uses [scalar model state and hyperbolic operators](../reference/MODELS.md).
 The streaming application and checkpoint data remain outside this build.
+
+### Complex64 inference with named batches
+
+The unchanged primary class in case 17 compiled with its configured 128×128
+tiles and 462,108 initialized model parameters. The contract used
+`cpu_device_branches = true` to select the PyTorch reference branch at its
+optional CUDA extension dispatch. Non-last-axis softmax, bilinear sampling
+and paired FP32 arithmetic lowered to native kernels. The two synthetic
+archives provide these exact fields in the model’s record input.
+
+| NPZ key | Shape | NumPy dtype |
+|---|---|---|
+| `batch.dem_geo` | `[1,4,128,128]` | `float32` |
+| `batch.hsi` | `[1,64,128,128]` | `float32` |
+| `batch.optical_valid` | `[1]` | `bool` |
+| `batch.sar_complex` | `[1,2,128,128]` | `complex64` |
+| `batch.wavelengths_nm` | `[1,64]` | `float32` |
+
+The external TOML selected
+`models/architecture.py:CrossSensorEarthFoundationModel`, using the repository’s
+`configs/default.yaml` mapping as the single constructor argument. It recorded
+the sorted field names, exact input shapes, input dtypes and inference policy.
+
+```bash
+python -m openassembler compile testcases/17_hyperspectral_sar_earth_foundation \
+  --model-config /tmp/oa-case17.toml --model-only --backend modal --verify \
+  --example-batch /tmp/oa-case17-0.npz --example-batch /tmp/oa-case17-1.npz \
+  --out-dir /tmp/oa-case17
+```
+
+The 1,045-step graph used 266 native kernels. On a Modal A100-SXM4-40GB all
+5 outputs passed on each of 3 iterations, with maximum absolute component
+difference 1.28 × 10⁻⁵ at `atol=1e-5` and `rtol=1e-4`. Compilation took
+73.0 seconds and the model bundle validated 61 artifact hashes. A separate
+saved-bundle run with the same batches passed 15/15 checks again. This build
+used model-only scope. The separate CUDA backward kernel remains outside
+this verification result.
 
 ### Component builds
 

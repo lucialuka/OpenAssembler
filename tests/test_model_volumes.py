@@ -34,6 +34,44 @@ def check_graph(model, inputs, *, inplace=False):
     return plan
 
 
+@pytest.mark.parametrize("axis", [1, -2])
+def test_nonlast_softmax_preserves_values_and_derivatives(axis):
+    x = torch.randn(2, 3, 4, 5, requires_grad=True)
+    check_graph(torch.nn.Softmax(dim=axis), (x,))
+
+
+def test_complex64_inference_preserves_values_and_structure():
+    from openassembler.modelfront.autograd import _restore
+
+    class ComplexModel(torch.nn.Module):
+        def forward(self, x):
+            if x.is_cuda:
+                return {"out": x}
+            z = torch.complex(x.real.softmax(dim=1), -x.imag)
+            return {"out": z, "same": z, "real": z.real}
+
+    model = ComplexModel().eval()
+    x = torch.randn(2, 3, 4, dtype=torch.complex64)
+    with pytest.raises(ModelGraphError, match="control flow"):
+        capture_model(model, (x,))
+    plan = optimize_plan(capture_model(model, (x,), cpu_device_branches=True), reuse_storage=True)
+    prepare(plan)
+    assert plan["complex_inputs"] == {"x": [2, 3, 4]}
+    assert all(spec["dtype"] != "c64" for spec in plan["buffers"].values())
+    assert plan["cpu_device_branches"] is True
+    ref = CPUReference(plan, {})
+    actual = _restore(plan["output_structure"], ref.forward((x,)))
+    expected = model(x)
+    assert actual["out"] is actual["same"]
+    for key in actual:
+        torch.testing.assert_close(actual[key], expected[key])
+    assert len(flatten_outputs(plan, expected)) == 2
+    with pytest.raises(ValueError, match="contiguous complex64 tensor"):
+        ref.forward((x.real.contiguous(),))
+    with pytest.raises(ModelGraphError, match="no longer aliases"):
+        flatten_outputs(plan, {**expected, "same": expected["out"].clone()})
+
+
 @pytest.mark.parametrize("norm", ["backward", "ortho", "forward"])
 @pytest.mark.parametrize("dims", [(-1,), (1, 2), (2, 0, 1)])
 def test_real_fft_and_inverse_paired_components(norm, dims):

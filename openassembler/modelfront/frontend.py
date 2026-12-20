@@ -388,8 +388,8 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
     if progress:
         progress('Validating input shapes, data types and the numerical policy')
     dtypes=model.get('input_dtypes',['f32']*len(shapes))
-    if not isinstance(dtypes,list) or len(dtypes)!=len(shapes) or any(t not in ('f32','i64','bool') for t in dtypes):
-        raise ModelError('model.input_dtypes must declare f32, i64 or bool for each input')
+    if not isinstance(dtypes,list) or len(dtypes)!=len(shapes) or any(t not in ('f32','i64','bool','c64') for t in dtypes):
+        raise ModelError('model.input_dtypes must declare f32, i64, bool or c64 for each input')
     ranges=model.get('input_ranges',[[0,1] for _ in shapes])
     if not isinstance(ranges,list) or len(ranges)!=len(shapes):raise ModelError('input_ranges must match input count')
     for dtype,bounds in zip(dtypes,ranges):
@@ -402,6 +402,11 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
     mode = model.get('mode', 'inference')
     if mode not in ('inference', 'training'):
         raise ModelError('model.mode must be inference or training')
+    if 'c64' in dtypes and (mode != 'inference' or math_mode != 'fp32'):
+        raise ModelError('c64 model inputs require FP32 inference')
+    for shape, dtype in zip(shapes, dtypes):
+        if dtype == 'c64' and math.prod(shape) > 2**27:
+            raise ModelError('c64 input exceeds the bounded model storage limit')
     if model.get('loss','mse') not in ('mse','cross_entropy'):raise ModelError('loss must be mse or cross_entropy')
     if any(k in model for k in ('capturable','differentiable','foreach','fused','decoupled_weight_decay')):
         raise ModelError('unsupported optimizer option; use explicit SGD, Adam or AdamW policy')
@@ -499,6 +504,11 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
     if type(allow_inplace) is not bool:
         raise ModelError('model.allow_inplace must be true or false')
     values['allow_inplace'] = allow_inplace
+    cpu_device_branches = model.get('cpu_device_branches', False)
+    if type(cpu_device_branches) is not bool or (cpu_device_branches and mode != 'inference'):
+        raise ModelError('model.cpu_device_branches is a Boolean option for inference capture')
+    if cpu_device_branches:
+        values['cpu_device_branches'] = True
     prepare_mode = model.get('prepare', 'strict')
     if prepare_mode not in ('strict', 'auto_cpu_fp32'):
         raise ModelError('model.prepare must be "strict" or "auto_cpu_fp32"')

@@ -107,15 +107,16 @@ build_backend = "modal"
 |---|---|---|
 | `entrypoint` | required (unless discovered) | Python file in the repository, relative to repo root |
 | `factory` | `create_model` (or discovered) | Top-level class or function returning a CPU FP32 `nn.Module` |
-| `forward_method` | `forward` | Public instance method used for CPU capture and verification. A static, typed inference helper can establish a `forward_*` method. |
+| `forward_method` | `forward` | Public instance method used for CPU capture and verification. A static, typed inference helper can establish the method. |
 | `factory_args`, `factory_kwargs` | empty | JSON-compatible constructor values; `factory_args_json` / `factory_kwargs_json` allow `null` |
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_fields` | omitted for positional inputs | Sorted field names for one statically matched tensor record argument. Named example batches infer this field order. |
-| `input_dtypes` | `f32` each | `f32`, `i64`, or `bool` |
+| `input_dtypes` | `f32` each | `f32`, `i64`, `bool`, or `c64` for FP32 inference |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`-2^31 <= lo < hi <= 2^31`) for synthetic `i64` inputs. `EmbeddingBag` offsets follow the bag's token-count contract. |
 | `math` | `fp32` | `f16_rne_f32_accum` and `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. `tf32x3_f32_accum` uses three TF32 products for selected FP32 forward projections. |
 | `mode` | `inference` | Or `training` |
+| `cpu_device_branches` | `false` | In inference, `true` specializes tensor `.is_cuda` predicates to their CPU reference branch during capture. Use this in a saved model contract when the CPU branch expresses the desired model operation. |
 | `loss` | `mse` | Or `cross_entropy` (rank-2+ `[..., classes]` logits) |
 | `ignore_index` | none | Integer label index ignored by `cross_entropy` loss and gradient |
 | `label_smoothing` | `0.0` | Cross-entropy label smoothing factor in `[0.0, 1.0)` |
@@ -182,7 +183,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Loss | Training only. Inference builds ignore discovered training settings and support multiple outputs. MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (device-checked), with optional `ignore_index` and `label_smoothing` for small and wide (>1024) vocabularies. |
 
 **Currently outside the model operator boundary:** spatial or grouped `Conv3d`,
-`ConvTranspose3d`, other FFT and grid-sampling modes, complex inputs and outputs,
+`ConvTranspose3d`, other FFT and grid-sampling modes, complex-valued training interfaces,
 general scatter, multi-tensor advanced indexing,
 Boolean-mask indexing, data-dependent control flow (`while` or tensor-value `if`), dynamic shapes
 per build, `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes,
@@ -194,6 +195,18 @@ matrices and lowers each axis through the native FP32 linear kernels. With
 `--allow-inplace`, consecutive static writes into compiler-tracked complex
 zero scratch lower to tensor updates. This path supports the spectral blocks
 in [case 10](../guides/DISCOVERY_HARNESS.md#full-build-with-3d-spectral-layers).
+
+For FP32 inference, contiguous materialized `complex64` tensors can cross the
+model interface. The plan uses interleaved FP32 storage views for those inputs
+and records the logical shape and output structure. A complex input occupies
+two FP32 elements per complex value, with a maximum of $2^{27}$ values. The
+native runtime operates on the real and imaginary parts. The PyTorch host
+binding reconstructs complex outputs in `native_forward` and in a
+`torch.no_grad()` forward.
+
+FP32 softmax supports a fixed non-last axis at ranks two through five. The
+compiler moves that axis to the end, applies native row softmax, and restores
+the original axis order. Backward uses the same layout transforms.
 
 ### Einstein summation
 

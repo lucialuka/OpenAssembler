@@ -158,7 +158,7 @@ imports are auto-installed on Modal while guarded `try/except ImportError` and G
 | Works automatically / via flag | Not yet supported (fails with file + line) |
 |---|---|
 | `Linear`, `matmul` (rank 2–5), `bmm`, static FP32 `torch.einsum` (rank 0–8) | Dynamic shapes or data-dependent `if`/`while` in `forward` |
-| `Conv1d`/`Conv2d` (grouped/depthwise), `ConvTranspose1d`/`ConvTranspose2d`, `MaxPool2d`/`AvgPool2d`/`AdaptiveAvgPool2d(1)` | 3D convolutions, `grid_sample`, complex contractions |
+| `Conv1d`/`Conv2d` (grouped/depthwise), pointwise `Conv3d`, `ConvTranspose1d`/`ConvTranspose2d`, 2D pooling, zero-padded bilinear `grid_sample`, finite real Fourier transforms and two-input complex `einsum` | Spatial or grouped `Conv3d`, `ConvTranspose3d`, complex-valued training interfaces |
 | ~20 activations (incl. `inplace=True` with `allow_inplace = true`), `+=`/`-=`/`*=`/`/=` SSA, arithmetic, `sin`/`cos`, `where`, `masked_fill` | General scatter, Boolean mask indexing, multi-tensor indexing |
 | `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d/3d` (training running state + eval), `softmax`, `argmax`/`argmin` | Arbitrary mutable buffers beyond BatchNorm & Philox RNG |
 | `Embedding`, `EmbeddingBag`, `torch.gather`, `index_select` / `x[..., pos, :]`, fused `Linear` shortlists, `MultiheadAttention`, SDPA (GQA, Boolean/additive masks, short-query decode) | `MHA` `bias_k`/`bias_v`/`add_zero_attn`, general autocast |
@@ -194,7 +194,8 @@ For `forward(self, batch)` with a single matching dataclass and direct tensor fi
 name the arrays `batch.FIELD`. Use the exact fields reported in
 `model_discovery.scaffolding.forward_interface.input_fields`. Fields the model never
 reads stay out of the archive. The saved bundle records the field order and checks it
-during replay. For example, for a model that reads `batch.values` and `batch.mask`:
+during replay. FP32 inference also accepts contiguous NumPy `complex64` fields.
+Here is an archive for a model that reads `batch.values` and `batch.mask`.
 
 ```python
 np.savez("named.npz", **{"batch.values": values.astype(np.float32), "batch.mask": mask.astype(bool)})

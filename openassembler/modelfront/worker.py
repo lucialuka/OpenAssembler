@@ -233,6 +233,7 @@ def _examples(config: dict, iteration: int = 0, *, plan=None):
     for shape,dtype,bounds in zip(config['input_shapes'],config.get('input_dtypes',['f32']*len(config['input_shapes'])),config.get('input_ranges',[[0,1]]*len(config['input_shapes']))):
         if dtype=='f32':value=torch.randn(shape,generator=generator,dtype=torch.float32)*0.25
         elif dtype=='i64':value=torch.randint(bounds[0],bounds[1],shape,generator=generator,dtype=torch.int64)
+        elif dtype=='c64':value=torch.view_as_complex(torch.randn([*shape, 2],generator=generator)*0.25)
         else:value=torch.randint(0,2,shape,generator=generator,dtype=torch.int64).bool()
         result.append(value)
     if plan and plan.get('ragged_domains'):
@@ -761,6 +762,7 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
                     output_key=config.get('output_key'), output_index=config.get('output_index'),
                     forward_method=_capture_method(config),
                     allow_inplace=config.get('allow_inplace', False), dropout=config.get('dropout', 'error'),
+                    cpu_device_branches=config.get('cpu_device_branches', False),
                     autograd_functions=config.get('autograd_functions', 'error'),
                     optimizer_name=config.get('optimizer_policy', {'name': 'sgd'})['name'],
                 )
@@ -838,6 +840,7 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
                         math_mode=config['math'],
                         source_root=source,
                         allow_inplace=config.get('allow_inplace', False),
+                        cpu_device_branches=config.get('cpu_device_branches', False),
                         dropout=config.get('dropout', 'error'),
                         seed=config.get('seed', 7),
                         output_key=config.get('output_key'),

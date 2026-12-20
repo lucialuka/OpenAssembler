@@ -703,6 +703,8 @@ class Runtime:
     def forward(self, inputs, parameters=None, *, require_tape=False, _commit_state=True):
         if self._tape is not None:
             raise RuntimeError("native runtime has an outstanding backward tape; finish backward or discard_tape first")
+        if require_tape and (self.plan.get("complex_inputs") or self.plan.get("has_complex_outputs")):
+            raise ValueError("complex64 model interfaces support inference only")
         if parameters is not None:
             self.weights = dict(parameters)
         if isinstance(inputs, (list, tuple)):
@@ -711,7 +713,11 @@ class Runtime:
             inputs = dict(zip((s["name"] for s in self.plan["inputs"]), inputs))
         if set(inputs) != {s["name"] for s in self.plan.get("inputs", [])}:
             raise ValueError("native model input names mismatch")
-        values = dict(inputs)
+        if self.plan.get("complex_inputs"):
+            from .spectral import physical_inputs
+            values = physical_inputs(self.plan, inputs, self.torch)
+        else:
+            values = dict(inputs)
         for spec in self.plan.get("parameters", []):
             name = spec["name"]
             if name not in self.weights and spec.get("target") in self.weights:
