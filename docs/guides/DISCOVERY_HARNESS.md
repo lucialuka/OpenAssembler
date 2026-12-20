@@ -153,10 +153,10 @@ A [read-only audit](../../compiler_exp/discovery_harness/bindings-audit.json) ra
 and hybrid paths on cases 06–17. Reproduce with
 `python compiler_exp/discovery_harness/audit_bindings.py testcases`. The callback
 records requests and would abstain. All 12 cases identified the primary class and made
-zero provider requests. Case 08 passed CPU preflight. Eleven stopped earlier.
+zero provider requests. Cases 08 and 09 passed CPU preflight. Ten stopped earlier.
 
 A separate CLI run with the same unchanged checkouts, default repository scope and
-no shape, entrypoint, mode or batch hints completed **1/12** full inference builds.
+no shape, entrypoint, mode or batch hints completed **2/12** full inference builds.
 These results cover the primary model's forward and separate native sources. A build
 does not compile the surrounding Python application or validate training.
 
@@ -165,7 +165,7 @@ does not compile the surrounding Python application or validate training.
 | 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
 | 07 | Required per-example point lists and dynamic scatter |
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
-| 09 | The original audit stopped on the missing `forward`. The [method profile](#selecting-an-observed-forward-method) now passes CPU preflight. |
+| 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | No exact four-tensor binding, plus spectral transforms, 3D convolution and scatter |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–17 | Batch records still need exact dimensions and types. Cases 12, 13, 16 and 17 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
@@ -233,6 +233,22 @@ arrays, and concatenation of equal-shaped tensors. For case 09 this binds
 `[[2,512,1536],[2,150,256],[2],[2]]`. The fourth input is int64 with range
 `[7,257)` for synthetic examples. The constructor keeps all 12 configured blocks.
 CPU FX preflight accepts the observed method without a provider request.
+
+```bash
+python -m openassembler compile testcases/09_av_flow_codec \
+  --discovery-assistant hybrid --backend modal --verify \
+  --build-budget 1200 --out-dir /tmp/oa-full-09
+```
+
+The no-hint run used synthetic inputs and the default repository scope. The
+1,195-step plan used 180 native kernels. A Modal A100-SXM4-40GB passed all four
+output comparisons on each of three iterations (12/12, maximum absolute
+difference 6.41 × 10⁻⁷ at `atol=1e-5` and `rtol=1e-4`). The standalone CUDA
+unit compiled and passed verification. The published bundle contained 275
+hash-checked artifacts. Discovery took 4.21 seconds. The full run took
+22 minutes 35.6 seconds under a 1,200-second build budget, including 20 minutes
+8.1 seconds transferring the 991.4 MiB ZIP. A previous single-response transfer
+timed out after the worker had assembled and verified the graph.
 
 `--forward-method NAME` also selects a public instance method explicitly, with
 `--example-batch` or other shape evidence. The compiled plan fixes optional
