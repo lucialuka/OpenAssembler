@@ -9,6 +9,7 @@ import importlib.util
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -109,6 +110,37 @@ def test_custom_step_with_inferred_arguments_and_derived_backward(tmp_path):
     # backward: d(2x)/dx recomputed from the reference sub-plan
     assert "mul" in [s["kernel"] for s in plan["backward"]["steps"]]
     assert "backward_unavailable" not in plan
+
+
+def test_custom_workspace_uses_a_distinct_aligned_region(tmp_path):
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.registry import apply, validate
+    from openassembler.modelfront.worker import _custom_op_checks
+
+    mod = load(tmp_path, """
+    def add_one(x):
+        return x + 1.0
+
+    class Model(nn.Module):
+        def forward(self, x):
+            return add_one(x)
+    """)
+    bindings = validate([{"replace": "model.py:add_one", "kernel": "kernels/k.py:split2", "backward": "none",
+                          "args": ["x", "out", "work0", "x.numel()"], "workspaces": ["x.shape"]}])
+    apply(tmp_path, bindings)
+    x = torch.arange(5, dtype=torch.float32)
+    plan = capture_model(mod.Model().eval(), x, source_root=tmp_path)
+    prepare(plan)
+    step = next(step for step in plan["steps"] if step["kernel"] == "custom")
+    assert step["attrs"]["args"][:3] == [{"in": 0}, {"out": 0}, {"out": 32}]
+    assert step["attrs"]["workspace_sizes"] == [5]
+    assert plan["buffers"][step["output"]]["shape"] == [16]
+    assert plan["buffers"][plan["outputs"][0]]["shape"] == [5]
+    packed = torch.full((16,), float("nan"))
+    packed[:5] = x + 1.0
+    runtime = SimpleNamespace(_last={step["inputs"][0]: x, step["output"]: packed})
+    checks = _custom_op_checks(plan, runtime, {"atol": 0., "rtol": 0.})
+    assert len(checks) == 1 and checks[0]["passed"] and checks[0]["elements"] == 5
 
 
 BACKWARD = """

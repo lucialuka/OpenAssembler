@@ -149,6 +149,19 @@ def bind_launch(op, kernel: dict, call: list, input_specs: list, output_specs: l
     if type(smem) is not int or not 0 <= smem <= MAX_DYNAMIC_SMEM:
         raise CustomOpError(f"custom_op {op.name}: smem must be an int in [0, {MAX_DYNAMIC_SMEM}]")
     params = kernel["params"]
+    workspace_sizes = []
+    if op.workspaces is not None:
+        if op.args is None or op.backward is not None:
+            raise CustomOpError(f"custom_op {op.name}: workspaces require inference-only kernels with explicit args")
+        shapes = evaluate(op.workspaces)
+        if not isinstance(shapes, (list, tuple)) or not 1 <= len(shapes) <= 16:
+            raise CustomOpError(f"custom_op {op.name}: expected 1 to 16 workspace shapes")
+        for shape in shapes:
+            if (not isinstance(shape, (tuple, list)) or not 1 <= len(shape) <= 8
+                    or any(type(n) is not int or n <= 0 for n in shape) or math.prod(shape) > 2**28):
+                raise CustomOpError(f"custom_op {op.name}: workspace must have a fixed positive tensor shape")
+            workspace_sizes.append(math.prod(shape))
+            outputs_meta.append(torch.empty(shape, dtype=torch.float32, device="meta"))
     if op.args is not None:
         bound = evaluate(op.args, *outputs_meta)
         if not isinstance(bound, (tuple, list)):
@@ -188,6 +201,11 @@ def bind_launch(op, kernel: dict, call: list, input_specs: list, output_specs: l
             raise CustomOpError(f"custom_op {op.name}: {value} does not fit kernel parameter {pname} (.{ptype})")
         words.append({"int": value, "type": ptype})
     launch = {"grid": grid, "block": block, "smem": smem, "args": words}
+    if workspace_sizes:
+        used = {word['out'] for word in words if 'out' in word}
+        if not set(range(len(output_specs), len(outputs_meta))) <= used:
+            raise CustomOpError(f"custom_op {op.name}: each workspace needs a kernel argument")
+        launch["workspace_sizes"] = workspace_sizes
     if getattr(op, "zero_outputs", False):
         launch["zero_outputs"] = True
     return launch

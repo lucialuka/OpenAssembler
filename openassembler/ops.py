@@ -60,7 +60,7 @@ class CustomOp:
 
     def __init__(self, reference, kernel, *, grid=None, block=256, args=None, smem=0,
                  backward="derive", name=None, defined_in=None, zero_outputs=False,
-                 _bind_self: bool = False, _pass_self_to_reference: bool = True):
+                 workspaces=None, _bind_self: bool = False, _pass_self_to_reference: bool = True):
         if not callable(reference):
             raise TypeError("custom_op needs a callable PyTorch reference")
         if not isinstance(kernel, str) or ":" not in kernel:
@@ -70,6 +70,7 @@ class CustomOp:
         self.reference = reference
         self.kernel = kernel
         self.grid, self.block, self.args, self.smem = grid, block, args, smem
+        self.workspaces = workspaces
         self.backward = backward
         self.zero_outputs = bool(zero_outputs)
         self.name = name or getattr(reference, "__name__", "custom_op")
@@ -115,6 +116,7 @@ class CustomOp:
             name=self.name,
             defined_in=self.defined_in,
             zero_outputs=self.zero_outputs,
+            workspaces=self.workspaces,
             _bind_self=False,
         )
         try:

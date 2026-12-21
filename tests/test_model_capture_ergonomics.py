@@ -218,6 +218,38 @@ def test_transformer_encoder_keeps_per_head_and_additive_padding_masks():
     _check_forward_and_backward(Masked().eval(), batch, per_head, padding)
 
 
+@pytest.mark.parametrize("batch_size, bias", [(None, False), (3, True)])
+def test_gru_cell_matches_pytorch_outputs_and_gradients(batch_size, bias):
+    if batch_size is None:
+        model = nn.GRUCell(4, 6, bias=bias)
+        inputs = (torch.linspace(-0.7, 0.5, 4),)
+    else:
+        class Recurrent(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.cell = nn.GRUCell(4, 6, bias=bias)
+
+            def forward(self, x, hidden):
+                return self.cell(x, self.cell(x, hidden))
+
+        model = Recurrent()
+        inputs = (torch.linspace(-0.7, 0.5, batch_size * 4).reshape(batch_size, 4),
+                  torch.linspace(0.4, 0.8, batch_size * 6).reshape(batch_size, 6))
+    _check_forward_and_backward(model, *inputs)
+
+
+def test_adjacent_constant_indices_keep_pytorch_order_and_repeated_gradients():
+    class Select(nn.Module):
+        def forward(self, x):
+            rows = torch.tensor([0, -1, 0, 0])
+            cols = torch.tensor([-1, 0, -1, 1])
+            return x[..., rows, cols]
+
+    batch = torch.linspace(-1, 1, 24).reshape(2, 3, 4).requires_grad_()
+    plan = _check_forward_and_backward(Select(), batch)
+    assert any(step["kernel"] == "index_select" for step in plan["steps"])
+
+
 def test_shape_arithmetic_and_optional_forward_kwargs():
     class CausalSelfAttn(nn.Module):
         def __init__(self, n_embd=16, n_head=4):

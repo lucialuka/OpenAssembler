@@ -17,7 +17,7 @@ from pathlib import Path
 from .fx_scratch import (
     capture_scratch, collect_slice_writes, index_sum, scratch_zeros, slice_replace, stack_slice_writes,
 )
-from .fx_transformer import encoder_forward, encoder_layer_forward
+from .fx_modules import encoder_forward, encoder_layer_forward, gru_cell_forward
 from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
 from .spectral import ComplexValue, transform
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
@@ -158,8 +158,9 @@ def _build_concrete_args(method, num_inputs):
 def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False):
     from openassembler.ops import CustomOp
 
-    transformer_forwards = {torch.nn.TransformerEncoder: encoder_forward,
-                            torch.nn.TransformerEncoderLayer: encoder_layer_forward}
+    module_forwards = {torch.nn.TransformerEncoder: encoder_forward,
+                       torch.nn.TransformerEncoderLayer: encoder_layer_forward,
+                       torch.nn.GRUCell: gru_cell_forward}
 
     class _OAMetaProxy(torch.fx.Proxy):
         def __init__(self, node, tracer, meta=None):
@@ -291,7 +292,7 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
         def create_args_for_root(self, root_fn, is_module, concrete_args=None):
             from .record_inputs import RecordForward
             if is_module and self.traced_func_name == "forward":
-                root_fn = transformer_forwards.get(type(self.root), root_fn)
+                root_fn = module_forwards.get(type(self.root), root_fn)
             if is_module and isinstance(self.root, RecordForward):
                 fields = self.root.input_fields
                 if concrete_args or len(fields) != len(self._example_inputs):
@@ -313,14 +314,14 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
             return super().create_arg(value)
 
         def is_leaf_module(self, m, module_qualified_name):
-            if type(m) in transformer_forwards:
+            if type(m) in module_forwards:
                 return False
             if isinstance(m, torch.nn.MultiheadAttention):
                 return True
             return super().is_leaf_module(m, module_qualified_name)
 
         def call_module(self, m, forward, args, kwargs):
-            if replacement := transformer_forwards.get(type(m)):
+            if replacement := module_forwards.get(type(m)):
                 forward = partial(replacement, m)
             return super().call_module(m, forward, args, kwargs)
 
@@ -1265,11 +1266,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             fail(node, str(error))
         counts = [math.prod(spec["shape"]) for spec in output_specs]
         offsets, total = [], 0
-        for count in counts:
+        for count in [*counts, *launch.get("workspace_sizes", ())]:
             offsets.append(total)
             total += -(-count // 4) * 4                    # keep every output 16-byte aligned
-        multiple = len(output_specs) > 1
-        out = fresh("custom_outputs", [total]) if multiple else buffer(node.name, output_specs[0]["shape"])
+        if total > 2**28:
+            fail(node, f"custom_op {op.name}: packed kernel outputs exceed the tensor storage limit")
+        packed = len(offsets) > 1
+        out = fresh("custom_outputs", [total]) if packed else buffer(node.name, output_specs[0]["shape"])
         for word in launch["args"]:
             if "out" in word:
                 word["out"] = offsets[word["out"]] * 4
@@ -1283,7 +1286,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         except custom.CustomOpError as error:
             fail(node, str(error))
         emit("custom", inputs, out, attrs)
-        if not multiple:
+        if not packed:
             return out
         from .kernels_coverage import normalize_index
         parts = []
@@ -1292,7 +1295,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             flat = emit("basic_slice", [out], fresh("custom_output", selected), {"index": index})
             parts.append(view([flat], buffer(f"{node.name}_{j}", spec["shape"])) if len(spec["shape"]) != 1
                          else flat)
-        return tuple(parts)
+        return parts[0] if hasattr(meta, "shape") else tuple(parts)
 
     def custom_backward(op, node, call, inputs, input_specs, output_specs, offsets, counts):
         from . import custom
@@ -1401,6 +1404,32 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 plan["index_domains"].append(domain)
         return emit("index_select", [source, index], buffer(node.name, dims, dtype=src["dtype"]),
                     {"dim": axis, "wrap_negative": wrap_negative})
+
+    def lower_static_index_pair(node, source, row_ids, col_ids, axis):
+        import base64
+        import struct
+
+        specs = plan["buffers"]
+        src = specs[source]
+        dims = src["shape"]
+        constants = plan.get("constants", {})
+        if (axis < 0 or axis + 1 >= len(dims) or row_ids not in constants or col_ids not in constants
+                or specs[row_ids]["dtype"] != "i64" or specs[col_ids]["dtype"] != "i64"
+                or len(specs[row_ids]["shape"]) != 1 or specs[row_ids]["shape"] != specs[col_ids]["shape"]):
+            fail(node, "paired indices require matching compile-time int64 vectors on adjacent axes")
+        rows, cols = dims[axis:axis + 2]
+        row_values, col_values = [struct.iter_unpack("<q", base64.b64decode(constants[i]))
+                                  for i in (row_ids, col_ids)]
+        flattened = []
+        for (r,), (c,) in zip(row_values, col_values, strict=True):
+            if not (-rows <= r < rows and -cols <= c < cols):
+                fail(node, "paired index is out of bounds")
+            flattened.append((r % rows) * cols + c % cols)
+        indices = _register_constant(torch.tensor(flattened, dtype=torch.int64),
+                                     CONSTANT_PREFIX + node.name + "_paired", node)
+        merged = [*dims[:axis], rows * cols, *dims[axis + 2:]]
+        flat_source = view([source], fresh("paired_indices", merged, src["dtype"]))
+        return lower_index_select(node, flat_source, indices, axis, wrap_negative=False)
 
     def select_slice(name, key):
         from .kernels_coverage import normalize_index
@@ -1682,15 +1711,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                         source = emit("basic_slice", [source], fresh("indexed_prefix", selected, src_dtype),
                                       {"index": spec})
                         indexed = [0]
-                    if (len(indexed) != 1 or sum(part is Ellipsis for part in parts) > 1
-                            or any(i != indexed[0] and part is not Ellipsis and part != slice(None)
+                    if (len(indexed) not in (1, 2) or sum(part is Ellipsis for part in parts) > 1
+                            or any(i not in indexed and part is not Ellipsis and part != slice(None)
                                    for i, part in enumerate(parts))):
                         fail(node, "tensor indexing supports one integer vector with full slices and an optional ellipsis")
                     axis = indexed[0]
                     index = tensor(parts[axis], node)
+                    if len(indexed) == 2:
+                        if indexed[1] != indexed[0] + 1:
+                            fail(node, "paired indices require adjacent axes")
+                        col_ids = tensor(parts[indexed[1]], node)
                     if any(part is Ellipsis for part in parts[:axis]):
                         axis += len(plan["buffers"][source]["shape"]) - len(parts)
-                    values[node] = lower_index_select(node, source, index, axis, wrap_negative=True)
+                    if len(indexed) == 2:
+                        values[node] = lower_static_index_pair(node, source, index, col_ids, axis)
+                    else:
+                        values[node] = lower_index_select(node, source, index, axis, wrap_negative=True)
                     continue
                 try:
                     selected, index = normalize_index(plan["buffers"][source]["shape"], key)

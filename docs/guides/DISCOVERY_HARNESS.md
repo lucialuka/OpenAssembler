@@ -180,7 +180,8 @@ does not compile the surrounding Python application or validate training.
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
-| 12–13 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture still reaches runtime-dependent shapes or scalar values. |
+| 12 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture reaches a runtime-dependent shape in rasterization. |
+| 13 | [Full configured model with named arrays, fixed timestamps, and the original CUDA matrix log](#fixed-timestamps-and-cuda-matrix-logarithm) |
 | 14 | The model needs a batch record with scalar metadata and additional positional inputs. |
 | 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
@@ -493,6 +494,44 @@ also passed its interpreter checks. The complete build took 394.8 seconds
 including 309.6 seconds of artifact transfer. The initialized inference
 graph uses [scalar model state and hyperbolic operators](../reference/MODELS.md).
 The streaming application and checkpoint data remain outside this build.
+
+### Fixed timestamps and CUDA matrix logarithm
+
+Case 13's unchanged `RiemannianEEGfNIRSBCIDecoder` uses three runtime FP32 arrays
+`batch.eeg` `[1,64,1000]`, `batch.eeg_cov` `[1,64,64]`, and `batch.fnirs`
+`[1,2,36,40]`. The inference contract uses the checked-in constructor config and
+pins `fnirs_times` to the 40 FP32 values of `torch.linspace(0.0, 4.0, 40)` from the
+repository's inference setup using `record_constants`. It sets
+`prepare = "auto_cpu_fp32"` for the QR-initialized weight layout and
+`cpu_device_branches = true` for the CPU reference. The compiler specializes the RK4 time
+calculations and lowers the original 40 recurrent updates. The model also uses
+compile-time paired indices for its upper-triangular features.
+
+The original CUDA wrapper supplies the launch geometry. Two scratch regions hold
+the eigenvectors and eigenvalues during the inference kernel launch.
+
+```toml
+[[model.custom_ops]]
+replace = "kernels/triton_morlet_conv.py:spd_logm"
+kernel = "kernels/spd_logm_eigh.cu:batched_spd_logm_fwd_kernel"
+grid = "a.shape[0]"
+block = "min(128, 2 * a.shape[1])"
+smem = "8 * a.shape[1] ** 2"
+workspaces = ["a.shape", "(a.shape[0], a.shape[1])"]
+args = ["a", "out", "work0", "work1", "a.shape[0]", "a.shape[1]", "6"]
+backward = "none"
+```
+
+The 2,142-step graph compiled locally to 416 native SM80 kernels and one custom
+kernel. On two configured 32×32 covariances, the compiled SASS's matrix log,
+eigenvalues and eigenvector orthogonality matched an independent NumPy reference.
+The largest error in the matrix log was `1.55e-6`. The original recurrent branch
+also matched its PyTorch output on two synthetic batches in CPU plan replay.
+The `--model-only --verify` build passed all 15 output checks and the isolated
+matrix-log check on a Modal A100-SXM4-40GB. The largest absolute error was
+`5.49e-6` at the default tolerances. The build took 85.1 seconds end to end,
+including 35.7 seconds of native assembly and 5.0 seconds to transfer 9.8 MiB.
+All 220 published artifact hashes matched. No hosted discovery call was made.
 
 ### Full build with static scans and runtime randomness
 

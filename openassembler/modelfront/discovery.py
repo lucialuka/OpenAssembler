@@ -1928,6 +1928,8 @@ def config_text(config: dict, *, minimal: bool = False) -> str:
         lines.append(f'factory_config = {_toml_value(config["factory_config"])}')
     if config.get('requirements'):
         lines.append(f'requirements = {_toml_value(config["requirements"])}')
+    if config.get('record_constants'):
+        lines.append(f'record_constants = {_toml_value(config["record_constants"])}')
     if config.get('profile_iterations') not in (None, 1):
         lines.append(f'profile_iterations = {_toml_value(config["profile_iterations"])}')
     # TOML has no null literal; JSON strings preserve optional constructor args.

@@ -112,6 +112,7 @@ build_backend = "modal"
 | `factory_config` | none | Config object constructor `{ class, kwargs, optional module, optional as_kwarg }` (e.g. `@dataclass` or `types.SimpleNamespace`; passed as positional arg 0 unless `as_kwarg` is set) |
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_fields` | omitted for positional inputs | Sorted field names for one statically matched tensor record argument. Named example batches infer this field order. |
+| `record_constants` | none | Additional record fields fixed by the contract. Each field is a list of 1–256 finite FP32 values. Set `entrypoint` and `input_shapes` in the same contract and list runtime arrays in `input_fields`. |
 | `input_dtypes` | `f32` each | `f32`, `i64`, `bool`, or `c64` for FP32 inference |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`-2^31 <= lo < hi <= 2^31`) for synthetic `i64` inputs. `EmbeddingBag` offsets follow the bag's token-count contract. |
 | `math` | `fp32` | `f16_rne_f32_accum` and `bf16_rne_f32_accum` round matrix operands and accumulate in FP32. `tf32x3_f32_accum` uses three TF32 products for selected FP32 forward projections. |
@@ -168,6 +169,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Transposed convolution | `ConvTranspose1d`, `ConvTranspose2d`, `F.conv_transpose1d`, and `F.conv_transpose2d` accept batched and unbatched FP32 input, groups, stride, dilation, numeric zero padding, static output padding, and static module `output_size`. Input, weight, and bias gradients are supported. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
 | Activations | ReLU, ReLU6, sigmoid, SiLU, tanh, GELU (exact or tanh), LeakyReLU, Softplus, Hardtanh, Hardsigmoid, Hardswish, `exp`, `log`, `log10`, `log1p`, `sinh`, `cosh`, `acosh`, `abs`, `pow` (scalar exponent or FP32 tensor exponent with a strictly positive constant base), `clamp`/`clip`; `inplace=True` supported when `allow_inplace = true`. |
+| Recurrent cells | [PyTorch `GRUCell`](https://docs.pytorch.org/docs/2.7/generated/torch.nn.GRUCell.html) with fixed FP32 vectors or batches, optional biases and hidden input, and gradients through the gate projections. |
 | Arithmetic | add, sub, mul, div (and `+=`/`-=`/`*=`/`/=` lowered in SSA form) with broadcasting (rank ≤ 8), neg, square, sqrt, rsqrt, scalar arithmetic, `sin`, `cos`. |
 | Normal samples | `torch.randn` in FP32 inference with a fixed shape (rank 0–8) and CPU device during capture. The native kernel draws at runtime with the model seed. |
 | Comparisons, casts & masks | `<`, `<=`, `>`, `>=`, `==`, `!=`, `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
@@ -177,7 +179,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Index reductions | `torch.argmax`, `torch.argmin`, and tensor methods on contiguous FP32 tensors (full tensor or static axis, `keepdim`), returning int64 indices (ties pick first index; first NaN wins). |
 | Shape, layout & padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose (rank 2–5), matrix `t()` and `.T`, `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (output rank up to 8), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split and FP32 `unbind` (rank 1–5, up to 256 outputs), basic indexing/slicing (incl. `bool`/`i64` tensors/buffers), `F.pad` (constant mode, nonnegative, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (device-checked; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (host-checked). |
-| Gather & index selection | `torch.gather`/`Tensor.gather` (`f32`/`i64`/`bool`, fixed axis, deterministic index-order FP32 backward); `torch.index_select`/`Tensor.index_select` and `x[..., positions, :]` or `x[batch, positions]` bracket indexing (negative indices allowed in brackets; deterministic vector-order backward); fused `Linear` shortlists. |
+| Gather & index selection | `torch.gather`/`Tensor.gather` (`f32`/`i64`/`bool`, fixed axis, deterministic index-order FP32 backward); `torch.index_select`/`Tensor.index_select` and `x[..., positions, :]` or `x[batch, positions]` bracket indexing (negative indices allowed in brackets; deterministic vector-order backward); matching compile-time int64 vectors on adjacent axes such as `x[..., rows, cols]`; fused `Linear` shortlists. |
 | Indexed accumulation | With `--allow-inplace`, a single positional `index_add_(dim, ids, source)` into fresh FP32 `torch.zeros` allocated in `forward`, or one per distinct fixed leading row of a fresh zero tensor. The index must be a nonnegative 1-D int64 vector. Every output accumulates duplicates in source order. |
 | Indexed assignment | With `--allow-inplace`, write each slice along one fixed axis of a fresh FP32 `torch.zeros_like` tensor exactly once before its first read. Up to 256 assignments lower to a stack in index order. Fresh FP32 `torch.zeros` also accepts ordered rectangular tensor writes with fixed integer indices and unit-stride slices. A following scalar assignment fills its selected region. Tensor sources must match the selected slice shape and dtype. |
 | Diagonal embedding | `torch.diag_embed` with a fixed integer offset and two fixed axes. FP32 training extracts the diagonal for the input gradient. Complex64 inference embeds both components. |
@@ -329,6 +331,12 @@ function name. This includes functions inside named or anonymous namespaces. If
 several compiled entries share a name, the error lists the entries and asks for
 an exact symbol. For a selected anonymous-namespace entry, the model bundle
 uses a content-derived name for the entry and its generated parameters.
+
+An inference-only kernel can declare extra FP32 writable regions with
+`workspaces = ["x.shape", "(x.shape[0],)"]`. The compiler evaluates these shapes
+on metadata and allocates 16-byte-aligned regions for `work0`, `work1`, and any
+additional workspaces referenced in `args`. Set `backward = "none"` and pass an
+explicit `args` list. The reference function continues to return the public output tensors.
 
 See [`testcases/04_custom_kernels_in_model`](../../testcases/04_custom_kernels_in_model/).
 

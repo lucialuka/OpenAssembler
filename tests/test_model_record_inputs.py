@@ -135,6 +135,51 @@ def test_explicit_named_layout_allows_a_constructor_from_toml(tmp_path):
     assert load_config(tmp_path, example_batch=batch)["factory_args"] == [{"width": 3}]
 
 
+def test_pinned_record_vector_supports_scalar_reads_and_round_trip(tmp_path):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.reference import CPUReference
+    from openassembler.modelfront.worker import _model
+
+    source = """import torch
+from dataclasses import dataclass
+@dataclass
+class Inputs:
+    value: torch.Tensor
+    times: torch.Tensor
+
+class Model(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.projection = torch.nn.Linear(3, 2)
+
+    def forward(self, batch: Inputs):
+        step = float(batch.times[1] - batch.times[0])
+        return self.projection(batch.value * step)
+"""
+    (tmp_path / "network.py").write_text(source)
+    contract = tmp_path / "model.toml"
+    configuration = {"entrypoint": "network.py", "factory": "Model", "mode": "inference",
+                     "input_shapes": [[2, 3]], "input_fields": ["value"],
+                     "record_constants": {"times": [0., 0.25, 1.]}}
+    contract.write_text(config_text(configuration))
+    batch = load_batches([archive(**{"batch.value": arrays()["batch.value"]})])[0]
+    loaded = load_config(tmp_path, model_config=contract, example_batch=batch)
+    assert loaded["record_constants"] == configuration["record_constants"]
+    model = _model(tmp_path, loaded)
+    inputs = [torch.from_numpy(batch.inputs[0].copy())]
+    plan = capture_model(model, inputs)
+    assert [row["name"] for row in plan["inputs"]] == ["batch_value"]
+    got = CPUReference(plan, extract_weights(model, plan)).forward(inputs)
+    torch.testing.assert_close(got[plan["outputs"][0]], model.inner.projection(inputs[0] * .25))
+    contract.write_text(config_text({**configuration, "record_constants": {"value": [0.]}}))
+    with pytest.raises(ModelError, match="fields absent from input_fields"):
+        load_config(tmp_path, model_config=contract, example_batch=batch)
+    contract.write_text(config_text({**configuration, "record_constants": {"unknown": [0.]}}))
+    with pytest.raises(ModelError, match="match forward fields"):
+        load_config(tmp_path, model_config=contract, example_batch=batch)
+
+
 @pytest.mark.parametrize("case,fields", [
     (11, ["delta_t", "dst", "nbr_dt", "nbr_mask", "nbr_nodes", "nbr_rels", "neg_dst", "rel", "src"]),
     (12, ["depth", "imu_delta_pose", "init_poses", "intrinsics", "rgb", "timestamps"]),

@@ -133,7 +133,7 @@ def _model(root: Path, config: dict):
             raise ValueError(f"selected entrypoint {method!r} must be a public instance method")
     if config.get('input_fields'):
         from .record_inputs import bind_record
-        model = bind_record(model, config['input_fields'], method)
+        model = bind_record(model, config['input_fields'], method, constants=config.get('record_constants'))
     return model.train(config['mode'] == 'training')
 
 
@@ -161,9 +161,10 @@ def _custom_op_checks(plan: dict, runtime, config: dict) -> list:
         expected = expected if isinstance(expected, (tuple, list)) else (expected,)
         actual = values[step['output']].detach().cpu().reshape(-1)
         offset = 0
+        packed = len(expected) > 1 or bool(step['attrs'].get('workspace_sizes'))
         for index, value in enumerate(expected):
             count = value.numel()
-            piece = actual[offset:offset + count].reshape(value.shape) if len(expected) > 1 else actual.reshape(value.shape)
+            piece = actual[offset:offset + count].reshape(value.shape) if packed else actual.reshape(value.shape)
             label = f"0/custom_op/{op.name}" + (f"[{index}]" if len(expected) > 1 else '')
             checks.append(_check(piece, value, label, config))
             offset += -(-count // 4) * 4

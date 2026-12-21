@@ -22,7 +22,8 @@ import math
 import sys
 from pathlib import Path
 
-KEYS = {"replace", "kernel", "args", "grid", "block", "smem", "zero_outputs", "reference", "name", "backward"}
+KEYS = {"replace", "kernel", "args", "grid", "block", "smem", "zero_outputs", "reference", "name", "backward",
+        "workspaces"}
 _BUILTINS = {"min": min, "max": max, "len": len, "int": int, "float": float, "abs": abs, "round": round,
              "tuple": tuple, "range": range}
 
@@ -46,6 +47,13 @@ def validate(entries) -> list[dict]:
             raise ValueError(f"{where}.reference must be 'path/to/file:name'")
         if "args" in entry and (not isinstance(entry["args"], list) or any(not isinstance(a, str) for a in entry["args"])):
             raise ValueError(f"{where}.args must be a list of expression strings")
+        if "workspaces" in entry:
+            workspaces = entry["workspaces"]
+            if (not isinstance(workspaces, list) or not 1 <= len(workspaces) <= 16
+                    or any(type(expr) is not str or not expr for expr in workspaces)):
+                raise ValueError(f"{where}.workspaces must be a list of 1 to 16 shape expressions")
+            if "args" not in entry or entry.get("backward") != "none":
+                raise ValueError(f"{where}.workspaces requires explicit args and backward = 'none'")
         for key in ("grid", "block", "smem"):
             value = entry.get(key)
             if value is not None and not (isinstance(value, str) or type(value) is int or
@@ -101,12 +109,15 @@ def _resolve(root: Path, target: str):
     return module, value
 
 
-def _expression(text, parameters, outputs):
+def _expression(text, parameters, workspace_count=0):
     code = compile(text, f"<custom_ops expression {text!r}>", "eval")
 
     def evaluate(*values):
         scope = dict(zip(parameters, values))
         extra = values[len(parameters):]
+        if workspace_count:
+            extra, workspaces = extra[:-workspace_count], extra[-workspace_count:]
+            scope.update({f"work{i}": value for i, value in enumerate(workspaces)})
         if len(extra) == 1:
             scope["out"] = extra[0]
         for index, value in enumerate(extra):
@@ -118,10 +129,19 @@ def _expression(text, parameters, outputs):
 
 def _launch_value(value, parameters):
     if isinstance(value, str):
-        return _expression(value, parameters, 0)
+        return _expression(value, parameters)
     if isinstance(value, list):
         return tuple(value)
     return value
+
+
+def _expressions(texts, parameters, workspace_count=0):
+    evaluators = [_expression(text, parameters, workspace_count) for text in texts]
+
+    def evaluate(*values):
+        return tuple(expr(*values) for expr in evaluators)
+
+    return evaluate
 
 
 def apply(root: Path, entries: list[dict]) -> list:
@@ -163,12 +183,15 @@ def apply(root: Path, entries: list[dict]) -> list:
         name = entry.get("name", entry["replace"].rsplit(":", 1)[1])
         backward = entry.get("backward", "derive")
         backward = None if backward == "none" else backward if backward == "derive" else created[backward]
+        workspaces = entry.get("workspaces", ())
+        if any(f"work{i}" in parameters for i in range(len(workspaces))):
+            raise ValueError(f"custom op {name}: reference parameter conflicts with a workspace name")
         options = dict(
             grid=_launch_value(entry.get("grid"), parameters),
             block=_launch_value(entry.get("block", 256), parameters),
             smem=_launch_value(entry.get("smem", 0), parameters),
-            args=(lambda texts, params: (lambda *values: tuple(_expression(t, params, 0)(*values) for t in texts)))(
-                entry["args"], parameters) if "args" in entry else None,
+            args=_expressions(entry["args"], parameters, len(workspaces)) if "args" in entry else None,
+            workspaces=_expressions(workspaces, parameters) if workspaces else None,
             backward=backward, zero_outputs=entry.get("zero_outputs", False))
         kernel = entry["kernel"]
         if is_function_class:

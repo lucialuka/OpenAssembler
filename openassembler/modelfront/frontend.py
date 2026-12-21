@@ -237,6 +237,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             raise ModelError('--input-shapes disagrees with the example batch')
         eff_shapes = example_batch.shapes
     inferred_keys: set[str] = set()
+    check_pinned_fields = False
     if path.exists():
         try:
             config = tomllib.loads(path.read_text())
@@ -262,19 +263,10 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             if example_batch is not None and input_fields != batch_fields:
                 raise ModelError('example batch input fields disagree with model.input_fields')
         complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
-        if input_fields and complete_toml:
-            # A saved layout is valid only while the forward still reads
-            # precisely this set of fields from the same record argument.
-            from .discovery import validate_record_fields
-            entry = explicit_model['entrypoint']
-            factory = explicit_model.get('factory', 'create_model')
-            if eff_ep:
-                entry, _, factory = eff_ep.rpartition(':')
-            files = list(scanned_plan.files) if scanned_plan is not None else None
-            try:
-                validate_record_fields(root, entry, factory, input_fields, files, forward_method=method)
-            except ValueError as exc:
-                raise ModelError(str(exc)) from None
+        if 'record_constants' in explicit_model and not complete_toml:
+            raise ModelError('model.record_constants requires a pinned entrypoint and input_shapes')
+        check_pinned_fields = bool(input_fields and complete_toml)
+        if check_pinned_fields:
             explicit_model['input_fields'] = input_fields
         if not complete_toml:
             disc_ep = eff_ep
@@ -352,6 +344,15 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     try:
         values = _validate_model_contract(root, model, example_batch=example_batch,
                                           progress=None if is_tracker else progress)
+        if check_pinned_fields or values.get('record_constants'):
+            from .discovery import validate_record_fields
+            files = list(scanned_plan.files) if scanned_plan is not None else None
+            fields = sorted([*values['input_fields'], *values.get('record_constants', {})])
+            try:
+                validate_record_fields(root, values['entrypoint'], values['factory'], fields, files,
+                                       forward_method=values.get('forward_method', 'forward'))
+            except ValueError as exc:
+                raise ModelError(str(exc)) from None
     except ModelError as exc:
         if is_tracker:
             progress.fail('validate', detail=str(exc)[:120], ms=(time.perf_counter() - t_val) * 1000)
@@ -436,6 +437,12 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
         values['input_fields'] = fields
     if example_batch is not None and list(example_batch.fields) != values.get('input_fields', []):
         raise ModelError('example batch input fields disagree with the model')
+    if 'record_constants' in model:
+        from .record_inputs import validate_record_constants
+        try:
+            values['record_constants'] = validate_record_constants(model['record_constants'], values.get('input_fields'))
+        except ValueError as exc:
+            raise ModelError(str(exc)) from None
     if example_batch is not None and example_batch.target is not None and mode != 'training':
         raise ModelError('example batch targets require training mode')
     if type(model.get('storage_views', True)) is not bool:
