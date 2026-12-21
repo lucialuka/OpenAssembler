@@ -140,6 +140,25 @@ def test_invalid_scratch_slice_assignments_are_rejected(kind, message):
         capture_model(Write(), torch.zeros(2, 2, 3), allow_inplace=True)
 
 
+def test_fresh_zero_tensor_accepts_ordered_rectangular_and_scalar_writes():
+    class MatrixBuilder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x):
+            batch = x.shape[0]
+            dest = torch.zeros((batch, 3, 3), device=x.device, dtype=x.dtype)
+            dest[..., :2, :2] = x * self.scale
+            dest[..., 0, :2] = x[..., 1, :]
+            dest[..., :2, -1] = x[..., 0, :]
+            dest[..., -1, -1] = 1.0
+            return dest
+
+    batch = torch.linspace(-1, 1, 8).reshape(2, 2, 2)
+    _check_forward_and_backward(MatrixBuilder(), batch, allow_inplace=True)
+
+
 def test_shape_arithmetic_and_optional_forward_kwargs():
     class CausalSelfAttn(nn.Module):
         def __init__(self, n_embd=16, n_head=4):

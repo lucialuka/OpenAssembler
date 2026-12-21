@@ -1458,20 +1458,19 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if target is slice_replace:
             selected, index = normalize_index(dims, _resolve_slice_arg(args[2]))
             replacement = resolve(args[1])
-            if not isinstance(first, ComplexValue):
-                if type(args[2]) is not int or not isinstance(first, str) or not isinstance(replacement, str):
-                    fail(node, "scratch accumulation updates require a fixed leading row")
-                before, rhs = [first], [replacement]
-                view_shape = [1, *selected]
-                padding = [[index[0], dims[0] - index[0] - 1], *([[0, 0]] * len(selected))]
-            else:
-                if len(index) != len(dims) or any(not isinstance(item, list) or item[1] != 1 for item in index):
-                    fail(node, "complex scratch updates require full-rank contiguous axis slices")
+            if any(item is None or isinstance(item, list) and item[1] != 1 for item in index):
+                fail(node, "scratch updates require static indices and contiguous slices")
+            spans = [(item, 1) if type(item) is int else (item[0], item[2]) for item in index]
+            view_shape = [count for _, count in spans]
+            padding = [[start, length - start - count] for length, (start, count) in zip(dims, spans, strict=True)]
+            if isinstance(first, ComplexValue):
                 before, rhs = parts(first), parts(replacement)
-                view_shape = selected
-                padding = [[start, length - start - count] for length, (start, _, count) in zip(dims, index)]
-            if plan["buffers"][rhs[0]]["shape"] != selected:
-                fail(node, "scratch update shape must match its destination")
+            else:
+                before = [tensor(args[0], node)]
+                require_f32(before[0], node)
+                rhs = [tensor(args[1], node) if isinstance(replacement, str) else fill(selected, scalar(replacement, node))]
+            if any(plan["buffers"][value]["shape"] != selected or plan["buffers"][value]["dtype"] != "f32" for value in rhs):
+                fail(node, "scratch update requires an exact FP32 slice shape")
             attrs = {"padding": padding, "value": 0.0}
             mask = emit("pad", [fill(view_shape, 1.0)], fresh("write_mask", dims), attrs)
             results = []

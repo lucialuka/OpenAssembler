@@ -199,6 +199,13 @@ six trials after isolating pointer regions in the generic verifier. The original
 checker let large strides in its synthetic inputs reach neighboring argument
 buffers. Standalone coverage and model coverage are measured separately.
 
+The original case 12 `se3_exp_map` function also passed three A100 model checks
+when called through an external adapter with two synthetic `[15, 6]` twist
+batches. Its 66-step plan constructs each transform with ordered writes into
+fresh FP32 scratch and a final scalar assignment. The maximum absolute error
+was `1.19e-7`. The full case 12 model still reaches a data-dependent shape at
+the rasterizer’s `min(means2d.shape[0], 128)` call.
+
 Explicit A100 launches also verified the original CUDA sources from cases 06,
 13 and 14. For case 06, the forward scan and backward gradients matched a
 float64 PyTorch recurrence and autograd reference on a 137-token sequence
@@ -353,6 +360,10 @@ to 1.1 MiB and 0.19 seconds in these runs. The repeat took 96.2 seconds overall,
 including a fresh worker build, all 3 A100 checks, standalone CUDA verification
 and validation of 113 published artifact hashes. A fresh output directory
 requires the full transfer.
+
+After extending scratch assignments, a default repeat build passed all three
+model comparisons and verified the separate CUDA source in 77.3 seconds. It reused
+the same 96 weights and checked all 113 artifact hashes.
 
 ### Full build with 3D spectral layers
 

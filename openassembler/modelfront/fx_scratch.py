@@ -157,17 +157,22 @@ def capture_scratch(torch, tracer):
                 tracer.scratch_results[id(dest)] = dest, result
                 return result
             if (func is torch.Tensor.__setitem__ and len(args) == 3 and not kwargs
-                    and self.fresh.get(id(args[0])) is args[0] and args[0].dtype == torch.complex64
-                    and isinstance(args[2], torch.fx.Proxy)):
+                    and self.fresh.get(id(args[0])) is args[0]
+                    and args[0].dtype in (torch.float32, torch.complex64)):
                 dest, key, value = args
                 current = tracer.scratch_results.get(id(dest))
-                if current is None:
-                    base = tracer.create_proxy("call_function", scratch_zeros, (tuple(dest.shape), True), {})
-                else:
-                    base = current[1]
-                result = tracer.create_proxy("call_function", slice_replace, (base, value, key), {})
-                tracer.scratch_results[id(dest)] = dest, result
-                return None
+                has_row_alias = (id(dest) in self.written
+                                 or any(ref() is not None and root is dest for ref, root, _ in self.rows.values()))
+                scalar_write = current is not None and dest.dtype == torch.float32 and type(value) in (int, float)
+                if not has_row_alias and (isinstance(value, torch.fx.Proxy) or scalar_write):
+                    if current is None:
+                        base = tracer.create_proxy("call_function", scratch_zeros,
+                                                   (tuple(dest.shape), dest.dtype == torch.complex64), {})
+                    else:
+                        base = current[1]
+                    result = tracer.create_proxy("call_function", slice_replace, (base, value, key), {})
+                    tracer.scratch_results[id(dest)] = dest, result
+                    return None
             if self.fresh or tracer.scratch_results:
                 rebound = args and id(args[0]) in tracer.scratch_results
                 args, kwargs = tree_map_only(torch.Tensor, self.read, (args, kwargs))
