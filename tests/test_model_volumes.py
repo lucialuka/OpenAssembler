@@ -210,6 +210,48 @@ def test_argsort_retains_tie_order_on_padded_fibers(axis, descending):
     assert torch.equal(got, model(scores))
 
 
+def test_svd_reconstructs_and_completes_rank_deficient_bases():
+    from openassembler.modelfront.kernels import emit_kernel
+    from tests.test_model_gather import _emulate
+
+    values = torch.tensor([
+        [[1 + 2j, -3j, 2], [2j, 1 - 2j, 3], [2, 1, -1j]],
+        [[1 + 1j, -2j, 0], [2 + 2j, -4j, 0], [0, 0, 0]],
+        [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+    ], dtype=torch.complex64)
+    kernel = emit_kernel("jacobi_svd", [{"shape": [3, 3, 3]}] * 2, {"shape": [3, 39]}, {})
+    payload, status = _emulate(kernel, [part.contiguous().numpy().tobytes() for part in (values.real, values.imag)],
+                               3 * 39 * 4, status=True)
+    assert status == 0
+    packed = torch.frombuffer(bytearray(payload), dtype=torch.float32).reshape(3, 39)
+    u = torch.complex(packed[:, :9], packed[:, 9:18]).reshape(3, 3, 3)
+    v = torch.complex(packed[:, 21:30], packed[:, 30:]).reshape(3, 3, 3)
+    sigma = packed[:, 18:21]
+    identity = torch.eye(3, dtype=values.dtype).expand_as(values)
+    torch.testing.assert_close(sigma, torch.linalg.svdvals(values), atol=3e-6, rtol=1e-5)
+    torch.testing.assert_close((u * sigma.unsqueeze(-2)) @ v, values, atol=3e-6, rtol=1e-5)
+    torch.testing.assert_close(u.mH @ u, identity, atol=3e-6, rtol=1e-5)
+    torch.testing.assert_close(v @ v.mH, identity, atol=3e-6, rtol=1e-5)
+
+
+def test_svd_capture_is_inference_only_and_preserves_tuple_shapes():
+    class Decompose(torch.nn.Module):
+        def forward(self, x):
+            return torch.linalg.svd(x, full_matrices=False)
+
+    x = torch.complex(torch.eye(3), torch.zeros(3, 3))
+    model = Decompose().eval()
+    plan = capture_model(model, (x,))
+    assert "backward" not in plan
+    prepare(plan)
+    got = CPUReference(plan, {}).forward((x,))
+    expected = flatten_outputs(plan, model(x))
+    for name in plan["outputs"]:
+        torch.testing.assert_close(got[name], expected[name])
+    with pytest.raises(ModelGraphError, match="SVD requires FP32 inference"):
+        capture_model(Decompose(), (x.real.contiguous(),))
+
+
 @pytest.mark.parametrize("aliases", [False, True])
 def test_index_accumulations_on_disjoint_fresh_rows(aliases):
     class Rows(torch.nn.Module):

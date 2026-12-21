@@ -159,13 +159,15 @@ SSH host (`--backend user@host`), compatible PyTorch and model packages must alr
 
 ## Supported operations
 
-Each admitted operation has a native forward implementation, backward path (when differentiable),
-and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ elements per tensor.
+Each supported operation has a native forward implementation and CPU reference. Training plans
+also provide gradients for supported differentiable operations. Shapes are fixed per compiled plan,
+with a limit of $2^{28}$ elements per tensor.
 
 | Family | Coverage |
 |---|---|
 | Matrix products & `einsum` | `Linear`, `matmul`/`mm` (rank 2–5 with batch broadcasting), `bmm` (equal batches), and static FP32 `torch.einsum` for tensors of rank zero through eight. Dense FP32 projections select a register tile at capture with aligned vector or unaligned scalar loads. |
 | Matrix inverse | `torch.linalg.inv`, `torch.inverse` and `Tensor.inverse` for contiguous FP32 square matrices of size 1–4 in tensors of rank 2–8. Native partial pivoting supports forward and gradients. A zero pivot sets the device status and `Runtime.synchronize()` reports the singularity. |
+| Singular value decomposition | `torch.linalg.svd` on finite FP32 or complex64 square matrices of size 2–32 in inference. Supports batch dimensions and both `full_matrices` options for square inputs. The native Jacobi kernel returns descending singular values and checks its left singular basis before returning. |
 | Convolution | `Conv1d` and `Conv2d` accept batched or unbatched contiguous FP32 input, static stride and dilation, zero padding, `padding="valid"`, and `padding="same"` at unit stride. Grouped convolution covers all groups in one launch; small depthwise filters use a direct spatial kernel; backward includes tiled dense, split-K weight, and direct depthwise gradients. Pointwise `Conv3d` supports groups=1, unit stride and dilation, no padding and optional bias. |
 | Transposed convolution | `ConvTranspose1d`, `ConvTranspose2d`, `F.conv_transpose1d`, and `F.conv_transpose2d` accept batched and unbatched FP32 input, groups, stride, dilation, numeric zero padding, static output padding, and static module `output_size`. Input, weight, and bias gradients are supported. |
 | Pooling | `MaxPool2d`, `AvgPool2d` (static kernel/stride/padding; no dilation, `ceil_mode`, or returned indices), `AdaptiveAvgPool2d(1)`; deterministic backward. |
@@ -175,7 +177,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Normal samples | `torch.randn` in FP32 inference with a fixed shape (rank 0–8) and CPU device during capture. The native kernel draws at runtime with the model seed. |
 | Comparisons, casts & masks | `<`, `<=`, `>`, `>=`, `==`, `!=`, `torch.where`/`Tensor.where`, `masked_fill` (including `-inf`), `~`, `&`, `\|`, `logical_not`/`and`/`or`, `.float()`/`.long()`/`.bool()`/`.to()`/`.type_as()` (`f32`/`i64`/`bool` casts), `zeros_like`/`ones_like`/`full_like`, `torch.tril`/`torch.triu` (rank 2–5, static diagonal); Boolean inputs and registered `bool`/`i64` buffers work directly. |
 | Reductions & normalization | Static-axis FP32 `sum`/`mean` up to rank 8, `F.normalize` (FP32, p=2, rank 1–4, positive epsilon), full-tensor or one-axis Euclidean `torch.norm`/`Tensor.norm`/`torch.linalg.norm`/`torch.linalg.vector_norm` (FP32 rank 1–4, zero gradient at zero length), last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation (module and functional forms). |
-| Cumulative products | FP32 `torch.cumprod` and `Tensor.cumprod` on a fixed axis. The kernel multiplies in index order, and backward propagates through zero factors by a reverse recurrence. |
+| Products | FP32 `torch.cumprod` and `torch.prod` and their tensor methods on a fixed axis. The kernel multiplies in index order, and backward propagates through zero factors by a reverse recurrence. |
 | Pairwise distances | `torch.cdist` with p=2 on FP32 rank 2/3 tensors, including a broadcast batch dimension. The default uses matrix multiplication above 25 points in either input. Both explicit compute modes work. Matrix-based distance requires FP32 matrix math. Direct differences have a 2^28 element limit. |
 | Integer features | Broadcast int64 addition and subtraction with unit scale, multiplication and bitwise XOR. Int64 `abs`, remainder by a positive constant power of two, `clamp` with two fixed integer bounds, and device-checked `F.one_hot` with a fixed positive class count. Invalid labels fail verification. |
 | Index reductions | `torch.argmax`, `torch.argmin`, and tensor methods on contiguous FP32 tensors (full tensor or static axis, `keepdim`), returning int64 indices (ties pick first index; first NaN wins). |
@@ -209,6 +211,14 @@ lengths during CPU capture and keeps the masks and selected rows as runtime valu
 The device recomputes each count and reports a shape error on synchronization if the
 length changes. Several arrays selected by the same mask can share one ordered index
 vector.
+
+### Verifying singular value decomposition
+
+The inference kernel uses 14 fixed Jacobi sweeps and completes an orthonormal
+basis for singular values below its relative rank threshold. Verification of a
+factorization can compare singular values, reconstruction, and orthogonality.
+Individual singular vectors can differ by a sign or phase and can form different
+bases for repeated singular values. [PyTorch SVD documentation](https://docs.pytorch.org/docs/2.7/generated/torch.linalg.svd.html)
 
 `nn.TransformerEncoder` and `nn.TransformerEncoderLayer` lower through their
 existing attention, feedforward and normalization modules. Both normalization

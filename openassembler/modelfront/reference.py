@@ -250,6 +250,11 @@ class CPUReference:
                 result = self._matrix(xs[0], xs[1])
             elif op == "matrix_inverse":
                 result = torch.linalg.inv(xs[0]).contiguous()
+            elif op == "jacobi_svd":
+                u, singular, vh = torch.linalg.svd(torch.complex(xs[0], xs[1]), full_matrices=False)
+                batches = dims[0]
+                result = torch.cat([value.reshape(batches, -1)
+                                    for value in (u.real, u.imag, singular, vh.real, vh.imag)], dim=1)
             elif op == "diagonal_embed":
                 result = torch.diag_embed(xs[0], **attrs)
             elif op == "diagonal_extract":

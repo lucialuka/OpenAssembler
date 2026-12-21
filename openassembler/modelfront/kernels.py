@@ -79,6 +79,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "matrix_inverse":
         from .kernels_inverse import emit_matrix_inverse
         return emit_matrix_inverse(inputs, output, attrs)
+    if op == "jacobi_svd":
+        from .kernels_svd import emit_svd
+        return emit_svd(inputs, output, attrs)
     if op in ("cumprod", "cumprod_backward"):
         from .kernels_scan import emit_cumprod
         return emit_cumprod(op, inputs, output, attrs)
@@ -636,7 +639,11 @@ def _build_bundle_uncached(plan, weights=None, output_dir=None, *, opt_level="op
     result = build.compile_paths(source, root / "native", build.Options(
         arch="sm_80", opt_level=opt_level, fallback=None, no_sass=not sass_listings))
     if result.rc:
-        raise RuntimeError("OA native model kernel compilation failed; no fallback is allowed")
+        failure = next(iter(result.errors), {})
+        kernel = next(iter(failure.get("kernels", ())), {})
+        detail = failure.get("error") or kernel.get("error")
+        message = "OA native model kernel compilation failed"
+        raise RuntimeError(f"{message}. {build._brief(detail)}" if detail else message)
     manifest = json.loads((root / "native" / "manifest.json").read_text())
     entries = manifest.get("sources", [])
     if not entries:

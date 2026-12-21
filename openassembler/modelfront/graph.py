@@ -596,7 +596,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.chunk: "chunk", torch.split: "split", torch.unbind: "unbind",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
-        torch.sum: "sum", torch.mean: "mean", torch.cumprod: "cumprod", torch.argmax: "argmax", torch.argmin: "argmin",
+        torch.sum: "sum", torch.mean: "mean", torch.prod: "prod", torch.cumprod: "cumprod",
+        torch.argmax: "argmax", torch.argmin: "argmin",
         torch.argsort: "argsort",
         torch.gather: "gather", torch.scatter_add: "scatter_add",
         torch.index_select: "index_select", index_sum: "index_sum", index_sum_like: "index_sum",
@@ -648,10 +649,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
                "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "scatter_add",
-               "index_select", "argsort", "argmax", "argmin"}
+               "index_select", "argsort", "argmax", "argmin", "prod", "conj"}
     real_fft = {torch.fft.rfftn: (False, None), torch.fft.irfftn: (True, None),
                 torch.fft.rfft2: (False, (-2, -1)), torch.fft.irfft2: (True, (-2, -1))}
-    spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex,
+    spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex, torch.linalg.svd,
                                           scratch_zeros, slice_replace}
     methods.add("cfloat")
     shape_ops = {operator.getitem, operator.setitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
@@ -813,6 +814,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             constant = getattr(traced, target, None)
             if not isinstance(constant, torch.Tensor):
                 fail(node, f"captured constant {target!r} is not owned by the input model")
+            if complex_inference and constant.dtype == torch.complex64:
+                constant = torch.view_as_real(constant.resolve_conj()).reshape(-1, 2)
             return _register_constant(constant, CONSTANT_PREFIX + target, node)
         is_param = isinstance(tensor, torch.nn.Parameter)
         allowed = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
@@ -897,6 +900,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
 
     complex_outputs = {}
 
+    def structured_complex(node, value, *, part=None):
+        if model.training or math_mode != "fp32":
+            fail(node, "complex64 outputs require FP32 inference")
+        dims = plan["buffers"][value.real]["shape"]
+        key = node, part
+        if key not in complex_outputs:
+            complex_outputs[key] = pack_complex(value, math.prod(dims))
+            plan["outputs"].append(complex_outputs[key])
+        plan["has_complex_outputs"] = True
+        return {"tensor": complex_outputs[key], "complex_shape": dims}
+
     def structure(value):
         if value is None:
             return {"const": None}
@@ -906,9 +920,12 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 return {"const": None}
             if isinstance(resolved, (tuple, list)):
                 parts = []
-                for item in resolved:
+                for index, item in enumerate(resolved):
                     if item is None:
                         parts.append({"const": None})
+                        continue
+                    if isinstance(item, ComplexValue):
+                        parts.append(structured_complex(value, item, part=index))
                         continue
                     if not isinstance(item, str) or item not in plan["buffers"]:
                         raise ModelGraphError("model output tuple must contain captured tensors")
@@ -917,14 +934,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     parts.append({"tensor": item})
                 return {"tuple" if isinstance(resolved, tuple) else "list": parts}
             if isinstance(resolved, ComplexValue):
-                if model.training or math_mode != "fp32":
-                    fail(value, "complex64 outputs require FP32 inference")
-                dims = shape(value, complex_ok=True)
-                if value not in complex_outputs:
-                    complex_outputs[value] = pack_complex(resolved, math.prod(dims))
-                    plan["outputs"].append(complex_outputs[value])
-                    plan["has_complex_outputs"] = True
-                return {"tensor": complex_outputs[value], "complex_shape": dims}
+                return structured_complex(value, resolved)
             name = tensor(value, value)
             if name not in plan["outputs"]:
                 plan["outputs"].append(name)
@@ -1526,6 +1536,57 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         out, index = normalize_index(plan["buffers"][name]["shape"], key)
         return emit("basic_slice", [name], fresh("spectral_slice", out), {"index": index})
 
+    def layout_permutation(node, before):
+        rank = len(before)
+        if not 2 <= rank <= 5:
+            fail(node, "native transpose requires tensor rank two through five")
+        op = "transpose" if node.target is torch.transpose else node.target
+        if op == "t":
+            if rank != 2:
+                fail(node, "t() requires rank two")
+            return [1, 0]
+        if op == "permute":
+            raw = resolve(node.args[1:])
+            axes = list(raw[0]) if len(raw) == 1 and isinstance(raw[0], (tuple, list)) else list(raw)
+            if any(type(ax) is not int or not -rank <= ax < rank for ax in axes):
+                fail(node, "invalid permutation axis")
+            axes = [ax % rank for ax in axes]
+            if sorted(axes) != list(range(rank)):
+                fail(node, "invalid tensor permutation")
+            return axes
+        a = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim0"))
+        b = resolve(node.args[2] if len(node.args) > 2 else node.kwargs.get("dim1"))
+        if type(a) is not int or type(b) is not int or not -rank <= a < rank or not -rank <= b < rank:
+            fail(node, "transpose dimensions must identify existing axes")
+        axes = list(range(rank))
+        axes[a % rank], axes[b % rank] = axes[b % rank], axes[a % rank]
+        return axes
+
+    def reduction_geometry(node, before, output):
+        dim = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim"))
+        keepdim = resolve(node.args[2] if len(node.args) > 2 else node.kwargs.get("keepdim", False))
+        if type(keepdim) is not bool:
+            fail(node, "reduction keepdim must be a static Boolean")
+        rank = len(before)
+        raw_axes = (tuple(range(rank)) if dim is None else (dim,) if type(dim) is int else dim)
+        if not isinstance(raw_axes, (tuple, list)) or any(type(i) is not int for i in raw_axes):
+            fail(node, "reduction dimensions must be static integer axes")
+        if not raw_axes:
+            raw_axes = tuple(range(rank))
+        if rank == 0:
+            if tuple(raw_axes) not in ((), (0,), (-1,)):
+                fail(node, "invalid scalar reduction axis")
+            axes = ()
+        else:
+            if any(not -rank <= i < rank for i in raw_axes) or len({i % rank for i in raw_axes}) != len(raw_axes):
+                fail(node, "reduction axes must be distinct and in range")
+            axes = tuple(sorted(i % rank for i in raw_axes))
+        kept = [1 if i in axes else n for i, n in enumerate(before)]
+        expected = kept if keepdim else [n for i, n in enumerate(before) if i not in axes]
+        if output != expected:
+            fail(node, "reduction output disagrees with normalized axes")
+        return axes, kept
+
     def split_complex(packed, dims):
         flat_dims = [math.prod(dims), 2]
         if plan["buffers"][packed]["shape"] != flat_dims:
@@ -1572,6 +1633,35 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         packed = [view([t], fresh("stack_item", [leading, 1, trailing], dtype=dtype)) for t in inputs]
         joined = emit("concat", packed, fresh("stack_join", [leading, len(inputs), trailing], dtype=dtype), {"axis": 1})
         return view([joined], output)
+
+    def lower_svd(node):
+        from .kernels_svd import svd_geometry
+
+        args, kwargs = node.args, node.kwargs
+        if (model.training or math_mode != "fp32" or len(args) > 2
+                or set(kwargs) - {"A", "full_matrices", "driver", "out"}
+                or kwargs.get("driver") is not None or kwargs.get("out") is not None
+                or type(resolve(args[1] if len(args) > 1 else kwargs.get("full_matrices", True))) is not bool):
+            fail(node, "SVD requires FP32 inference, fixed options and no driver or out=")
+        arg = args[0] if args else kwargs.get("A")
+        operand = resolve(arg)
+        complex_input = isinstance(operand, ComplexValue)
+        source = operand.real if complex_input else tensor(arg, node)
+        require_f32(source, node)
+        dims = plan["buffers"][source]["shape"]
+        try:
+            width, batch, packed_width = svd_geometry(dims)
+        except ValueError as error:
+            fail(node, str(error))
+        imag = operand.imag if complex_input else emit("fill", [], fresh("svd_zero_imag", dims), {"value": 0.0})
+        packed = emit("jacobi_svd", [source, imag], fresh("svd_packed", [batch, packed_width]))
+        matrix = width * width
+        u_re, u_im, singular, vh_re, vh_im = [
+            view([select_slice(packed, (slice(None), slice(start, start + length)))], fresh("svd_part", target))
+            for start, length, target in (
+                (0, matrix, dims), (matrix, matrix, dims), (2 * matrix, width, dims[:-1]),
+                (2 * matrix + width, matrix, dims), (3 * matrix + width, matrix, dims))]
+        return (ComplexValue(u_re, u_im), singular, ComplexValue(vh_re, vh_im)) if complex_input else (u_re, singular, vh_re)
 
     def lower_spectral_node(node):
         from .einsum import einsum_arguments, lower_einsum
@@ -1685,8 +1775,44 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             fail(node, "complex copy requires a complex64 operand")
         if target is torch.zeros_like and not node.kwargs:
             return ComplexValue(fill(dims), fill(dims))
-        if target in ("reshape", "view", "flatten", torch.reshape, torch.flatten):
+        if target in ("reshape", "view", "flatten", "unsqueeze", "squeeze", torch.reshape, torch.flatten):
             return ComplexValue(*(view([part], fresh("complex_view", dims)) for part in parts(first)))
+        if target in ("transpose", "permute", "t", torch.transpose):
+            axes = layout_permutation(node, plan["buffers"][parts(first)[0]]["shape"])
+            return ComplexValue(*(emit("permute", [part], fresh("complex_permute", dims), {"axes": axes})
+                                  for part in parts(first)))
+        if target == "conj":
+            real, imag = parts(first)
+            neg = emit("mul", [imag], fresh("complex_conjugate", dims), {"scalar": -1.0})
+            return ComplexValue(real, neg)
+        if target in (operator.mul, torch.mul, "mul"):
+            if node.kwargs.get("out") is not None:
+                fail(node, "complex products do not support out= mutation")
+            first = first if args else resolve(node.kwargs.get("input"))
+            second = resolve(args[1] if len(args) > 1 else node.kwargs.get("other"))
+            product = "broadcast_mul"
+            if not isinstance(first, ComplexValue) or not isinstance(second, ComplexValue):
+                pair, factor = (first, second) if isinstance(first, ComplexValue) else (second, first)
+                re, im = parts(pair)
+                factor = as_operand(factor, dims, "complex_factor", node)
+                return ComplexValue(emit(product, [re, factor], fresh("complex_real", dims)),
+                                    emit(product, [im, factor], fresh("complex_imag", dims)))
+            ar, ai = first.real, first.imag
+            br, bi = second.real, second.imag
+            ac = emit(product, [ar, br], fresh("complex_ac", dims))
+            bd = emit(product, [ai, bi], fresh("complex_bd", dims))
+            ad = emit(product, [ar, bi], fresh("complex_ad", dims))
+            bc = emit(product, [ai, br], fresh("complex_bc", dims))
+            neg_bd = emit("mul", [bd], fresh("complex_neg_bd", dims), {"scalar": -1.0})
+            return ComplexValue(emit("add", [ac, neg_bd], fresh("complex_real", dims)),
+                                emit("add", [ad, bc], fresh("complex_imag", dims)))
+        if target in ("sum", torch.sum):
+            re, im = parts(first if args else resolve(node.kwargs.get("input")))
+            if node.kwargs.get("dtype") not in (None, torch.complex64) or node.kwargs.get("out") is not None:
+                fail(node, "complex sums require complex64 without out= mutation")
+            _, kept = reduction_geometry(node, plan["buffers"][re]["shape"], dims)
+            reduced = [emit("sum_to", [part], fresh("complex_sum", kept)) for part in (re, im)]
+            return ComplexValue(*(view([part], fresh("complex_reduced", dims)) for part in reduced))
         if target is torch.stack:
             tensors = first if args else resolve(node.kwargs.get("tensors"))
             if not isinstance(tensors, (tuple, list)) or not tensors or node.kwargs.get("out") is not None:
@@ -1757,7 +1883,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             values[node] = emit(NORMAL_OP, [], buffer(node.name, shape(node)), {"seed": seed, "op_salt": rng_salt})
             continue
         meta = node.meta.get("tensor_meta")
-        if (node.target in spectral_functions or getattr(meta, "dtype", None) == torch.complex64
+        if node.target is torch.linalg.svd:
+            values[node] = lower_svd(node)
+            continue
+        tuple_index = node.target is operator.getitem and isinstance(resolve(node.args[0]), (tuple, list))
+        if not tuple_index and (node.target in spectral_functions or getattr(meta, "dtype", None) == torch.complex64
                 or (node.target is getattr and isinstance(resolve(node.args[0]), ComplexValue))):
             try:
                 values[node] = lower_spectral_node(node)
@@ -2162,16 +2292,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             values[node] = lower_index_select(node, tensor(get(0, "input"), node), tensor(get(2, "index"), node),
                                              resolve(get(1, "dim")), wrap_negative=False)
             continue
-        if op == "cumprod":
+        if op in ("cumprod", "prod"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             require_f32(x, node)
-            dims = shape(node)
+            dims = plan["buffers"][x]["shape"]
             axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim"))
             dtype = resolve(node.kwargs.get("dtype"))
             if (type(axis) is not int or not -len(dims) <= axis < len(dims)
                     or dtype not in (None, torch.float32) or node.kwargs.get("out") is not None):
-                fail(node, "cumprod requires a fixed axis and FP32 output")
-            values[node] = emit("cumprod", [x], buffer(node.name, dims), {"dim": axis % len(dims)})
+                fail(node, f"{op} requires a fixed axis and FP32 output")
+            axis %= len(dims)
+            if op == "cumprod":
+                values[node] = emit("cumprod", [x], buffer(node.name, dims), {"dim": axis})
+            else:
+                scan = emit("cumprod", [x], fresh("product_scan", dims), {"dim": axis})
+                terminal = select_slice(scan, tuple(-1 if i == axis else slice(None) for i in range(len(dims))))
+                values[node] = view([terminal], buffer(node.name, shape(node)))
             continue
         if op == "argsort":
             from .kernels_sort import sort_geometry
@@ -2441,28 +2577,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 fail(node, "unsupported sum/mean argument")
             if node.kwargs.get("out") is not None:
                 fail(node, "sum/mean out= mutation is unsupported")
-            dim = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim"))
-            keepdim = resolve(node.args[2] if len(node.args) > 2 else node.kwargs.get("keepdim", False))
-            if type(keepdim) is not bool:
-                fail(node, "sum/mean keepdim must be a static Boolean")
-            rank = len(xs)
-            raw_axes = (tuple(range(rank)) if dim is None else (dim,) if type(dim) is int else dim)
-            if not isinstance(raw_axes, (tuple, list)) or any(type(i) is not int for i in raw_axes):
-                fail(node, "sum/mean dim must be static integer axes")
-            if not raw_axes:
-                raw_axes = tuple(range(rank))
-            if rank == 0:
-                if tuple(raw_axes) not in ((), (0,), (-1,)):
-                    fail(node, "invalid scalar reduction axis")
-                axes = ()
-            else:
-                if any(not -rank <= i < rank for i in raw_axes) or len({i % rank for i in raw_axes}) != len(raw_axes):
-                    fail(node, "sum/mean axes must be distinct and in range")
-                axes = tuple(sorted(i % rank for i in raw_axes))
-            kept = [1 if i in axes else n for i, n in enumerate(xs)]
-            expected = kept if keepdim else [n for i, n in enumerate(xs) if i not in axes]
-            if dims != expected:
-                fail(node, "sum/mean output disagrees with normalized axes")
+            axes, kept = reduction_geometry(node, xs, dims)
             reduced = emit("sum_to", [x], fresh("reduced", kept))
             if op == "mean":
                 reduced = emit("mul", [reduced], fresh("mean", kept),
@@ -2795,35 +2910,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         elif op in ("transpose", "t", "permute"):
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             before = plan["buffers"][x]["shape"]
-            rank = len(before)
-            if not 2 <= rank <= 5:
-                fail(node, "native transpose requires tensor rank two through five")
-            if op == "t":
-                if rank != 2:
-                    fail(node, "t() requires rank two")
-                axes = (1, 0)
-            elif op == "permute":
-                raw = resolve(node.args[1:])
-                axes = tuple(raw[0]) if len(raw) == 1 and isinstance(raw[0], (tuple, list)) else tuple(raw)
-                if any(type(ax) is not int or not -rank <= ax < rank for ax in axes):
-                    fail(node, "invalid permutation axis")
-                axes = tuple(ax % rank for ax in axes)
-                if sorted(axes) != list(range(rank)):
-                    fail(node, "invalid tensor permutation")
-            else:
-                a = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim0"))
-                b = resolve(node.args[2] if len(node.args) > 2 else node.kwargs.get("dim1"))
-                if type(a) is not int or type(b) is not int or not -rank <= a < rank or not -rank <= b < rank:
-                    fail(node, "transpose dimensions must identify existing axes")
-                axes = list(range(rank))
-                axes[a % rank], axes[b % rank] = axes[b % rank], axes[a % rank]
-                axes = tuple(axes)
-            if axes == tuple(range(rank)):
+            axes = layout_permutation(node, before)
+            if axes == list(range(len(before))):
                 emit("copy", [x], name)
-            elif rank == 2 and plan["buffers"][x]["dtype"] == "f32":
+            elif len(before) == 2 and plan["buffers"][x]["dtype"] == "f32":
                 emit("transpose2d", [x], name)
             else:
-                emit("permute", [x], name, {"axes": list(axes)})
+                emit("permute", [x], name, {"axes": axes})
         elif op in UNARY_LOWERINGS:
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             x = tensor(get(0, "input"), node)
@@ -3116,7 +3209,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         if name not in before_state or not torch.equal(value.detach(), before_state[name].to(value.dtype)):
             raise ModelGraphError(f"{name}: model state mutation during capture is unsupported")
-    _differentiate(plan, trainable)
+    if not any(step["kernel"] == "jacobi_svd" for step in plan["steps"]):
+        _differentiate(plan, trainable)
     return plan
 
 
@@ -3508,6 +3602,8 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
         raise ModelGraphError("complex64 model interfaces support inference only")
     if any(step["kernel"] == NORMAL_OP for step in plan["steps"]):
         raise ModelGraphError("torch.randn requires FP32 inference capture")
+    if any(step["kernel"] == "jacobi_svd" for step in plan["steps"]):
+        raise ModelGraphError("native SVD supports inference only")
     result = copy.deepcopy(plan)
     result.pop("mse_partials_for", None)
     output = result["outputs"][0]

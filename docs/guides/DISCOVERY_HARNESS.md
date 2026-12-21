@@ -183,7 +183,7 @@ does not compile the surrounding Python application or validate training.
 | 12 | [Full configured model with example-guarded visible counts](#full-slam-model-with-guarded-visible-counts) and separately compiled rasterizer CUDA source |
 | 13 | [Full configured model with named arrays, fixed timestamps, and the original CUDA matrix log](#fixed-timestamps-and-cuda-matrix-logarithm) |
 | 14 | [Full placer and native sources built with a fixed netlist](#fixed-topology-circuit-placer). The saved model passed A100 verification. |
-| 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
+| 15 | [Full configured tensor-network inference with native complex SVD](#full-tensor-network-with-native-complex-svd) and separately compiled CUDA source |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
@@ -268,8 +268,7 @@ The unchanged gate construction also passed three A100 checks with two
 synthetic angle batches and a maximum absolute difference of `1.19e-7`.
 Complex stacks, diagonal embedding and matrix multiplications lowered to FP32
 kernels for the real and imaginary components. A separate FP32 training fixture
-passed all 15 checks for non-default diagonal axes, offsets and gradients. The
-full model now reaches the unsupported `torch.linalg.svd` operation.
+passed all 15 checks for non-default diagonal axes, offsets and gradients.
 
 A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
 a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took
@@ -612,6 +611,25 @@ including 21.1 seconds of model assembly and 18.4 seconds of artifact transfer.
 All 84 artifact hashes matched. Replay on a Modal A100-SXM4-40GB passed all 15
 output checks with a largest absolute error of `1.44e-6` at the default
 tolerances. The build used initialized weights and made zero provider calls.
+
+### Full tensor network with native complex SVD
+
+The unchanged case 15 `QuantumTensorNetworkVQECompiler` compiled for 12 qubits,
+64 Hamiltonian terms, six circuit layers, and bond dimension 16. Two synthetic
+named batches supplied Hamiltonian terms, topology, and noise tensors. The
+native graph executes 33 complex 32×32 SVDs, then evaluates the expectation
+values and entropy. The package uses the original PyTorch contraction path
+and compiles the separate bond-contraction CUDA source in repository scope.
+
+The 12,623-step model used 216 native SM80 kernels. The package build took
+119.9 seconds, including 16.5 seconds of assembly. All 79 artifact hashes
+matched. Saved-bundle replay passed 18/18 output checks on an NVIDIA A100
+80GB PCIe with a maximum absolute error of `3.31e-6`. The explicit configuration
+and named arrays resolved the contract locally with zero provider calls.
+
+A separate A100 run passed 12/12 checks of singular values, reconstruction,
+and both orthonormal bases for 32×32 complex matrices. The batches covered
+dense, rank-deficient, zero, and repeated-spectrum inputs.
 
 ### Full build with static scans and runtime randomness
 
