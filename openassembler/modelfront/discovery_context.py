@@ -1051,19 +1051,27 @@ def _extract_factories(
                         local_env[f"{arg.arg}.{fk}"] = fv
 
         var_to_module: dict[str, str] = {}
-        var_to_registry: dict[str, tuple[str, list[str]]] = {}
+        var_to_registry: dict[str, tuple[str, list[str], str | None]] = {}
         returned_modules: list[str] = []
         uses_registry = False
         registry_name: str | None = None
         registry_keys: list[str] = []
+        registry_parameter: str | None = None
+
+        def _registry_lookup(rname, key_node):
+            mapping = registries[rname]
+            param = key_node.id if isinstance(key_node, ast.Name) and key_node.id in params else None
+            key = _eval_const(key_node, local_env)
+            keys = [key] if param is None and isinstance(key, str) and key in mapping else list(mapping)
+            return rname, keys, param
 
         def _resolve_call_to_modules(call_node: ast.Call) -> list[str]:
-            nonlocal uses_registry, registry_name, registry_keys
+            nonlocal uses_registry, registry_name, registry_keys, registry_parameter
             short = _dotted(call_node.func).rsplit(".", 1)[-1]
             if short in all_module_names:
                 return [short]
             if isinstance(call_node.func, ast.Name) and call_node.func.id in var_to_registry:
-                rname, rkeys = var_to_registry[call_node.func.id]
+                rname, rkeys, registry_parameter = var_to_registry[call_node.func.id]
                 uses_registry = True
                 registry_name = rname
                 registry_keys = list(rkeys)
@@ -1072,25 +1080,16 @@ def _extract_factories(
                 rname = call_node.func.value.id
                 if rname in registries:
                     uses_registry = True
-                    registry_name = rname
-                    key_val = _eval_const(call_node.func.slice, local_env)
-                    if type(key_val) is str and key_val in registries[rname]:
-                        registry_keys = [key_val]
-                        return [registries[rname][key_val]]
-                    registry_keys = list(registries[rname].keys())
-                    return list(dict.fromkeys(registries[rname].values()))
+                    registry_name, registry_keys, registry_parameter = _registry_lookup(rname, call_node.func.slice)
+                    return [registries[rname][key] for key in registry_keys]
             if isinstance(call_node.func, ast.Call) and isinstance(call_node.func.func, ast.Attribute):
                 if call_node.func.func.attr == "get" and isinstance(call_node.func.func.value, ast.Name):
                     rname = call_node.func.func.value.id
                     if rname in registries:
                         uses_registry = True
-                        registry_name = rname
-                        key_val = _eval_const(call_node.func.args[0], local_env) if call_node.func.args else _UNKNOWN
-                        if type(key_val) is str and key_val in registries[rname]:
-                            registry_keys = [key_val]
-                            return [registries[rname][key_val]]
-                        registry_keys = list(registries[rname].keys())
-                        return list(dict.fromkeys(registries[rname].values()))
+                        key = call_node.func.args[0] if call_node.func.args else None
+                        registry_name, registry_keys, registry_parameter = _registry_lookup(rname, key)
+                        return [registries[rname][key] for key in registry_keys]
             return []
 
         for sub in ast.walk(node):
@@ -1108,19 +1107,9 @@ def _extract_factories(
                 elif isinstance(sub.value, ast.Subscript) and isinstance(sub.value.value, ast.Name):
                     rname = sub.value.value.id
                     if rname in registries:
-                        key_val = _eval_const(sub.value.slice, local_env)
-                        keys = [key_val] if (type(key_val) is str and key_val in registries[rname]) else list(registries[rname].keys())
                         for tgt in sub.targets:
                             if isinstance(tgt, ast.Name):
-                                var_to_registry[tgt.id] = (rname, keys)
-                elif isinstance(sub.value, ast.Call) and isinstance(sub.value.func, ast.Attribute) and sub.value.func.attr == "get":
-                    if isinstance(sub.value.func.value, ast.Name) and sub.value.func.value.id in registries:
-                        rname = sub.value.func.value.id
-                        key_val = _eval_const(sub.value.args[0], local_env) if sub.value.args else _UNKNOWN
-                        keys = [key_val] if (type(key_val) is str and key_val in registries[rname]) else list(registries[rname].keys())
-                        for tgt in sub.targets:
-                            if isinstance(tgt, ast.Name):
-                                var_to_registry[tgt.id] = (rname, keys)
+                                var_to_registry[tgt.id] = _registry_lookup(rname, sub.value.slice)
                 elif isinstance(sub.value, ast.Name) and sub.value.id in var_to_module:
                     for tgt in sub.targets:
                         if isinstance(tgt, ast.Name):
@@ -1146,6 +1135,9 @@ def _extract_factories(
                                 returned_modules.append(m)
 
         if returned_modules:
+            registry_bindings = {key: registries[registry_name][key] for key in registry_keys} if registry_name else {}
+            default_key = defaults.get(registry_parameter)
+            primary = registry_bindings.get(default_key) if isinstance(default_key, str) else None
             factories.append({
                 "file": rel,
                 "line": node.lineno,
@@ -1153,11 +1145,13 @@ def _extract_factories(
                 "name": node.name,
                 "params": params,
                 "defaults": defaults,
-                "returns_module": returned_modules[0],
+                "returns_module": primary or returned_modules[0],
                 "returns_modules": returned_modules,
                 "uses_registry": uses_registry,
                 "registry_name": registry_name,
                 "registry_keys": registry_keys,
+                "registry_bindings": registry_bindings,
+                "registry_parameter": registry_parameter,
                 "config_cls": config_cls,
                 "has_fp64_init": _has_fp64_marker(node),
             })
@@ -1398,6 +1392,8 @@ def _scan_statements_for_signals(
     config_files: list[dict] | None = None,
     helper_configs: dict[str, list] | None = None,
     profile_probe=None,
+    imports: dict[str, str] | None = None,
+    module_to_rel: dict[str, str] | None = None,
 ) -> None:
     env = dict(base_env)
     tensor_env: dict[str, dict] = {}
@@ -1438,8 +1434,11 @@ def _scan_statements_for_signals(
                     _bind_tensor_target(t_elt, v_elt)
             return
         sp = _eval_tensor_spec(val, env, tensor_env)
-        if sp is not None and isinstance(tgt, ast.Name):
-            tensor_env[tgt.id] = sp
+        if isinstance(tgt, ast.Name):
+            if sp is None:
+                tensor_env.pop(tgt.id, None)
+            else:
+                tensor_env[tgt.id] = sp
 
     def _forget_data_aliases(name):
         if name in data_values:
@@ -1458,18 +1457,18 @@ def _scan_statements_for_signals(
                 if isinstance(name, ast.Name):
                     _forget_data_aliases(name.id)
 
-    def _visit_block(block: list[ast.stmt], profile_env=None) -> None:
+    def _visit_block(block: list[ast.stmt], profile_env=None, *, conditional=False) -> None:
         for stmt in block:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             # Recurse into control flow blocks while tracking assignments sequentially
             if isinstance(stmt, ast.If):
                 previous = dict(data_values)
-                _visit_block(stmt.body)
+                _visit_block(stmt.body, conditional=True)
                 when_true = dict(data_values)
                 data_values.clear()
                 data_values.update(previous)
-                _visit_block(stmt.orelse)
+                _visit_block(stmt.orelse, conditional=True)
                 for name in tuple(data_values):
                     if data_values[name] is not when_true.get(name):
                         data_values.pop(name)
@@ -1480,7 +1479,7 @@ def _scan_statements_for_signals(
                 if profile_probe:
                     from .discovery_profiles import first_iteration
                     loop_env = first_iteration(stmt, env)
-                _visit_block(stmt.body, loop_env)
+                _visit_block(stmt.body, loop_env, conditional=True)
                 for name in tuple(data_values):
                     if data_values[name] is not previous.get(name):
                         data_values.pop(name)
@@ -1502,10 +1501,10 @@ def _scan_statements_for_signals(
                                 matched_rel = next(iter(config_by_rel))
                             if matched_rel is not None:
                                 file_vars[witem.optional_vars.id] = matched_rel
-                _visit_block(stmt.body)
+                _visit_block(stmt.body, conditional=conditional)
                 continue
             if isinstance(stmt, ast.Try):
-                _visit_block(stmt.body)
+                _visit_block(stmt.body, conditional=True)
                 continue
 
             # Extract argparse defaults
@@ -1545,15 +1544,14 @@ def _scan_statements_for_signals(
             # Track assignments: constants, configs, models, tensors, example_inputs
             if isinstance(stmt, ast.Assign):
                 val_node = stmt.value
-                if profile_probe:
-                    # Don't attach an earlier constructor to a rebound name.
-                    # A following resolved constructor will replace this entry.
-                    for tgt in stmt.targets:
-                        if isinstance(tgt, ast.Name):
-                            if tgt.id in model_vars:
-                                model_vars[tgt.id] = {**model_vars[tgt.id], "constructor_resolved": False}
-                            if profile_env and tgt.id in profile_env:
-                                profile_env = {}
+                prior_models = {}
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        if tgt.id in model_vars:
+                            prior_models[tgt.id] = model_vars[tgt.id]
+                            model_vars[tgt.id] = {**model_vars[tgt.id], "constructor_resolved": False}
+                        if profile_env and tgt.id in profile_env:
+                            profile_env = {}
                 for tgt in stmt.targets:
                     _eval_assign_value(tgt, val_node, env)
                     _bind_tensor_target(tgt, val_node)
@@ -1597,15 +1595,16 @@ def _scan_statements_for_signals(
                     # Preserve model variable across model = model.to(device) / FSDP(model) / DDP(model)
                     if isinstance(val_node.func, ast.Attribute) and val_node.func.attr in ("to", "eval", "train", "cuda", "cpu", "float", "double"):
                         if isinstance(val_node.func.value, ast.Name) and val_node.func.value.id in model_vars:
+                            source = val_node.func.value.id
                             for tgt in stmt.targets:
                                 if isinstance(tgt, ast.Name):
-                                    model_vars[tgt.id] = model_vars[val_node.func.value.id]
+                                    model_vars[tgt.id] = prior_models.get(source, model_vars[source])
                     if short in ("FSDP", "FullyShardedDataParallel", "DDP", "DistributedDataParallel"):
                         inner_m = val_node.args[0] if val_node.args else next((kw.value for kw in val_node.keywords if kw.arg == "module"), None)
                         if isinstance(inner_m, ast.Name) and inner_m.id in model_vars:
                             for tgt in stmt.targets:
                                 if isinstance(tgt, ast.Name):
-                                    model_vars[tgt.id] = model_vars[inner_m.id]
+                                    model_vars[tgt.id] = prior_models.get(inner_m.id, model_vars[inner_m.id])
                     # Unwrap .to(...)/.eval()/.train()/.cuda()/.cpu()/.float()
                     inner_call = val_node
                     while (isinstance(inner_call.func, ast.Attribute) and isinstance(inner_call.func.value, ast.Call)
@@ -1637,6 +1636,10 @@ def _scan_statements_for_signals(
                     elif short in factories_by_name or short in modules_by_name:
                         is_fac = short in factories_by_name
                         info_src = factories_by_name[short] if is_fac else modules_by_name[short]
+                        name = _import_target(_dotted(inner_call.func), imports or {})
+                        module, _, symbol = name.rpartition(".")
+                        target_file = (module_to_rel or {}).get(module) if module else rel
+                        direct_target = not conditional and (target_file, symbol) == (info_src["file"], short)
                         f_args = []
                         f_cfg = None
                         for a in inner_call.args:
@@ -1667,6 +1670,7 @@ def _scan_statements_for_signals(
                                     "target": short,
                                     "file": info_src["file"],
                                     "is_factory": is_fac,
+                                    "direct_target": direct_target,
                                     "constructor_resolved": (len(f_args) + len(f_kwargs) + int(f_cfg is not None)
                                                              == len(inner_call.args) + len(inner_call.keywords)),
                                     "args": f_args,
@@ -1698,9 +1702,11 @@ def _scan_statements_for_signals(
                             data_values[target.id] = value
                         else:
                             _forget_data_target(target)
-            elif data_values and isinstance(stmt, (ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign, ast.Delete)):
                 for target in stmt.targets if isinstance(stmt, ast.Delete) else [stmt.target]:
                     _forget_data_target(target)
+                    if isinstance(target, ast.Name) and target.id in model_vars:
+                        model_vars[target.id] = {**model_vars[target.id], "constructor_resolved": False}
 
             # Scan all calls inside stmt for model calls, losses, optimizers, schedulers, clip_grad, backward
             for sub in ast.walk(stmt):
@@ -1782,6 +1788,7 @@ def _scan_statements_for_signals(
                             "target": mv["target"],
                             "target_file": mv["file"],
                             "is_factory": mv["is_factory"],
+                            "constructor_resolved": mv["constructor_resolved"] and mv["direct_target"],
                             "factory_args": mv["args"],
                             "factory_kwargs": mv["kwargs"],
                             "factory_config": mv["factory_config"],
@@ -2644,7 +2651,7 @@ def build_repo_context(
         _scan_statements_for_signals(
             rel, unit["tree"].body, env, modules_by_name, factories_by_name,
             dataclasses_by_name, training_signals, is_top_level=True, config_files=config_files, helper_configs=helper_configs,
-            profile_probe=profile_probe,
+            profile_probe=profile_probe, imports=unit["imports"], module_to_rel=module_to_rel,
         )
         for node in unit["tree"].body:
             if isinstance(node, ast.FunctionDef):
@@ -2675,7 +2682,7 @@ def build_repo_context(
                     _scan_statements_for_signals(
                         rel, node.body, local_env, modules_by_name, factories_by_name,
                         dataclasses_by_name, training_signals, is_top_level=False, config_files=config_files,
-                        profile_probe=profile_probe,
+                        profile_probe=profile_probe, imports=unit["imports"], module_to_rel=module_to_rel,
                     )
 
     # Extract custom kernels & matched [[model.custom_ops]]

@@ -77,7 +77,8 @@ def fingerprint(model):
 def _bindings(candidate, signals, input_shapes):
     model = candidate["model"]
     if model["input_shapes"]:
-        yield model, {"source": "observed" if candidate["features"]["observed_call_site"] else "static"}
+        source = "observed" if candidate["features"]["observed_call_site"] else "static"
+        yield model, {"source": "observed_call" if candidate.get("observed_binding") else source}
     if input_shapes is not None:
         return
     profiles = signals.get("inference_profiles", [])

@@ -62,6 +62,57 @@ def test_single_request_top_k_preserves_typed_inputs_and_checks_locally(tmp_path
     assert result["assistance"]["gates"]["fx_preflight"] == "ok"
 
 
+@pytest.mark.parametrize("registry_call, args, kwargs", [
+    ('build_from_registry("production")', ["production"], {}),
+    ('build_from_registry(name="baseline")', [], {"name": "baseline"}),
+])
+def test_observed_registry_binding_keeps_the_exact_branch_without_http(tmp_path, registry_call, args, kwargs):
+    pytest.importorskip("torch")
+    from compiler_exp.discovery_harness.corpus import get_case
+
+    with get_case("multi_model_registry").materialized(tmp_path) as root:
+        main = root / "main.py"
+        main.write_text(main.read_text().replace('build_from_registry("production")', registry_call))
+        base = discover_model(root)
+        result = discovery_harness.discover_with_harness(
+            root, None, base, provider="nemotron", call_fn=lambda *_: pytest.fail("unexpected hosted ranking"),
+        )
+    assert result["model"]["factory"] == "build_from_registry"
+    assert result["model"].get("factory_args", []) == args
+    assert result["model"].get("factory_kwargs", {}) == kwargs
+    assert result["assistance"]["provider"] == "observed_call"
+    assert result["assistance"]["provider_rounds"] == 0
+    assert result["assistance"]["gates"]["fx_preflight"] == "ok"
+
+
+def test_failed_observed_call_never_offers_a_different_unobserved_model(tmp_path, monkeypatch):
+    source = tmp_path / "model.py"
+    source.write_text(
+        "import torch\n"
+        "class Real(torch.nn.Module):\n"
+        "    def forward(self, x): return x.sort()[0]\n"
+        "class Other(torch.nn.Module):\n"
+        "    def __init__(self): super().__init__(); self.fc = torch.nn.Linear(8, 2)\n"
+        "    def forward(self, x): return self.fc(x)\n"
+        "def entry():\n"
+        "    model = Real()\n"
+        "    model(torch.randn(4, 8))\n"
+    )
+    calls = []
+
+    def unsupported(root, cfg):
+        calls.append(cfg["factory"])
+        return {"ok": False, "status": "failed", "errors": ["unsupported native model node sort"]}
+
+    monkeypatch.setattr(discovery_harness, "run_local_fx_preflight", unsupported)
+    base = discover_model(tmp_path)
+    with pytest.raises(AssistError, match="unsupported native model node sort"):
+        discovery_harness.discover_with_harness(
+            tmp_path, None, base, provider="nemotron", call_fn=lambda *_: pytest.fail("unexpected hosted ranking"),
+        )
+    assert calls == ["Real"]
+
+
 def test_no_unverified_cache_and_no_overrides(tmp_path, monkeypatch):
     base = _indirect(tmp_path)
     monkeypatch.setenv("OPENASSEMBLER_DISCOVERY_CACHE_DIR", str(tmp_path / "cache"))

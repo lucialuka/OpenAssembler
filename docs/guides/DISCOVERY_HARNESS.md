@@ -73,6 +73,9 @@ of how a candidate was selected.
 2. **Build candidate contracts locally.** The context compiler resolves constructors, nested
    configuration, typed calls, training settings and custom kernels. It keeps those values on
    the client. A unique typed inference profile can bind the default compile directly.
+   For a registry factory, the compiler keeps the key-to-class mapping and uses the key
+   at the observed constructor call. A complete direct call takes precedence over classes
+   inferred from dimensions alone. Other observed entry points remain eligible.
    Indirect calls such as `evaluate(Net, samples, mask)` contribute possible bindings.
    The local scoring policy uses 20 features for unresolved cases. It abstains below
    confidence 0.62 or margin 0.12 and on missing shapes or unsupported while loops.
@@ -81,6 +84,8 @@ of how a candidate was selected.
    including feedback. It contains IDs, short identifiers, tensor shapes and types, and relevant
    input layer dimensions. Raw source, config trees, paths, constructor arguments and compiler
    logs stay local. A missing menu ends discovery without credentials or a provider call.
+   A sole binding that matches a resolved direct call goes through CPU preflight without
+   requesting a ranking, even with `--discovery-assistant nemotron`.
 4. **Check the selection.** Nemotron gets a strict JSON Schema with only `ranked_ids`. The
    client independently requires one JSON object, distinct offered integer IDs, and at most
    three choices. For example, `{"ranked_ids":[2,0]}` asks the compiler to try 2 then 0.
@@ -116,7 +121,7 @@ retry. Failed inspections include `assistance_error_code` and `assistance_metric
 |---|---|---|---|
 | `--discovery-assistant local` | **Yes** | No | Calibrated linear/sigmoid policy (`discovery_policy.json`) + Gates 1–3 + micro-repair; fails closed on low confidence, ambiguity, missing shapes, or memory limit |
 | `--discovery-assistant ollama` | **Yes** (localhost) | No | Connects directly to the Ollama server at `127.0.0.1:11434` (`OPENASSEMBLER_OLLAMA_MODEL`, default `nemotron-mini:4b`). Validates structured proposals locally (one retry, bypasses HTTP proxies, skipped on `--dry-run`) |
-| `--discovery-assistant nemotron` | No | `NVIDIA_API_KEY` (env or standalone `.env`, client-only) | Rank compiler-provided bindings with NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
+| `--discovery-assistant nemotron` | Uses hosted ranking when needed | `NVIDIA_API_KEY` for hosted calls (env or standalone `.env`, client-only) | Rank compiler-provided bindings with NVIDIA Nemotron (`OPENASSEMBLER_NEMOTRON_MODEL`, default `nvidia/nemotron-3.5-lightning-30b-a3b`); key never uploaded to workers |
 | `--discovery-assistant hybrid` | Escalates only when needed | Optional `NVIDIA_API_KEY` | Runs `local` first (`0` API calls when verified); escalates to `nemotron` only if viable bindings remain (`--dry-run` stays offline) |
 
 ```bash
@@ -219,6 +224,17 @@ a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validati
 5.16 seconds in one run. Native Modal A100-SXM4-40GB verification passed 3/3 checks.
 This measures a small example. The following historical experiments used an earlier
 whole-contract prompt and different fixtures.
+
+A follow-up audit found that hosted ranking could select an unused registry
+class with compatible inputs. Both classes passed CPU capture. Resolving the
+observed registry factory call locally recovered the production contract and
+removed that alternative from the menu. Three held-out direct-call fixtures
+passed full contract comparison and CPU preflight in 1.19–1.22 seconds each,
+with zero provider requests. A fixture with no shape evidence was rejected.
+The registry model then passed all 84 A100 training checks without an API key.
+In a separate inference fixture with two indirect bindings, Nemotron selected
+the compatible FP32 and Boolean inputs in one request. Discovery and CPU
+verification took 2.34 seconds, and the A100 run passed all three checks.
 
 Fixed-shape `torch.randn` stays in the native inference plan as a runtime
 operation. In a separate synthetic A100 model with two `[1, 4099]` draws and a

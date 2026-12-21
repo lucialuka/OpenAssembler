@@ -28,7 +28,7 @@ from .optimizer import optimizer_options
 from .precision import MODEL_MATH_MODES
 from .registry import validate as validate_custom_ops
 
-HARNESS_VERSION = "3.4"
+HARNESS_VERSION = "3.5"
 ASSIST_MODES = ("local", "nemotron", "ollama", "hybrid")
 
 ALLOWED_CONTRACT_FIELDS = frozenset({
@@ -1260,6 +1260,27 @@ def discover_with_harness(
             break
     if not options:
         raise da.AssistError(last_error, code="abstained")
+
+    if use_local_preflight and len(options) == 1 and options[0][1]["source"] == "observed_call":
+        t_ver = time.perf_counter()
+        _stage_start(progress, "discover_verify", "Checking the observed model binding")
+        ok, cfg, err, gates, repairs, fx = _verify_through_gates(
+            options[0][0], root, inspected_py, context,
+            entrypoint_hint=entrypoint, input_shapes_hint=input_shapes,
+            input_dtypes_hint=input_dtypes, use_local_preflight=True,
+        )
+        stage_ms["verify_ms"] = round((time.perf_counter() - t_ver) * 1000, 2)
+        if not ok:
+            _stage_fail(progress, "discover_verify", detail=(err or "verification failed")[:80], ms=stage_ms["verify_ms"])
+            raise da.AssistError(err or "the observed model binding failed verification", code="validation")
+        _stage_done(progress, "discover_verify", detail=gates["fx_preflight"], ms=stage_ms["verify_ms"])
+        return accepted(cfg, {
+            "provider": "observed_call", "mode": provider, "provider_rounds": 0, "rounds": 1,
+            "bindings_checked": 1, "harness_version": HARNESS_VERSION, "gates": gates, "repairs": repairs,
+            "nvcc_unavailable": bool(fx and fx.get("nvcc_unavailable")), "cache_hit": False,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "stage_ms": dict(stage_ms),
+            "source_files": sorted(inspected_py), "custom_ops_matched": len(cfg.get("custom_ops") or []),
+        }, fx)
 
     key = da.resolve_nvidia_api_key(root) if call_fn is None else None
     if not key and call_fn is None:

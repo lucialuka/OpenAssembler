@@ -98,6 +98,25 @@ def _valid_shapes_list(val) -> list[list[int]] | None:
     return out
 
 
+def _registry_key(factory, call):
+    parameter = factory.get("registry_parameter")
+    if parameter is None:
+        return None
+    args, kwargs = call.get("factory_args", []), call.get("factory_kwargs", {})
+    position = factory["params"].index(parameter)
+    return kwargs.get(parameter, args[position] if position < len(args) else factory["defaults"].get(parameter))
+
+
+def _matches_observed_call(model, call):
+    inputs = call["inputs"]
+    shapes, dtypes = [arg["shape"] for arg in inputs], [arg["dtype"] for arg in inputs]
+    return (call.get("constructor_resolved") and (call["target_file"], call["target"]) == (model["entrypoint"], model["factory"])
+            and all(model.get(key, empty) == call.get(key, empty) for key, empty in (
+                ("factory_args", []), ("factory_kwargs", {}), ("factory_config", None)))
+            and shapes == model["input_shapes"] and dtypes == model.get("input_dtypes", ["f32"] * len(shapes))
+            and ("i64" not in dtypes or model.get("input_ranges") == [arg["range"] for arg in inputs]))
+
+
 def _collect_dim_pool(
     mod: dict | None,
     symbols: dict,
@@ -740,48 +759,43 @@ def synthesize_candidates(
             "reg_key": reg_key,
         })
 
-    modules_covered_by_factory: set[str] = set()
+    modules_covered_by_factory: set[tuple[str, str]] = set()
     for fac in factories:
-        ret_mods = fac.get("returns_modules") or ([fac["returns_module"]] if fac.get("returns_module") else [])
-        primary_mod = modules_by_name.get(ret_mods[0]) if ret_mods else None
-        if fac.get("uses_registry") and fac.get("registry_keys"):
-            rkeys = list(fac["registry_keys"])
-            param_name = fac["params"][0] if fac.get("params") else None
+        primary_mod = modules_by_name.get(fac.get("returns_module"))
+        if bindings := fac.get("registry_bindings"):
+            param_name = fac.get("registry_parameter")
             # Check if observation, config file, argparse, or default selects a key
-            selected_key: str | None = None
-            obs_match = next((o for o in train_obs if o.get("target") == fac["name"]), None)
-            if obs_match:
-                if obs_match.get("factory_args") and obs_match["factory_args"][0] in rkeys:
-                    selected_key = obs_match["factory_args"][0]
-                elif param_name and obs_match.get("factory_kwargs", {}).get(param_name) in rkeys:
-                    selected_key = obs_match["factory_kwargs"][param_name]
-            if selected_key is None:
+            observed_keys = []
+            for obs in train_obs:
+                if (obs.get("target_file"), obs.get("target")) == (fac["file"], fac["name"]) and obs.get("constructor_resolved"):
+                    key = _registry_key(fac, obs)
+                    if isinstance(key, str) and key in bindings and key not in observed_keys:
+                        observed_keys.append(key)
+            keys_to_emit = observed_keys
+            if not keys_to_emit and param_name is not None:
                 for src in (merged_cfg_hparams, argparse_defaults, fac.get("defaults", {})):
-                    for kname in ("model_name", "model", "arch", "name", param_name):
-                        if kname and src.get(kname) in rkeys:
-                            selected_key = src[kname]
-                            break
-                    if selected_key is not None:
+                    key = next((src[k] for k in (param_name, "model_name", "model", "arch", "name")
+                                if isinstance(src.get(k), str) and src[k] in bindings), None)
+                    if key is not None:
+                        keys_to_emit = [key]
                         break
-            keys_to_emit = [selected_key] if selected_key is not None else rkeys
-            for idx_k, rk in enumerate(keys_to_emit):
-                m_idx = rkeys.index(rk) if rk in rkeys else idx_k
-                m_name = ret_mods[m_idx] if m_idx < len(ret_mods) else (ret_mods[0] if ret_mods else None)
-                m_obj = modules_by_name.get(m_name) if m_name else primary_mod
+            for rk in keys_to_emit or list(bindings):
+                m_obj = modules_by_name.get(bindings[rk], primary_mod)
                 fkw = {}
-                if param_name and fac.get("defaults", {}).get(param_name) != rk:
+                if param_name and not observed_keys and fac.get("defaults", {}).get(param_name) != rk:
                     fkw[param_name] = rk
                 _add_spec(fac["file"], fac["name"], True, fac, m_obj, factory_kwargs=fkw, reg_key=rk)
-            modules_covered_by_factory.update(ret_mods)
+            modules_covered_by_factory.update((fac["file"], name) for name in bindings.values())
         else:
             _add_spec(fac["file"], fac["name"], True, fac, primary_mod)
             if primary_mod:
-                modules_covered_by_factory.add(primary_mod["name"])
+                modules_covered_by_factory.add((primary_mod["file"], primary_mod["name"]))
 
     for mod in top_modules:
-        direct_obs = any(o.get("target") == mod["name"] and not o.get("is_factory") for o in train_obs)
+        direct_obs = any((o.get("target_file"), o.get("target")) == (mod["file"], mod["name"])
+                         and not o.get("is_factory") for o in train_obs)
         direct_hint = hint_factory == mod["name"] and (hint_file is None or hint_file == mod["file"])
-        if mod["name"] not in modules_covered_by_factory or direct_obs or direct_hint:
+        if (mod["file"], mod["name"]) not in modules_covered_by_factory or direct_obs or direct_hint:
             _add_spec(mod["file"], mod["name"], False, None, mod)
 
     if hint_file and hint_factory:
@@ -815,14 +829,24 @@ def synthesize_candidates(
         dims, used_cfg_file = _collect_dim_pool(mod, symbols)
 
         # Match train observations and direct instantiations for this factory or module
-        matching_obs = [
-            o for o in train_obs
-            if o.get("target") == fac_name or (o.get("target") == target_mod_name and o.get("target_file") == (mod["file"] if mod else entry_file))
-        ]
-        matching_inst = [
-            inst for inst in model_insts
-            if inst.get("target") == fac_name or (inst.get("target") == target_mod_name and inst.get("target_file") == (mod["file"] if mod else entry_file))
-        ]
+        target_key = (entry_file, fac_name)
+        module_key = (mod["file"], target_mod_name) if mod else target_key
+        registry_key = spec["reg_key"]
+
+        def match_calls(rows):
+            direct, indirect = [], []
+            for row in rows:
+                key = (row.get("target_file"), row.get("target"))
+                if key == target_key:
+                    if (registry_key is None or fac_info.get("registry_parameter") is None
+                            or _registry_key(fac_info, row) == registry_key):
+                        direct.append(row)
+                elif key == module_key and registry_key is None:
+                    indirect.append(row)
+            return direct or indirect
+
+        matching_obs = match_calls(train_obs)
+        matching_inst = match_calls(model_insts)
         # Match example_inputs in same file (or repo-wide if unique top-level model)
         matching_ex = [
             ex for ex in example_inputs
@@ -1004,6 +1028,7 @@ def synthesize_candidates(
                if profiles and shapes else {}),
             "model": model_cfg,
             "evidence": evidence,
+            "observed_binding": (bool(matching_obs) and all(_matches_observed_call(model_cfg, call) for call in matching_obs)),
             "target_module": f"{target_mod_name}:{spec['reg_key']}" if spec["reg_key"] else target_mod_name,
             "has_shapes": bool(shapes),
             "meta": {
@@ -1037,6 +1062,14 @@ def synthesize_candidates(
                 "shape_evidence_strength": shape_strength,
             },
         })
+
+    if entrypoint is None and input_shapes is None and any(c["observed_binding"] for c in built):
+        # A concrete invocation identifies the application model. Keep other
+        # observed entry points, including competing inference helper calls.
+        observed_targets = {(call["target_file"], call["target"]) for call in (
+            *train_obs, *signals.get("inference_profiles", []), *signals.get("indirect_calls", []),
+        )}
+        built = [c for c in built if (c["model"]["entrypoint"], c["model"]["factory"]) in observed_targets]
 
     # Compute competing_independent_models across distinct target modules
     best_by_target: dict[str, float] = {}
