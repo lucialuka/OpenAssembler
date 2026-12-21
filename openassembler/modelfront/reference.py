@@ -383,6 +383,13 @@ class CPUReference:
                 axis = attrs["dim"]
                 layout = [*dims[:axis], *dims[axis + 1:], dims[axis]]
                 result = xs[0][:, :dims[axis]].reshape(layout).movedim(-1, axis)
+            elif op == "mask_prefix_step":
+                stride = attrs["stride"]
+                result = xs[0] + torch.nn.functional.pad(xs[0][:-stride], (stride, 0))
+            elif op == "masked_indices":
+                if int(xs[0][-1]) != dims[0]:
+                    raise ValueError("Boolean selection length differs from the compiled example shape")
+                result = torch.searchsorted(xs[0], torch.arange(dims[0], dtype=torch.int64), right=True)
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

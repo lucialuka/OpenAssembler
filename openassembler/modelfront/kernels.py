@@ -82,6 +82,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op in ("cumprod", "cumprod_backward"):
         from .kernels_scan import emit_cumprod
         return emit_cumprod(op, inputs, output, attrs)
+    if op in ("mask_prefix_step", "masked_indices"):
+        from .kernels_masked_select import emit_mask_kernel
+        return emit_mask_kernel(op, inputs, output, attrs)
     if op in ("argsort_pass", "argsort_layout"):
         from .kernels_sort import emit_argsort_layout, emit_argsort_pass
         builder = emit_argsort_pass if op == "argsort_pass" else emit_argsort_layout

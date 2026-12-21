@@ -139,6 +139,52 @@ def test_index_select_captures_both_apis_and_bracket_indexing(form):
     torch.testing.assert_close(oracle.backward({output: seed})["inputs"]["x"], gradient, atol=0, rtol=0)
 
 
+def test_boolean_selection_profiles_lengths_and_reuses_indices():
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import ModelGraphError, capture_model
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class Select(torch.nn.Module):
+        def forward(self, x, y, mask):
+            mask = mask > 0.
+            selected = x[mask]
+            return selected[:min(selected.shape[0], 2)], y[mask]
+
+    model = Select().eval()
+    x = torch.arange(10, dtype=torch.float32).reshape(5, 2)
+    y = torch.arange(5, dtype=torch.float32)
+    first = torch.tensor([-1., 2., -3., 4., 5.])
+    second = torch.tensor([1., -2., 3., 4., -5.])
+    wrong = torch.tensor([-1., -2., -3., 4., 5.])
+    plan = capture_model(model, (x, y, first), mask_examples=[(x, y, second)])
+    _, steps, _ = prepare(plan)
+    assert sum(step["kernel"] == "masked_indices" for step in steps) == 1
+    reference = CPUReference(plan, {})
+    for mask in (first, second):
+        actual = reference.forward((x, y, mask))
+        for name, expected in zip(plan["outputs"], model(x, y, mask), strict=True):
+            torch.testing.assert_close(actual[name], expected, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="Boolean selection length"):
+        reference.forward((x, y, wrong))
+    with pytest.raises(ModelGraphError, match="Boolean selection length differs"):
+        capture_model(model, (x, y, first), mask_examples=[(x, y, wrong)])
+
+
+def test_mask_prefix_and_exact_count_guard_write_bounded_indices():
+    source = {"shape": [5], "dtype": "i64"}
+    raw = struct.pack("<5q", 0, 1, 0, 1, 1)
+    for stride in (1, 2, 4):
+        kernel = emit_kernel("mask_prefix_step", [source], source, {"stride": stride})
+        raw, _ = _emulate(kernel, [raw], len(raw))
+    assert struct.unpack("<5q", raw) == (0, 1, 1, 2, 3)
+    for count, expected, status in [(3, (1, 3, 4), 0), (2, (0, 0), 3)]:
+        kernel = emit_kernel("masked_indices", [source], {"shape": [count], "dtype": "i64"}, {})
+        actual, flag = _emulate(kernel, [raw], count * 8, status=True)
+        assert struct.unpack(f"<{count}q", actual) == expected
+        assert flag == status
+
+
 @pytest.mark.parametrize("width", [516, 517])
 def test_gather_wide_fibers_preserve_order_and_zero_each_row(width):
     index_shape = [2, 1, 7]

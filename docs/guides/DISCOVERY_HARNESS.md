@@ -180,7 +180,7 @@ does not compile the surrounding Python application or validate training.
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
-| 12 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture reaches a runtime-dependent shape in rasterization. |
+| 12 | [Full configured model with example-guarded visible counts](#full-slam-model-with-guarded-visible-counts) and separately compiled rasterizer CUDA source |
 | 13 | [Full configured model with named arrays, fixed timestamps, and the original CUDA matrix log](#fixed-timestamps-and-cuda-matrix-logarithm) |
 | 14 | [Full placer and native sources built with a fixed netlist](#fixed-topology-circuit-placer). The saved model passed A100 verification. |
 | 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
@@ -209,8 +209,7 @@ fresh FP32 scratch and a final scalar assignment. The maximum absolute error
 was `1.19e-7`. A follow-up adapter passed six A100 comparisons for inverse
 4×4 pose transforms and 3×3 camera intrinsics. A separate synthetic inverse
 model passed all 15 training checks, and an explicit device launch checked a
-singular matrix alongside an invertible matrix. The full case 12 model still
-reaches a data-dependent shape at the rasterizer’s `min(means2d.shape[0], 128)` call.
+singular matrix alongside an invertible matrix.
 
 Another case 12 adapter called the original four-level voxel encoder and six
 HexPlane samplers for all 65,536 configured points. The compiler evaluated the
@@ -519,6 +518,24 @@ also passed its interpreter checks. The complete build took 394.8 seconds
 including 309.6 seconds of artifact transfer. The initialized inference
 graph uses [scalar model state and hyperbolic operators](../reference/MODELS.md).
 The streaming application and checkpoint data remain outside this build.
+
+### Full SLAM model with guarded visible counts
+
+The unchanged case 12 `DynamicVoxelGaussianSLAM` compiled using the fixture's
+configuration and two synthetic RGB-D and IMU batches with different poses
+and timestamps. The original forward processes three keyframes at 256×320.
+CPU capture observed 65,536, 65,531, and 65,529 visible Gaussians at the three
+keyframes in both batches. The native model recomputes the masks and their
+ordered indices for each invocation. The build used the original CPU rasterizer
+branch and compiled the separate CUDA source in ordinary repository scope.
+
+The 2,638-step model used 531 native SM80 kernels. The package build took
+199.7 seconds, including 41.9 seconds of assembly and 16.7 seconds to transfer
+25.2 MiB. All 196 artifact hashes matched. Saved-bundle replay passed 27/27
+output checks on a Modal A100-SXM4-40GB with a maximum absolute error of
+`3.88e-7`. Another A100 run changed the visible count by moving the camera and
+the runtime reported the expected device-side shape error. The explicit model
+configuration and named arrays resolved the contract locally with zero provider calls.
 
 ### Fixed timestamps and CUDA matrix logarithm
 

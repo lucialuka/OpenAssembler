@@ -779,6 +779,7 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
                     cpu_device_branches=config.get('cpu_device_branches', False),
                     autograd_functions=config.get('autograd_functions', 'error'),
                     optimizer_name=config.get('optimizer_policy', {'name': 'sgd'})['name'],
+                    mask_examples=(_batch_inputs(batch) for batch in batches[1:]) if batches else None,
                 )
                 if request.get('check_training') and config.get('mode') == 'training' and result.get('ok'):
                     from .graph import ModelGraphError, capture_model
@@ -860,6 +861,7 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
                         output_key=config.get('output_key'),
                         output_index=config.get('output_index'),
                         forward_method=_capture_method(config),
+                        mask_examples=(_batch_inputs(batch) for batch in batches[1:]) if batches else None,
                     )
                 capture_ms = (time.perf_counter()-started)*1000
                 _check_training_contract(plan, config)

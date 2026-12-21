@@ -159,7 +159,7 @@ imports are auto-installed on Modal while guarded `try/except ImportError` and G
 |---|---|
 | `Linear`, `matmul` (rank 2–5), `bmm`, static FP32 `torch.einsum` (rank 0–8) | Dynamic shapes or data-dependent `if`/`while` in `forward` |
 | `Conv1d`/`Conv2d` (grouped/depthwise), pointwise `Conv3d`, `ConvTranspose1d`/`ConvTranspose2d`, 2D pooling, zero-padded bilinear `grid_sample`, finite real Fourier transforms and two-input complex `einsum` | Spatial or grouped `Conv3d`, `ConvTranspose3d`, complex-valued training interfaces |
-| ~20 activations (incl. `inplace=True` with `allow_inplace = true`), `+=`/`-=`/`*=`/`/=` SSA, arithmetic, `sin`/`cos`, `where`, `masked_fill` | General scatter, Boolean mask indexing, multi-tensor indexing |
+| ~20 activations (incl. `inplace=True` with `allow_inplace = true`), `+=`/`-=`/`*=`/`/=` SSA, arithmetic, `sin`/`cos`, `where`, `masked_fill`, and [example-guarded first-axis masks](../reference/MODELS.md#example-guarded-boolean-selection) in inference | General scatter, general Boolean or multi-tensor indexing |
 | `LayerNorm`, `RMSNorm`, `GroupNorm`, `InstanceNorm`, `BatchNorm1d/2d/3d` (training running state + eval), `softmax`, `argmax`/`argmin` | Arbitrary mutable buffers beyond BatchNorm & Philox RNG |
 | `Embedding`, `EmbeddingBag`, `torch.gather`, `index_select` / `x[..., pos, :]`, fused `Linear` shortlists, `MultiheadAttention`, SDPA (GQA, Boolean/additive masks, short-query decode) | `MHA` `bias_k`/`bias_v`/`add_zero_attn`, general autocast |
 | `Dropout` (`dropout = "rng"` Philox RNG), `F.pad`, `tril`/`triu`, `stack`, `repeat`, tuple/dict outputs, MSE, N-D `cross_entropy`, `SGD`/`Adam`/`AdamW`, `lr_schedule`, `clip_grad_norm` | Parameter groups, higher-order autograd, distributed multi-GPU |
@@ -208,6 +208,8 @@ Use the same `--example-batch named.npz` flag for compile and run. You can inclu
 
 - The first batch establishes exact fixed shapes and dtypes (`f32`, `i64`, `bool`). Repeat
   `--example-batch` with matching shapes to cycle multiple batches over `steps`.
+- For inference with first-axis Boolean indexing, replay inputs must keep the selection
+  counts observed in the supplied examples. The selected values and row positions can vary.
 - Batch files are sent to workers per invocation and remain outside the saved deployment bundle.
 - For feeding live PyTorch data loaders into longer training loops, use the Python API in
   [MODELS.md](../reference/MODELS.md#python-api).

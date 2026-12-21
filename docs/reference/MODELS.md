@@ -182,7 +182,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Index ordering | Finite FP32 `torch.argsort` and `Tensor.argsort` on a fixed axis of up to $2^{20}$ elements. Ascending and descending order return int64 indices and preserve the original order of ties. [PyTorch argsort contract](https://docs.pytorch.org/docs/stable/generated/torch.argsort.html) |
 | Shape, layout & padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose (rank 2–5), matrix `t()` and `.T`, `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (output rank up to 8), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split and FP32 `unbind` (rank 1–5, up to 256 outputs), basic indexing/slicing (incl. `bool`/`i64` tensors/buffers), `F.pad` (constant mode, nonnegative, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (device-checked; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (host-checked). |
-| Gather & index selection | `torch.gather`/`Tensor.gather` (`f32`/`i64`/`bool`, fixed axis, deterministic index-order FP32 backward); `torch.index_select`/`Tensor.index_select` and `x[..., positions, :]` or `x[batch, positions]` bracket indexing (negative indices allowed in brackets; deterministic vector-order backward); matching compile-time int64 vectors on adjacent axes such as `x[..., rows, cols]`; a compile-time Boolean mask on one complete axis; fused `Linear` shortlists. |
+| Gather & index selection | `torch.gather`/`Tensor.gather` and `torch.index_select`/`Tensor.index_select` support `f32`, `i64`, and `bool` with deterministic index-order FP32 backward. Bracket indexing accepts a literal integer list or vector with negative positions, matching constant vectors on adjacent axes, or a constant mask over one complete axis. Includes fused `Linear` shortlists and [example-guarded first-axis masks](#example-guarded-boolean-selection) in inference. |
 | Indexed accumulation | FP32 `scatter_add` with int64 indices and a matching contribution shape, including repeated `scatter_add_` calls into fresh zero scratch with `allow_inplace = true`. The kernel accumulates each output in input order and checks the index bounds. Backward gathers the contribution gradients. |
 | Indexed accumulation | With `--allow-inplace`, a single positional `index_add_(dim, ids, source)` into fresh FP32 `torch.zeros` allocated in `forward`, or one per distinct fixed leading row of a fresh zero tensor. The index must be a nonnegative 1-D int64 vector. Every output accumulates duplicates in source order. |
 | Indexed assignment | With `--allow-inplace`, write each slice along one fixed axis of a fresh FP32 `torch.zeros_like` tensor exactly once before its first read. Up to 256 assignments lower to a stack in index order. Fresh FP32 `torch.zeros` also accepts ordered rectangular tensor writes with fixed integer indices and unit-stride slices. A following scalar assignment fills its selected region. Tensor sources must match the selected slice shape and dtype. |
@@ -194,11 +194,21 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 
 **Currently outside the model operator boundary:** spatial or grouped `Conv3d`,
 `ConvTranspose3d`, other FFT and grid-sampling modes, complex-valued training interfaces,
-general scatter, multi-tensor advanced indexing,
-Boolean-mask indexing, data-dependent control flow (`while` or tensor-value `if`), dynamic shapes
+general scatter, general advanced indexing and Boolean masks, data-dependent control flow
+(`while` or tensor-value `if`), dynamic shapes
 per build, `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`, non-constant `F.pad` modes,
 arbitrary mutable buffers beyond BatchNorm running state & RNG, cross-entropy class weights,
 parameter groups, and general AMP/autocast.
+
+### Example-guarded Boolean selection
+
+For an inference graph that uses `x[mask]` with a one-dimensional Boolean mask over
+the complete first axis, supply explicit `--example-batch` archives. Every example must
+select the same positive number of rows at each occurrence. The compiler observes the
+lengths during CPU capture and keeps the masks and selected rows as runtime values.
+The device recomputes each count and reports a shape error on synchronization if the
+length changes. Several arrays selected by the same mask can share one ordered index
+vector.
 
 `nn.TransformerEncoder` and `nn.TransformerEncoderLayer` lower through their
 existing attention, feedforward and normalization modules. Both normalization

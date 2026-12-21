@@ -231,6 +231,18 @@ def test_index_accumulations_on_disjoint_fresh_rows(aliases):
         check_graph(Rows(), (x, indices), inplace=True)
 
 
+def test_integer_row_read_sees_functional_scratch_assignments():
+    class AssignThenRead(torch.nn.Module):
+        def forward(self, x):
+            scratch = torch.zeros((3, 4), dtype=x.dtype, device=x.device)
+            scratch[:, :2] = x
+            scratch[..., 3] = 1.0
+            return scratch[1]
+
+    x = torch.arange(6, dtype=torch.float32).reshape(3, 2).requires_grad_()
+    check_graph(AssignThenRead(), (x,), inplace=True)
+
+
 def test_stack_preserves_high_rank_and_axis():
     class Stack(torch.nn.Module):
         def forward(self, a, b):

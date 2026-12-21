@@ -160,7 +160,7 @@ def _build_concrete_args(method, num_inputs):
     return concrete or None
 
 
-def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False):
+def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False, mask_lengths=None):
     from openassembler.ops import CustomOp
 
     module_forwards = {torch.nn.TransformerEncoder: encoder_forward,
@@ -240,6 +240,7 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
             self.record_stack_traces = True
             self.proxy_buffer_attributes = True
             self.scratch_results = {}
+            self.saw_dynamic_mask = False
             self._example_inputs = example_inputs
             self._state = None if root_module.training else {
                 **dict(root_module.named_parameters(remove_duplicate=False)),
@@ -356,6 +357,23 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
 
         def create_proxy(self, kind, target, args, kwargs, name=None, type_expr=None, proxy_factory_fn=None):
             proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)
+            if kind == "call_function" and target is operator.getitem and isinstance(args[1], _OAMetaProxy):
+                mask = args[1]._oa_meta
+                if isinstance(mask, torch.Tensor) and mask.dtype == torch.bool and mask.ndim == 1:
+                    self.saw_dynamic_mask = True
+                    if mask_lengths is not None:
+                        from .fx_shapes import mask_location
+
+                        source = self._unwrap_meta(args[0])
+                        if not isinstance(source, torch.Tensor) or not source.ndim or source.shape[0] != mask.shape[0]:
+                            raise ModelGraphError("Boolean selection needs a mask for the complete first axis")
+                        try:
+                            length = mask_lengths.select(mask_location(), source.shape)
+                        except ValueError as error:
+                            raise ModelGraphError(_node_error(proxy.node, str(error))) from None
+                        proxy.node.meta["oa_mask_length"] = length
+                        proxy._oa_meta = torch.empty((length, *source.shape[1:]), dtype=source.dtype, device="meta")
+                        return proxy
             meta = None
             try:
                 if kind == "placeholder":
@@ -419,7 +437,8 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
 
 def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   allow_inplace=False, dropout="error", seed=7,
-                  output_key=None, output_index=None, forward_method="forward", cpu_device_branches=False):
+                  output_key=None, output_index=None, forward_method="forward", cpu_device_branches=False,
+                  mask_examples=None):
     """Capture a CPU ``nn.Module`` and emit a JSON-serializable native program.
 
     Supported operations include Linear, FP32 convolutions, ReLU, sigmoid, static sum/mean, tanh GELU, last-axis softmax and
@@ -511,18 +530,37 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if not inspect.isfunction(inspect.getattr_static(type(captured), forward_method, None)):
             raise ModelGraphError(f"selected entrypoint {forward_method!r} must be a plain instance method")
     concrete = _build_concrete_args(getattr(captured, forward_method), len(example_inputs))
-    try:
-        # Never execute shape propagation against the caller's mutable state.
-        tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches)
+
+    def trace_module(tracer, module):
         tracer.traced_func_name = forward_method
         torch.autograd.Function.apply = classmethod(observed_apply)
         try:
             with (capture_scratch(torch, tracer) if allow_inplace else nullcontext(),
                   capture_normal(torch, tracer, not model.training and math_mode == "fp32")):
-                graph = tracer.trace(captured, concrete_args=concrete)
-            traced = torch.fx.GraphModule(captured, graph)
+                graph = tracer.trace(module, concrete_args=concrete)
+            return torch.fx.GraphModule(module, graph)
         finally:
             torch.autograd.Function.apply = raw_apply if original_apply is None else classmethod(original_apply)
+
+    can_observe_masks = not model.training and mask_examples is not None
+    try:
+        # Never execute shape propagation against the caller's mutable state.
+        tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches)
+        try:
+            traced = trace_module(tracer, captured)
+        except Exception:
+            if not (can_observe_masks and tracer.saw_dynamic_mask):
+                raise
+        if can_observe_masks and tracer.saw_dynamic_mask:
+            from itertools import chain
+            from .fx_shapes import observe_mask_lengths
+
+            profile = observe_mask_lengths(torch, model, forward_method, chain((example_inputs,), mask_examples))
+            captured = copy.deepcopy(model)
+            autograd_functions.clear()
+            tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches,
+                                     mask_lengths=profile)
+            traced = trace_module(tracer, captured)
     except Exception as exc:
         import traceback
         frames = [frame for frame in traceback.extract_tb(exc.__traceback__)
@@ -673,6 +711,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     if tracer._scalar_reads:
         plan["inference_scalar_reads"] = {node.name: value for node, value in tracer._scalar_reads.items()}
     values, constants, aliases = {}, {}, {}
+    mask_indices = {}
     owned_buffers = dict(model.named_buffers(remove_duplicate=False))
     state_versions = {}
     trainable = set()
@@ -1419,6 +1458,25 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             index = _register_constant(torch.tensor(positions, dtype=torch.int64),
                                        CONSTANT_PREFIX + node.name + "_mask", node)
             ids, wrap_negative = plan["buffers"][index], False
+        elif wrap_negative and "oa_mask_length" in node.meta:
+            length = node.meta["oa_mask_length"]
+            if (axis != 0 or ids["shape"] != src["shape"][:1] or shape(node)[0] != length
+                    or ids["dtype"] not in ("bool", "f32")):
+                fail(node, "Boolean selection shape differs from its example profile")
+            key = index, length
+            if key not in mask_indices:
+                dims = ids["shape"]
+                mask = (index if ids["dtype"] == "bool" else
+                        emit("cast", [index], fresh("normalized_mask", dims, "bool")))
+                prefix = emit("cast", [mask], fresh("mask_counts", dims, "i64"))
+                stride = 1
+                while stride < dims[0]:
+                    prefix = emit("mask_prefix_step", [prefix], fresh("mask_prefix", dims, "i64"),
+                                  {"stride": stride})
+                    stride *= 2
+                mask_indices[key] = emit("masked_indices", [prefix], fresh("mask_indices", [length], "i64"))
+            index, wrap_negative = mask_indices[key], False
+            ids = plan["buffers"][index]
         if ids["dtype"] != "i64":
             fail(node, "index_select requires int64 indices")
         try:
@@ -1732,6 +1790,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if src_dtype not in ("f32", "i64", "bool"):
                     fail(node, "basic tensor slicing requires FP32, int64 or Boolean input")
                 key = _resolve_slice_arg(node.args[1])
+                if isinstance(key, (tuple, list)):
+                    parts = key if isinstance(key, tuple) else (key,)
+                    key = tuple(
+                        _register_constant(torch.tensor(part, dtype=torch.int64),
+                                           f"{CONSTANT_PREFIX}{node.name}_indices_{i}", node)
+                        if isinstance(part, list) and part and all(type(v) is int for v in part) else part
+                        for i, part in enumerate(parts)
+                    )
                 if _has_tensor_ref(key):
                     parts = key if isinstance(key, tuple) else (key,)
                     indexed = [i for i, part in enumerate(parts) if _has_tensor_ref(part)]
@@ -3491,6 +3557,7 @@ def preflight_model_graph(
     math_mode="fp32",
     optimizer_name="sgd",
     source_root=None, seed=7, output_key=None, output_index=None, forward_method="forward",
+    mask_examples=None,
 ):
     """Inspect a PyTorch module and return structured compatibility diagnostics without raising on graph issues."""
     import torch
@@ -3532,6 +3599,7 @@ def preflight_model_graph(
             allow_inplace=allow_inplace,
             cpu_device_branches=cpu_device_branches,
             dropout=dropout,
+            mask_examples=mask_examples,
         )
         output_structure = plan.get("output_structure")
         for step in plan.get("steps", []):

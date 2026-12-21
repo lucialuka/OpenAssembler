@@ -160,6 +160,7 @@ def capture_scratch(torch, tracer):
             kwargs = kwargs or {}
             if (func is torch.Tensor.__getitem__ and len(args) == 2 and not kwargs
                     and self.fresh.get(id(args[0])) is args[0] and args[0].dtype == torch.float32
+                    and (id(args[0]) not in tracer.scratch_results or id(args[0]) in self.written)
                     and args[0].ndim >= 2 and type(args[1]) is int):
                 dest, index = args
                 length = dest.shape[0]
