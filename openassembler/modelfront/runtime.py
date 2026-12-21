@@ -25,6 +25,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
+from .kernels_inverse import SINGULAR_MATRIX
 from .kernels_mse import mse_partial_spec
 from .kernels_selected_backward import SHORTLIST_SGD_OPS, emit_shortlist_sgd
 from .model_rng import RNG_OPS
@@ -827,15 +828,18 @@ class Runtime:
             self.check_status()
 
     def check_status(self):
-        """Raise for out-of-range tensor indices or cross-entropy labels.
+        """Raise for invalid operands detected by a checked device kernel.
 
         Kernels check them on the device without a host round trip: the
         affected floating-point results become NaN and a status word is set. The error surfaces
         at the next runtime call or ``synchronize()`` after that kernel ran,
         like an asynchronous CUDA device assertion.
         """
-        if self._status is not None and self._status[0].item():
+        status = self._status[0].item() if self._status is not None else 0
+        if status:
             self._status.zero_()
+            if status == SINGULAR_MATRIX:
+                raise ValueError("matrix inverse has a singular pivot (checked on the device)")
             raise ValueError("gather index, index_select index, index_add_ destination, one_hot class, embedding index or cross_entropy label outside its valid range "
                              "(checked on the device)")
 

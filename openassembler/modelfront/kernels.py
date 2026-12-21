@@ -76,6 +76,9 @@ class KernelSpec:
 
 def emit_kernel(op, inputs, output, attrs=None):
     """Validate a complete op contract and return deterministic supported PTX."""
+    if op == "matrix_inverse":
+        from .kernels_inverse import emit_matrix_inverse
+        return emit_matrix_inverse(inputs, output, attrs)
     from .kernels_decode_attention import DECODE_OPS, emit_decode_attention
     if op in DECODE_OPS:
         return emit_decode_attention(op, inputs, output, attrs)

@@ -203,8 +203,11 @@ The original case 12 `se3_exp_map` function also passed three A100 model checks
 when called through an external adapter with two synthetic `[15, 6]` twist
 batches. Its 66-step plan constructs each transform with ordered writes into
 fresh FP32 scratch and a final scalar assignment. The maximum absolute error
-was `1.19e-7`. The full case 12 model still reaches a data-dependent shape at
-the rasterizer’s `min(means2d.shape[0], 128)` call.
+was `1.19e-7`. A follow-up adapter passed six A100 comparisons for inverse
+4×4 pose transforms and 3×3 camera intrinsics. A separate synthetic inverse
+model passed all 15 training checks, and an explicit device launch checked a
+singular matrix alongside an invertible matrix. The full case 12 model still
+reaches a data-dependent shape at the rasterizer’s `min(means2d.shape[0], 128)` call.
 
 Explicit A100 launches also verified the original CUDA sources from cases 06,
 13 and 14. For case 06, the forward scan and backward gradients matched a
@@ -242,6 +245,8 @@ The registry model then passed all 84 A100 training checks without an API key.
 In a separate inference fixture with two indirect bindings, Nemotron selected
 the compatible FP32 and Boolean inputs in one request. Discovery and CPU
 verification took 2.34 seconds, and the A100 run passed all three checks.
+The post-change offline run recovered all 17 solvable contracts and rejected
+all four negative fixtures with zero provider requests.
 
 Fixed-shape `torch.randn` stays in the native inference plan as a runtime
 operation. In a separate synthetic A100 model with two `[1, 4099]` draws and a

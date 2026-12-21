@@ -248,6 +248,8 @@ class CPUReference:
                 result = self._matrix(xs[0].t(), xs[1])
             elif op == "bmm":
                 result = self._matrix(xs[0], xs[1])
+            elif op == "matrix_inverse":
+                result = torch.linalg.inv(xs[0]).contiguous()
             elif op == "bmm_tiny":
                 result = self._matrix(xs[0], xs[1].transpose(-1, -2))
             elif op in ("attention_scores", "attention_values"):

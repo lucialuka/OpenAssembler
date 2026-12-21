@@ -538,6 +538,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.index_select: "index_select", index_sum: "index_sum",
         torch.cdist: "cdist", functional.normalize: "normalize", functional.one_hot: "one_hot",
         torch.norm: "norm", torch.linalg.vector_norm: "norm", torch.linalg.norm: "norm",
+        torch.linalg.inv: "inverse", torch.inverse: "inverse",
         torch.flatten: "reshape", torch.reshape: "reshape", torch.transpose: "transpose",
         operator.matmul: "matmul", torch.matmul: "matmul", torch.mm: "matmul", torch.bmm: "bmm", torch.einsum: "einsum",
         torch.softmax: "softmax", functional.softmax: "softmax", functional.gelu: "gelu",
@@ -577,7 +578,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
     methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
-               "tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max",
+               "tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max", "inverse",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
@@ -2066,6 +2067,18 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             else:
                 axis = dim % len(xs)
             view([euclidean_length(x, axis)], name)
+        elif op == "inverse":
+            from .kernels_inverse import check_matrix_shape
+
+            x = tensor(node.args[0] if node.args else node.kwargs.get("A", node.kwargs.get("input")), node)
+            require_f32(x, node)
+            if len(node.args) > 1 or set(node.kwargs) - {"input", "A", "out"} or node.kwargs.get("out") is not None:
+                fail(node, "matrix inversion requires one FP32 input without out= mutation")
+            try:
+                check_matrix_shape(dims)
+            except ValueError as exc:
+                fail(node, str(exc))
+            emit("matrix_inverse", [x], name)
         elif op == "normalize":
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             x = tensor(get(0, "input"), node)
@@ -3026,6 +3039,16 @@ def _differentiate(plan, trainable):
         elif op == "log1p":
             denom = emit("add", [args[0]], shapes[0], {"scalar": 1.0})
             accumulate(args[0], emit("divide", [dy, denom], shapes[0]))
+        elif op == "matrix_inverse":
+            original = shapes[0]
+            batched = [math.prod(original[:-2]), *original[-2:]]
+            inv = out if original == batched else emit("copy", [out], batched)
+            seed = dy if original == batched else emit("copy", [dy], batched)
+            transposed = emit("permute", [inv], batched, {"axes": [0, 2, 1]})
+            first = emit("bmm", [transposed, seed], batched)
+            product = emit("bmm", [first, transposed], batched)
+            grad = product if original == batched else emit("copy", [product], original)
+            accumulate(args[0], emit("mul", [grad], original, {"scalar": -1.0}))
         elif op in ("cosh", "sinh"):
             derivative = emit("sinh" if op == "cosh" else "cosh", [args[0]], shapes[0])
             accumulate(args[0], emit("mul", [dy, derivative], shapes[0]))

@@ -159,6 +159,22 @@ def test_fresh_zero_tensor_accepts_ordered_rectangular_and_scalar_writes():
     _check_forward_and_backward(MatrixBuilder(), batch, allow_inplace=True)
 
 
+@pytest.mark.parametrize("width, leading", [(1, ()), (3, (2,)), (4, (2, 3))])
+def test_small_matrix_inverse_with_pivot_swaps_and_gradients(width, leading):
+    class Inverse(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.tensor(0.5))
+
+        def forward(self, x):
+            return torch.linalg.inv(A=x * self.scale)
+
+    values = torch.linspace(-0.15, 0.15, math.prod(leading) * width**2).view(*leading, width, width)
+    batch = (values + torch.eye(width)).flip(-2).contiguous()
+    plan = _check_forward_and_backward(Inverse(), batch)
+    assert any(step["kernel"] == "matrix_inverse" for step in plan["steps"])
+
+
 def test_shape_arithmetic_and_optional_forward_kwargs():
     class CausalSelfAttn(nn.Module):
         def __init__(self, n_embd=16, n_head=4):

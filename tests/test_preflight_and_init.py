@@ -394,11 +394,11 @@ def test_preflight_reports_live_capture_error_to_engineer(tmp_path, capsys):
     write(tmp_path, "model.py", """import torch
 class Net(torch.nn.Module):
     def forward(self, x):
-        return torch.linalg.inv(x)
+        return torch.linalg.svdvals(x)
 example_input = torch.randn(3, 3)
 """)
     assert main(["inspect", str(tmp_path), "--preflight"]) == 1
-    assert "inv" in capsys.readouterr().out.split("FX error:")[-1]
+    assert "svdvals" in capsys.readouterr().out.split("FX error:")[-1]
 
 
 @pytest.mark.parametrize("case_name", ["02_cnn_image_classifier", "05_layers_and_masks"])
