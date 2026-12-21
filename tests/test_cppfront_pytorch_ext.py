@@ -114,6 +114,29 @@ def test_pytorch_extension_cu_compiles_via_cppfront_and_build():
 
 @pytest.mark.oracle
 @needs_oracle
+def test_model_custom_kernel_binds_stable_anonymous_cuda_entry(tmp_path):
+    from openassembler.modelfront.custom import compile_kernel
+    from openassembler.ops import CustomOp
+
+    source = PYTORCH_EXT_CU.replace('extern "C" __global__', 'namespace {\n__global__')
+    source = source.replace("float scale,\n", "float scale, // affine multiplier\n")
+    source = source.replace('\nat::Tensor launch_scale_shift', '''
+__global__ void another_kernel(float* out) { out[0] = 1.0f; }
+}
+
+at::Tensor launch_scale_shift''')
+    (tmp_path / "extension.cu").write_text(source)
+    op = CustomOp(lambda x: x, "extension.cu:ext_scale_shift")
+    first = compile_kernel(op, tmp_path)
+    second = compile_kernel(op, tmp_path)
+    assert first == second
+    assert first["param_names"] == ["x", "out", "scale", "shift", "n"]
+    assert "_GLOBAL__N__" not in first["ptx"]
+    assert "another_kernel" not in first["ptx"]
+
+
+@pytest.mark.oracle
+@needs_oracle
 def test_pytorch_extension_device_and_global_errors_keep_original_line_numbers():
     bad_cu = (
         "#include <torch/extension.h>\n"

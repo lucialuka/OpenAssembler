@@ -42,6 +42,7 @@ def _pyfront_ptx(path: Path, root: Path):
 def compile_kernel(op, root: Path) -> dict:
     """PTX for the op's kernel, restricted to that one entry and renamed uniquely."""
     from openassembler.build import c_param_names, restrict_ptx
+    from openassembler.cppfront import CppFrontendError, select_kernel_entry
     from openassembler.project import language_of
     from openassembler.ptx.parse import parse_module
     root = Path(root)
@@ -55,7 +56,7 @@ def compile_kernel(op, root: Path) -> dict:
     if language == "python":
         ptx, _ = _pyfront_ptx(path, root)
     elif language == "cuda":
-        from openassembler.cppfront import CppFrontendError, compile_to_ptx_module
+        from openassembler.cppfront import compile_to_ptx_module
         try:
             ptx, _ = compile_to_ptx_module(path, arch="sm_80", extra_flags=["-DOPENASSEMBLER=1"])
         except CppFrontendError as error:
@@ -66,26 +67,37 @@ def compile_kernel(op, root: Path) -> dict:
     else:
         raise CustomOpError(f"custom_op {op.name}: {path.name} is not a Python, CUDA or PTX kernel file")
     module = parse_module(ptx)
-    entry = name if name in module.kernels else next(
-        (k for k in module.kernels if k.startswith(f"_Z{len(name)}{name}")), None)
-    if entry is None:
-        raise CustomOpError(f"custom_op {op.name}: no kernel {name!r} in {path} "
-                            f"(found: {', '.join(sorted(module.kernels)) or 'none'})")
-    kept = restrict_ptx(ptx, {entry})
-    kept = "\n".join(line for line in kept.splitlines()
-                     if not line.lstrip().startswith("// openassembler-pyfront-")) + "\n"
-    unique = "oa_custom_" + hashlib.sha256(kept.encode()).hexdigest()[:20]
-    renamed, count = re.subn(rf"(\.entry\s+){re.escape(entry)}(\s*\()", rf"\g<1>{unique}\2", kept)
-    if count != 1:
-        raise CustomOpError(f"custom_op {op.name}: could not isolate kernel {entry!r}")
-    params = [[ptype, pname] for ptype, pname in parse_module(renamed).kernels[unique].params]
-    names = source_names.get(name) or [pname for _, pname in params]
-    if len(names) != len(params):
-        names = [pname for _, pname in params]
+    try:
+        entry = select_kernel_entry(module.kernels, name)
+    except CppFrontendError as exc:
+        raise CustomOpError(f"custom_op {op.name}: {path}: {exc}") from None
     try:
         relative = path.relative_to(root.resolve()).as_posix()
     except ValueError:
         relative = path.name
+    local_cuda_entry = language == "cuda" and re.match(r"_ZN[0-9]+_GLOBAL__N__", entry)
+    kept = restrict_ptx(ptx, {entry}, annotate_omissions=not local_cuda_entry)
+    kept = "\n".join(line for line in kept.splitlines()
+                     if not line.lstrip().startswith("// openassembler-pyfront-")) + "\n"
+    entry_decl = re.compile(rf"(\.entry\s+){re.escape(entry)}(\s*\()")
+    if len(entry_decl.findall(kept)) != 1:
+        raise CustomOpError(f"custom_op {op.name}: could not isolate kernel {entry!r}")
+    digest_text = kept
+    if local_cuda_entry:
+        # nvcc salts local symbols. The entry and its generated parameter names
+        # have already been bound, so use their stable names in the bundle key.
+        parameters = re.compile(rf"(?<![\w.$%]){re.escape(entry)}(_param_[0-9]+)(?![\w.$%])")
+        digest_text = entry_decl.sub(r"\1@kernel\2", digest_text)
+        digest_text = parameters.sub(r"@kernel\1", digest_text)
+        digest_text = f"{relative}\0{name}\0{digest_text}"
+    unique = "oa_custom_" + hashlib.sha256(digest_text.encode()).hexdigest()[:20]
+    renamed = entry_decl.sub(rf"\g<1>{unique}\2", kept)
+    if local_cuda_entry:
+        renamed = parameters.sub(rf"{unique}\1", renamed)
+    params = [[ptype, pname] for ptype, pname in parse_module(renamed).kernels[unique].params]
+    names = source_names.get(name) or [pname for _, pname in params]
+    if len(names) != len(params):
+        names = [pname for _, pname in params]
     return {"entry": unique, "ptx": renamed, "source": relative, "kernel": name, "language": language,
             "params": params, "param_names": names}
 

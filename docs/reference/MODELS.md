@@ -324,6 +324,12 @@ args = ["gate", "up", "out", "gate.numel()"]
 # optional: grid, block, smem, zero_outputs, reference, name, backward = "derive" | "none" | <entry>
 ```
 
+For a CUDA custom op, `kernel` accepts an exact PTX entry or a unique ordinary C++
+function name. This includes functions inside named or anonymous namespaces. If
+several compiled entries share a name, the error lists the entries and asks for
+an exact symbol. For a selected anonymous-namespace entry, the model bundle
+uses a content-derived name for the entry and its generated parameters.
+
 See [`testcases/04_custom_kernels_in_model`](../../testcases/04_custom_kernels_in_model/).
 
 ## Numerics

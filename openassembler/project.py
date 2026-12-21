@@ -95,7 +95,6 @@ def language_of(path: Path) -> str | None:
 
 # ---- what is a kernel source (static checks only: nothing is imported or compiled) ----
 
-_C_COMMENT = re.compile(r"//[^\\n]*|/\\*.*?\\*/", re.S)
 _PTX_ENTRY = re.compile(r"\.entry\s+[\w$]+")
 
 

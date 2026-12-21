@@ -40,6 +40,21 @@ extern "C" __global__ void vec_add(float* a, float* b, float* out, int n) {
 """
 
 
+def test_kernel_selection_in_cxx_namespaces_requires_a_unique_source_name():
+    from openassembler.cppfront import CppFrontendError, select_kernel_entry
+
+    global_entry = "_Z4scanPf"
+    nested_entry = "_ZN3ops4scanEPf"
+    other = "_ZN3ops9scan_longEPf"
+    assert select_kernel_entry([other, nested_entry], "scan") == nested_entry
+    assert select_kernel_entry([global_entry, nested_entry, "scan"], "scan") == "scan"
+    assert select_kernel_entry([global_entry, nested_entry], nested_entry) == nested_entry
+    with pytest.raises(CppFrontendError, match="ambiguous C\\+\\+ kernel"):
+        select_kernel_entry([global_entry, nested_entry], "scan")
+    with pytest.raises(CppFrontendError, match="no kernel 'scan'"):
+        select_kernel_entry([other], "scan")
+
+
 @needs_oracle
 def test_cuda_c_compiles_and_runs_bit_exact(tmp_path):
     from openassembler.cppfront import compile_to_ptx

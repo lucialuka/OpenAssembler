@@ -10,13 +10,14 @@ openassembler.pyfront's output. See README.md "How it works" -- this is the same
 "reuse the container, replace the code generator" split, just one level
 earlier in the pipeline.
 
-Kernels should be `extern "C" __global__ void name(...)` so nvcc doesn't
-C++-name-mangle them -- otherwise --entry has to match the mangled symbol,
-which this module does not attempt to demangle for you.
+Kernel selection accepts exact PTX entries and unique ordinary C++ function
+names, including functions in namespaces. An exact entry also selects an
+overload or a template instantiation.
 """
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 import re
 import shutil
@@ -374,15 +375,45 @@ def compile_to_ptx_module(path: Path, *, arch: str = "sm_80", include_dirs: list
     return ptx, names
 
 
+def _cpp_basename(symbol: str) -> str | None:
+    """Read source-name components of an ordinary Itanium function symbol."""
+    if not symbol.startswith("_Z"):
+        return None
+    nested = symbol.startswith("_ZN")
+    rest = symbol[3 if nested else 2:]
+    last = None
+    while length := re.match(r"[1-9][0-9]{0,5}", rest):
+        size = int(length[0])
+        start = length.end()
+        last = rest[start:start + size]
+        if len(last) != size or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", last):
+            return None
+        rest = rest[start + size:]
+        if not nested:
+            return last if rest else None
+    return last if len(rest) > 1 and rest.startswith("E") else None
+
+
+def select_kernel_entry(names: Collection[str], requested: str) -> str:
+    if requested in names:
+        return requested
+    matches = sorted(name for name in names if _cpp_basename(name) == requested)
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise CppFrontendError(f"ambiguous C++ kernel {requested!r}; use one exact PTX entry from {matches}")
+    raise CppFrontendError(f"no kernel {requested!r}; compiled PTX entries: {sorted(names)}")
+
+
 def compile_to_ptx(path: Path, *, entry: str | None, arch: str = "sm_80") -> tuple[str, str]:
     """Single-kernel form of compile_to_ptx_module: (ptx_text, kernel_name), where
     `entry` picks the kernel when the file has several."""
     ptx, names = compile_to_ptx_module(path, arch=arch)
     if entry:
-        if entry not in names:
-            raise CppFrontendError(f"no kernel named {entry!r} in {path} (nvcc may have "
-                                    f"C++-mangled it; use extern \"C\"); have {names}")
-        return ptx, entry
+        try:
+            return ptx, select_kernel_entry(names, entry)
+        except CppFrontendError as exc:
+            raise CppFrontendError(f"{path}: {exc}") from None
     if len(names) != 1:
         raise CppFrontendError(f"{path} has {len(names)} kernels, pass --kernel NAME; have {names}")
     return ptx, names[0]

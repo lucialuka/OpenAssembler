@@ -252,7 +252,7 @@ def _skip_comment_or_string(s: str, i: int) -> int:
     return i
 
 
-def restrict_ptx(ptx: str, keep: set[str]) -> str:
+def restrict_ptx(ptx: str, keep: set[str], *, annotate_omissions: bool = True) -> str:
     """The same PTX module with every .entry not in `keep` removed (its whole
     declaration and body), so ptxas builds a container with exactly the kernels that
     go into the cubin. Device functions, globals and the header stay untouched."""
@@ -279,7 +279,8 @@ def restrict_ptx(ptx: str, keep: set[str]) -> str:
                 break
             i += 1
         out.append(ptx[pos:m.start()])
-        out.append(f"// (entry {m[1]} left out of this cubin by openassembler)\n")
+        if annotate_omissions:
+            out.append(f"// (entry {m[1]} left out of this cubin by openassembler)\n")
         pos = i
     out.append(ptx[pos:])
     return "".join(out)
@@ -449,11 +450,11 @@ def c_param_names(text: str) -> dict[str, list[str]]:
     """kernel -> its parameter names as written in CUDA C. nvcc's PTX names them
     <kernel>_param_<i>, which hides that the last one is `n`; `openassembler run`'s
     auto-harness uses these to give n/count/size-named ints the element count.
-    Best effort (extern "C" kernels; templates and macros are simply not matched)."""
-    from openassembler.project import _C_COMMENT
+    Best effort for ordinary C++ declarations."""
+    from openassembler.cppfront import _strip_comments_and_strings
 
     out = {}
-    for m in _C_SIG.finditer(_C_COMMENT.sub(" ", text)):
+    for m in _C_SIG.finditer(_strip_comments_and_strings(text)):
         names = []
         for part in m[2].split(","):
             ids = re.findall(r"[A-Za-z_]\w*", part.split("=")[0])

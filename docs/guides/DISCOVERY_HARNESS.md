@@ -515,6 +515,30 @@ their generic checks. The build took 192.0 seconds, including 145.9 seconds for
 native assembly and 2.08 seconds to transfer 4.0 MiB. All 97 artifact hashes
 matched. The verification used initialized weights and synthetic inputs.
 
+The same model also passed with the original CUDA time scan bound directly
+to `lob_hawkes_scan` in the external contract. The grid and argument order
+come from the repository's launch wrapper.
+
+```toml
+[[model.custom_ops]]
+replace = "kernels/sde_milstein_triton.py:lob_hawkes_scan"
+kernel = "kernels/lob_event_scan.cu:lob_hawkes_scan_fwd_kernel"
+block = 256
+grid = "(x.shape[0] * x.shape[2] + 255) // 256"
+args = ["x", "dt", "beta", "out", "x.shape[0]", "x.shape[1]", "x.shape[2]"]
+backward = "none"
+```
+
+The compiler binds that anonymous-namespace entry by its unique source name.
+The model plan drops from 2,243 steps to 1,091. On the A100, all 15 model output
+checks and the isolated 20,480-element custom-op check passed, with a maximum
+absolute error of `7.16e-7` across the checks. Both standalone CUDA kernels
+passed their generic checks. Native assembly fell from 145.9 to 38.4 seconds.
+The first build with the custom binding took 189.5 seconds end to end, including
+26.2 seconds to transfer 2.4 MiB. Recompiling the scan through two separate
+`nvcc` invocations produced identical custom-op PTX. The rebuilt cubin's
+instruction bytes and kernel launch metadata matched the A100-tested cubin.
+
 ### Complex64 inference with named batches
 
 The unchanged primary class in case 17 compiled with its configured 128×128
