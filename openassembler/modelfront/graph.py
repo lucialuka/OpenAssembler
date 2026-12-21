@@ -561,6 +561,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         functional.layer_norm: "layernorm",
         functional.embedding_bag: "embedding_bag", functional.embedding: "embedding", functional.scaled_dot_product_attention: "sdpa",
         torch.cat: "concat", torch.concat: "concat", torch.stack: "stack",
+        torch.diag_embed: "diag_embed",
         functional.pad: "pad", torch.tril: "tril", torch.triu: "triu",
         torch.repeat_interleave: "repeat_interleave",
         torch.arange: "arange", torch.ones: "ones", torch.zeros: "zeros", torch.full: "full",
@@ -596,7 +597,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
-               "tril", "triu", "repeat", "repeat_interleave", "gather", "index_select", "argmax", "argmin"}
+               "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "index_select", "argmax", "argmin"}
     spectral_functions = {torch.fft.rfftn, torch.fft.irfftn, torch.view_as_real, torch.view_as_complex,
                           torch.complex, scratch_zeros, slice_replace}
     methods.add("cfloat")
@@ -1417,6 +1418,42 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         columns = [view([v], fresh("paired_lane", [count, 1])) for v in (value.real, value.imag)]
         return emit("concat", columns, fresh("paired_flat", [count, 2]), {"axis": 1})
 
+    def lower_diagonal_embedding(node, source, output):
+        from .kernels_diagonal import diagonal_shape
+
+        kwargs = node.kwargs
+        if len(node.args) > 4 or set(kwargs) - {"input", "offset", "dim1", "dim2"}:
+            fail(node, "diagonal embedding requires static axes and offset")
+        attrs = {name: resolve(node.args[i] if i < len(node.args) else kwargs.get(name, default))
+                 for i, (name, default) in enumerate((("offset", 0), ("dim1", -2), ("dim2", -1)), 1)}
+        try:
+            declared = diagonal_shape(plan["buffers"][source]["shape"], **attrs)
+        except ValueError as exc:
+            fail(node, str(exc))
+        if list(declared) != plan["buffers"][output]["shape"]:
+            fail(node, "diagonal shape disagrees with its axes and offset")
+        return emit("diagonal_embed", [source], output, attrs)
+
+    def lower_stack(node, inputs, output):
+        dims, dtype = plan["buffers"][output]["shape"], plan["buffers"][output]["dtype"]
+        first_shape = plan["buffers"][inputs[0]]["shape"]
+        if any(plan["buffers"][t]["shape"] != first_shape or plan["buffers"][t]["dtype"] != dtype for t in inputs):
+            fail(node, "torch.stack requires matching operand shapes and dtypes")
+        axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim", 0))
+        if type(axis) is not int or not -len(dims) <= axis < len(dims) or not 1 <= len(dims) <= 8:
+            fail(node, "torch.stack requires rank 1..8 output and constant valid dim")
+        axis %= len(dims)
+        if len(inputs) == 1:
+            return view(inputs, output)
+        if len(dims) <= 5:
+            single_shape = [*first_shape[:axis], 1, *first_shape[axis:]]
+            expanded = [view([t], fresh("stack_item", single_shape, dtype=dtype)) for t in inputs]
+            return emit("concat", expanded, output, {"axis": axis})
+        leading, trailing = math.prod(first_shape[:axis]), math.prod(first_shape[axis:])
+        packed = [view([t], fresh("stack_item", [leading, 1, trailing], dtype=dtype)) for t in inputs]
+        joined = emit("concat", packed, fresh("stack_join", [leading, len(inputs), trailing], dtype=dtype), {"axis": 1})
+        return view([joined], output)
+
     def lower_spectral_node(node):
         from .einsum import einsum_arguments, lower_einsum
         from .kernels_coverage import normalize_index
@@ -1518,19 +1555,38 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             return ComplexValue(*(select_slice(name, key) for name in parts(first)))
         if target is getattr and len(args) == 2 and args[1] in ("real", "imag"):
             return parts(first)[int(args[1] == "imag")]
-        if target in ("contiguous", "clone", "cfloat"):
+        if target in ("contiguous", "clone", "cfloat", "to"):
             if isinstance(first, ComplexValue):
                 return first
-            if target == "cfloat":
+            if target in ("cfloat", "to"):
                 real = tensor(args[0], node)
                 if plan["buffers"][real]["dtype"] != "f32":
                     real = emit("cast", [real], fresh("complex_real_cast", dims))
                 return ComplexValue(real, fill(dims))
             fail(node, "complex copy requires a complex64 operand")
-        if target is torch.einsum:
-            operands, equation = einsum_arguments(args)
+        if target is torch.zeros_like and not node.kwargs:
+            return ComplexValue(fill(dims), fill(dims))
+        if target in ("reshape", "view", "flatten", torch.reshape, torch.flatten):
+            return ComplexValue(*(view([part], fresh("complex_view", dims)) for part in parts(first)))
+        if target is torch.stack:
+            tensors = first if args else resolve(node.kwargs.get("tensors"))
+            if not isinstance(tensors, (tuple, list)) or not tensors or node.kwargs.get("out") is not None:
+                fail(node, "complex stack requires tensor operands without out= mutation")
+            components = zip(*(parts(value) for value in tensors), strict=True)
+            return ComplexValue(*(lower_stack(node, list(items), fresh("complex_stack", dims)) for items in components))
+        if target in (torch.diag_embed, "diag_embed"):
+            value = first if args else resolve(node.kwargs.get("input"))
+            return ComplexValue(*(lower_diagonal_embedding(node, part, fresh("complex_diagonal", dims))
+                                  for part in parts(value)))
+        if target in (torch.einsum, torch.matmul, operator.matmul, torch.mm, "matmul"):
+            if target is torch.einsum:
+                operands, equation = einsum_arguments(args)
+            else:
+                if len(args) != 2 or node.kwargs:
+                    fail(node, "complex matrix multiplication requires two positional matrix operands")
+                operands, equation = args, "...ij,...jk->...ik"
             if len(operands) != 2:
-                fail(node, "complex einsum requires two tensor operands")
+                fail(node, "complex contraction requires two tensor operands")
             ar, ai = parts(resolve(operands[0]))
             br, bi = parts(resolve(operands[1]))
 
@@ -2743,25 +2799,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             if not isinstance(raw_inputs, (tuple, list)) or not raw_inputs:
                 fail(node, "torch.stack requires at least one tensor operand")
             inputs = [tensor(t, node) for t in raw_inputs]
-            first_shape = plan["buffers"][inputs[0]]["shape"]
-            if any(plan["buffers"][t]["shape"] != first_shape or plan["buffers"][t]["dtype"] != buf_dtype for t in inputs):
-                fail(node, "torch.stack requires matching operand shapes and dtypes")
-            axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim", 0))
-            if type(axis) is not int or not -len(dims) <= axis < len(dims) or not 1 <= len(dims) <= 8:
-                fail(node, "torch.stack requires rank 1..8 output and constant valid dim")
-            axis %= len(dims)
-            if len(inputs) == 1:
-                view(inputs, name)
-            elif len(dims) <= 5:
-                single_shape = [*first_shape[:axis], 1, *first_shape[axis:]]
-                expanded = [view([t], fresh("stack_item", single_shape, dtype=buf_dtype)) for t in inputs]
-                emit("concat", expanded, name, {"axis": axis})
-            else:
-                leading, trailing = math.prod(first_shape[:axis]), math.prod(first_shape[axis:])
-                packed = [view([t], fresh("stack_item", [leading, 1, trailing], dtype=buf_dtype)) for t in inputs]
-                joined = emit("concat", packed, fresh("stack_join", [leading, len(inputs), trailing],
-                                                     dtype=buf_dtype), {"axis": 1})
-                view([joined], name)
+            lower_stack(node, inputs, name)
+        elif op == "diag_embed":
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            require_f32(x, node)
+            lower_diagonal_embedding(node, x, name)
         elif op == "repeat":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             xs = plan["buffers"][x]["shape"]
@@ -3071,6 +3113,8 @@ def _differentiate(plan, trainable):
             product = emit("bmm", [first, transposed], batched)
             grad = product if original == batched else emit("copy", [product], original)
             accumulate(args[0], emit("mul", [grad], original, {"scalar": -1.0}))
+        elif op == "diagonal_embed":
+            accumulate(args[0], emit("diagonal_extract", [dy], shapes[0], attrs))
         elif op in ("cosh", "sinh"):
             derivative = emit("sinh" if op == "cosh" else "cosh", [args[0]], shapes[0])
             accumulate(args[0], emit("mul", [dy, derivative], shapes[0]))

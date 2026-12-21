@@ -250,6 +250,10 @@ class CPUReference:
                 result = self._matrix(xs[0], xs[1])
             elif op == "matrix_inverse":
                 result = torch.linalg.inv(xs[0]).contiguous()
+            elif op == "diagonal_embed":
+                result = torch.diag_embed(xs[0], **attrs)
+            elif op == "diagonal_extract":
+                result = xs[0].diagonal(**attrs).contiguous()
             elif op == "bmm_tiny":
                 result = self._matrix(xs[0], xs[1].transpose(-1, -2))
             elif op in ("attention_scores", "attention_values"):

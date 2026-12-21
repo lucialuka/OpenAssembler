@@ -182,7 +182,7 @@ does not compile the surrounding Python application or validate training.
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–13 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture still reaches runtime-dependent shapes or scalar values. |
 | 14 | The model needs a batch record with scalar metadata and additional positional inputs. |
-| 15 | Bind the four named fields and verify the original configured transformer component. Full capture stops at `torch.diag_embed` in the gate construction. |
+| 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
@@ -239,8 +239,12 @@ The unchanged `HardwareAwareHamiltonianTransformer` in case 15 compiled with
 all four layers from the fixture configuration. Its 225-step plan passed all
 six A100 comparisons over two synthetic named batches, with maximum absolute
 error `3.46e-6`. The build took 51.5 seconds and checked all 68 artifact hashes.
-The full model traces beyond the SVD shape calculation and next reaches the
-unsupported `torch.diag_embed` operation in its gate construction.
+The unchanged gate construction also passed three A100 checks with two
+synthetic angle batches and a maximum absolute difference of `1.19e-7`.
+Complex stacks, diagonal embedding and matrix multiplications lowered to FP32
+kernels for the real and imaginary components. A separate FP32 training fixture
+passed all 15 checks for non-default diagonal axes, offsets and gradients. The
+full model now reaches the unsupported `torch.linalg.svd` operation.
 
 A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
 a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took

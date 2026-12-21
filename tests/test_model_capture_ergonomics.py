@@ -175,6 +175,21 @@ def test_small_matrix_inverse_with_pivot_swaps_and_gradients(width, leading):
     assert any(step["kernel"] == "matrix_inverse" for step in plan["steps"])
 
 
+@pytest.mark.parametrize("offset, dim1, dim2", [(0, -2, -1), (-1, 0, 2), (2, 2, 0)])
+def test_diagonal_embedding_and_extraction_gradient(offset, dim1, dim2):
+    class Embed(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.tensor(0.8))
+
+        def forward(self, x):
+            return torch.diag_embed(x * self.scale, offset, dim1, dim2)
+
+    batch = torch.arange(8, dtype=torch.float32).reshape(2, 4) / 10
+    plan = _check_forward_and_backward(Embed(), batch)
+    assert any(step["kernel"] == "diagonal_extract" for step in plan["backward"]["steps"])
+
+
 @pytest.mark.parametrize("stack, batch_first, norm_first", [(False, False, False), (True, True, True)])
 def test_transformer_encoder_decomposes_layers_and_preserves_gradients(stack, batch_first, norm_first):
     layer = nn.TransformerEncoderLayer(8, 2, dim_feedforward=16, dropout=0,

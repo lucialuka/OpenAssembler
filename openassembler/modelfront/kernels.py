@@ -79,6 +79,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op == "matrix_inverse":
         from .kernels_inverse import emit_matrix_inverse
         return emit_matrix_inverse(inputs, output, attrs)
+    if op in ("diagonal_embed", "diagonal_extract"):
+        from .kernels_diagonal import emit_diagonal_kernel
+        return emit_diagonal_kernel(op, inputs, output, attrs)
     from .kernels_decode_attention import DECODE_OPS, emit_decode_attention
     if op in DECODE_OPS:
         return emit_decode_attention(op, inputs, output, attrs)
