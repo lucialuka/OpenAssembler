@@ -182,7 +182,7 @@ does not compile the surrounding Python application or validate training.
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12–13 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture still reaches runtime-dependent shapes or scalar values. |
 | 14 | The model needs a batch record with scalar metadata and additional positional inputs. |
-| 15 | Bind the four named fields used by the top-level model and its transformer submodule. Missing shape metadata from `nn.TransformerEncoder` reaches an SVD slice and stops capture. |
+| 15 | Bind the four named fields and verify the original configured transformer component. Full capture stops at `torch.diag_embed` in the gate construction. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
@@ -233,9 +233,14 @@ Case 15 used this path to bind `coupling_adj`, `pauli_coeffs`, `pauli_ops` and
 the record to a submodule passed six checks on an A100 80 GB PCIe GPU using two
 named batches. The earlier direct-field test used two FP32 fields of the same
 shape and a Boolean mask. It passed 6/6 output checks during compilation and
-6/6 during saved-bundle replay on a
-Modal A100-SXM4-40GB. The named layout alone does not resolve the remaining operator
-and data-loading gaps in cases 11–17.
+6/6 during saved-bundle replay on a Modal A100-SXM4-40GB.
+
+The unchanged `HardwareAwareHamiltonianTransformer` in case 15 compiled with
+all four layers from the fixture configuration. Its 225-step plan passed all
+six A100 comparisons over two synthetic named batches, with maximum absolute
+error `3.46e-6`. The build took 51.5 seconds and checked all 68 artifact hashes.
+The full model traces beyond the SVD shape calculation and next reaches the
+unsupported `torch.diag_embed` operation in its gate construction.
 
 A separate live hybrid smoke test used a synthetic `evaluate(SmallNet, values)` call with
 a `[4, 8]` tensor and `Linear(8, 2)`. One hosted Nemotron round and CPU validation took

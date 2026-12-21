@@ -193,6 +193,13 @@ per build, `nn.MultiheadAttention` `bias_k`/`bias_v`/`add_zero_attn`, non-consta
 arbitrary mutable buffers beyond BatchNorm running state & RNG, cross-entropy class weights,
 parameter groups, and general AMP/autocast.
 
+`nn.TransformerEncoder` and `nn.TransformerEncoderLayer` lower through their
+existing attention, feedforward and normalization modules. Both normalization
+orders and input layouts are supported. The padding mask path uses dense
+tensors. The encoder can use `enable_nested_tensor=False` to select that path.
+An A100 check covered per-head attention masks and FP32 additive padding masks.
+[PyTorch TransformerEncoder documentation](https://docs.pytorch.org/docs/2.16/generated/torch.nn.TransformerEncoder.html)
+
 Each captured `torch.randn` site receives its own Philox counter stream.
 Native forward calls advance the invocation counter. The same bundle, model
 seed and invocation order reproduce the samples. This stream belongs to

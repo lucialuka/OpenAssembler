@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
+from functools import partial
 import inspect
 import math
 import operator
@@ -16,6 +17,7 @@ from pathlib import Path
 from .fx_scratch import (
     capture_scratch, collect_slice_writes, index_sum, scratch_zeros, slice_replace, stack_slice_writes,
 )
+from .fx_transformer import encoder_forward, encoder_layer_forward
 from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
 from .spectral import ComplexValue, transform
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
@@ -156,6 +158,9 @@ def _build_concrete_args(method, num_inputs):
 def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False):
     from openassembler.ops import CustomOp
 
+    transformer_forwards = {torch.nn.TransformerEncoder: encoder_forward,
+                            torch.nn.TransformerEncoderLayer: encoder_layer_forward}
+
     class _OAMetaProxy(torch.fx.Proxy):
         def __init__(self, node, tracer, meta=None):
             super().__init__(node, tracer)
@@ -285,6 +290,8 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
 
         def create_args_for_root(self, root_fn, is_module, concrete_args=None):
             from .record_inputs import RecordForward
+            if is_module and self.traced_func_name == "forward":
+                root_fn = transformer_forwards.get(type(self.root), root_fn)
             if is_module and isinstance(self.root, RecordForward):
                 fields = self.root.input_fields
                 if concrete_args or len(fields) != len(self._example_inputs):
@@ -306,9 +313,16 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
             return super().create_arg(value)
 
         def is_leaf_module(self, m, module_qualified_name):
+            if type(m) in transformer_forwards:
+                return False
             if isinstance(m, torch.nn.MultiheadAttention):
                 return True
             return super().is_leaf_module(m, module_qualified_name)
+
+        def call_module(self, m, forward, args, kwargs):
+            if replacement := transformer_forwards.get(type(m)):
+                forward = partial(replacement, m)
+            return super().call_module(m, forward, args, kwargs)
 
         def _unwrap_meta(self, obj, *, cpu_fallback=False):
             if isinstance(obj, _OAMetaProxy):
@@ -1790,6 +1804,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             neg_inf_b = emit("broadcast_to", [neg_inf], fresh("mha_ninf_b", sdims))
             if attn_mask is not None:
                 am = tensor(attn_mask, node)
+                am_spec = plan["buffers"][am]
+                if am_spec["shape"] == [B_d * H, L_d, S_d]:
+                    am = view([am], fresh("mha_attn_mask", sdims, dtype=am_spec["dtype"]))
                 if plan["buffers"][am]["dtype"] == "bool":
                     am_f = as_operand(am, sdims, "mha_amask", node)
                     scored = emit("select", [am_f, neg_inf_b, scored], fresh("mha_amasked", sdims))
@@ -1799,9 +1816,14 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     scored = emit("broadcast_add", [scored, am], fresh("mha_amasked", sdims))
             if key_padding_mask is not None:
                 kpm = tensor(key_padding_mask, node)
-                kpm_4 = view([kpm], fresh("mha_kpm4", [B_d, 1, 1, S_d], dtype=plan["buffers"][kpm]["dtype"]))
-                kpm_f = as_operand(kpm_4, sdims, "mha_kpm", node)
-                scored = emit("select", [kpm_f, neg_inf_b, scored], fresh("mha_kpm_masked", sdims))
+                kpm_dtype = plan["buffers"][kpm]["dtype"]
+                kpm_4 = view([kpm], fresh("mha_kpm4", [B_d, 1, 1, S_d], dtype=kpm_dtype))
+                if kpm_dtype == "bool":
+                    kpm_f = as_operand(kpm_4, sdims, "mha_kpm", node)
+                    scored = emit("select", [kpm_f, neg_inf_b, scored], fresh("mha_kpm_masked", sdims))
+                else:
+                    require_f32(kpm, node, "key padding mask requires Boolean or FP32 dtype")
+                    scored = emit("broadcast_add", [scored, kpm_4], fresh("mha_kpm_masked", sdims))
             probs = emit("masked_softmax", [scored], fresh("mha_probs", sdims), {"causal": is_causal})
             if module.training and module.dropout > 0:
                 if dropout == "error":

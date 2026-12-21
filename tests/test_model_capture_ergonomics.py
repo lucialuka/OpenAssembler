@@ -175,6 +175,34 @@ def test_small_matrix_inverse_with_pivot_swaps_and_gradients(width, leading):
     assert any(step["kernel"] == "matrix_inverse" for step in plan["steps"])
 
 
+@pytest.mark.parametrize("stack, batch_first, norm_first", [(False, False, False), (True, True, True)])
+def test_transformer_encoder_decomposes_layers_and_preserves_gradients(stack, batch_first, norm_first):
+    layer = nn.TransformerEncoderLayer(8, 2, dim_feedforward=16, dropout=0,
+                                       activation="gelu", batch_first=batch_first, norm_first=norm_first)
+    model = nn.TransformerEncoder(layer, 2, norm=nn.LayerNorm(8), enable_nested_tensor=False) if stack else layer
+    batch = torch.linspace(-1, 1, 80).reshape((2, 5, 8) if batch_first else (5, 2, 8))
+    plan = _check_forward_and_backward(model.eval(), batch)
+    projected = {name for s in plan["steps"] if s["kernel"] == "linear" for name in s["inputs"]}
+    expected = {f"parameter:layers.{i}.linear2.weight" for i in range(2)} if stack else {"parameter:linear2.weight"}
+    assert expected <= projected
+
+
+def test_transformer_encoder_keeps_per_head_and_additive_padding_masks():
+    class Masked(nn.Module):
+        def __init__(self):
+            super().__init__()
+            layer = nn.TransformerEncoderLayer(8, 2, dim_feedforward=12, dropout=0, batch_first=True)
+            self.encoder = nn.TransformerEncoder(layer, 1, enable_nested_tensor=False)
+
+        def forward(self, x, attn, padding):
+            return self.encoder(x, mask=attn, src_key_padding_mask=padding)
+
+    batch = torch.linspace(-0.9, 1.0, 80).reshape(2, 5, 8)
+    per_head = torch.linspace(-0.3, 0.2, 100).reshape(4, 5, 5)
+    padding = torch.tensor([[0., -.5, 0., 0., -2.], [-.2, 0., -.6, 0., 0.]])
+    _check_forward_and_backward(Masked().eval(), batch, per_head, padding)
+
+
 def test_shape_arithmetic_and_optional_forward_kwargs():
     class CausalSelfAttn(nn.Module):
         def __init__(self, n_embd=16, n_head=4):
