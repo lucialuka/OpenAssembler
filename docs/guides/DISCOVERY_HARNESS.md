@@ -180,7 +180,9 @@ does not compile the surrounding Python application or validate training.
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
-| 12–15 | Batch records still need exact dimensions and types. Cases 12 and 13 expose [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here). Cases 14 and 15 need whole-record access. |
+| 12–13 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture still reaches runtime-dependent shapes or scalar values. |
+| 14 | The model needs a batch record with scalar metadata and additional positional inputs. |
+| 15 | Bind the four named fields used by the top-level model and its transformer submodule. Missing shape metadata from `nn.TransformerEncoder` reaches an SVD slice and stops capture. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
 
@@ -223,9 +225,15 @@ batches. The wirelength, coordinate gradient and density outputs matched
 an independent CPU reference. These explicit launches cover the standalone
 kernels. The generic verifier still reaches its step limit on some of them.
 
-With explicit named example batches, direct tensor fields are bound locally before any
-provider call. A synthetic model with two FP32 fields of the same shape and a bool mask
-passed 6/6 output checks during compilation and 6/6 during saved-bundle replay on a
+With explicit named example batches, tensor fields are bound locally before any
+provider call. The compiler follows a record into a submodule constructed in
+`__init__` when it can prove that the record's fields are read through fixed names.
+Case 15 used this path to bind `coupling_adj`, `pauli_coeffs`, `pauli_ops` and
+`qubit_noise` from synthetic arrays. A separate synthetic model that delegates
+the record to a submodule passed six checks on an A100 80 GB PCIe GPU using two
+named batches. The earlier direct-field test used two FP32 fields of the same
+shape and a Boolean mask. It passed 6/6 output checks during compilation and
+6/6 during saved-bundle replay on a
 Modal A100-SXM4-40GB. The named layout alone does not resolve the remaining operator
 and data-loading gaps in cases 11–17.
 

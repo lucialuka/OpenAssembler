@@ -33,7 +33,97 @@ def _record_fields(definitions, canonical):
                 yield name, fields, tensor_fields
 
 
-def forward_interface(key, definitions, canonical, method="forward"):
+def _child_forward(key, function, call, definitions, canonical, local_key):
+    rel, _ = key
+    owner = definitions[key]
+    positionals = function.args.posonlyargs + function.args.args
+    ref = call.func
+    if (not positionals or not isinstance(ref, ast.Attribute) or not isinstance(ref.value, ast.Name)
+            or ref.value.id != positionals[0].arg or call.keywords):
+        return None
+    if any(isinstance(n, ast.FunctionDef) and (n.name == ref.attr or n.name in ("__getattr__", "__getattribute__", "__setattr__"))
+           for n in owner.body):
+        return None
+    constructors = [n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"]
+    if len(constructors) != 1:
+        return None
+    init = constructors[0]
+    params = init.args.posonlyargs + init.args.args
+    if not params or init.decorator_list:
+        return None
+    writes = {n for n in ast.walk(owner) if isinstance(n, ast.Attribute) and n.attr == ref.attr
+              and isinstance(n.ctx, (ast.Store, ast.Del))}
+    if len(writes) != 1:
+        return None
+    for line in init.body:
+        if not isinstance(line, ast.Assign) or len(line.targets) != 1 or not isinstance(line.value, ast.Call):
+            continue
+        dest = line.targets[0]
+        if (dest not in writes or not isinstance(dest.value, ast.Name) or dest.value.id != params[0].arg):
+            continue
+        target_key = local_key(rel, line.value.func)
+        target = definitions.get(target_key)
+        if (not isinstance(target, ast.ClassDef) or target.decorator_list or target.keywords
+                or [canonical(target_key[0], base) for base in target.bases] != ["torch.nn.Module"]):
+            return None
+        if any(isinstance(n, ast.FunctionDef) and n.name in ("__call__", "__getattr__", "__getattribute__")
+               for n in target.body):
+            return None
+        methods = [n for n in target.body if isinstance(n, ast.FunctionDef) and n.name == "forward"]
+        if len(methods) == 1 and not methods[0].decorator_list:
+            return target_key, methods[0]
+    return None
+
+
+def _record_reads(key, method, parameter, definitions, canonical, local_key):
+    """Follow a record through statically bound submodule calls and plain field reads."""
+    memo = {}
+
+    def visit(owner, fn, arg, depth):
+        signature = owner, fn.name, arg
+        if signature in memo:
+            return memo[signature]
+        if depth > 4 or len(memo) >= 32:
+            return None
+        memo[signature] = None
+        nodes = list(ast.walk(fn))
+        refs = {n for n in nodes if isinstance(n, ast.Name) and n.id == arg}
+        attrs = {n.value: n.attr for n in nodes if isinstance(n, ast.Attribute)
+                 and isinstance(n.ctx, ast.Load) and n.value in refs}
+        remaining = refs - attrs.keys()
+        fields = set(attrs.values())
+        for call in nodes:
+            if not remaining:
+                break
+            if not isinstance(call, ast.Call):
+                continue
+            positions = [i for i, n in enumerate(call.args) if n in remaining and isinstance(n.ctx, ast.Load)]
+            if not positions:
+                continue
+            binding = _child_forward(owner, fn, call, definitions, canonical, local_key)
+            if binding is None:
+                return None
+            child, forward = binding
+            args = forward.args
+            params = (args.posonlyargs + args.args)[1:]
+            if (args.vararg or args.kwarg or not len(params) - len(args.defaults) <= len(call.args) <= len(params)
+                    or any(isinstance(n, ast.Starred) for n in call.args)):
+                return None
+            for i in positions:
+                inherited = visit(child, forward, params[i].arg, depth + 1)
+                if inherited is None:
+                    return None
+                fields.update(inherited)
+                remaining.remove(call.args[i])
+        if remaining:
+            return None
+        memo[signature] = fields
+        return fields
+
+    return visit(key, method, parameter, 0)
+
+
+def forward_interface(key, definitions, canonical, local_key, method="forward"):
     """Describe required arguments only. Never turn a list or a record into a tensor."""
     rel, name = key
     cls = definitions.get(key)
@@ -64,22 +154,18 @@ def forward_interface(key, definitions, canonical, method="forward"):
         if kind in ("list", "List", "dict", "Dict", "Tuple", "tuple", "Mapping", "Sequence"):
             item["container"] = kind
         elif kind != "Tensor" and records:
-            reads = {n.attr for n in ast.walk(forward)
-                     if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
-                     and n.value.id == arg.arg and isinstance(n.ctx, ast.Load)}
+            proven = _record_reads(key, forward, arg.arg, definitions, canonical, local_key)
+            reads = proven if proven is not None else {
+                n.attr for n in ast.walk(forward) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                and n.value.id == arg.arg and isinstance(n.ctx, ast.Load)
+            }
             matches = [(record, fields, tensor_fields) for record, fields, tensor_fields in records
                        if record == kind or (not kind and len(reads) >= 2 and reads <= fields)]
             if len(matches) == 1:
                 record, fields, tensor_fields = matches[0]
                 item["container"], item["fields"] = record, sorted(fields & reads)
-                # A name-based projection preserves the call only when every
-                # occurrence is a plain field read. Reject passing the record,
-                # calling methods, mutation, destructuring and dynamic lookup.
-                refs = {n for n in ast.walk(forward) if isinstance(n, ast.Name) and n.id == arg.arg}
-                attrs = {n.value for n in ast.walk(forward) if isinstance(n, ast.Attribute)
-                         and isinstance(n.ctx, ast.Load) and n.value in refs}
                 if (len(required) == 1 and arg in positional and not args.vararg and not args.kwarg
-                        and 0 < len(reads) <= 64 and reads <= tensor_fields and refs == attrs
+                        and proven is not None and 0 < len(reads) <= 64 and reads <= tensor_fields
                         and all(f.isascii() and f[0].isalpha() and len(f) <= 64 for f in reads)):
                     result["input_fields"] = sorted(reads)
         if "container" in item:

@@ -190,8 +190,9 @@ openassembler compile my_repo --train --loss cross_entropy --example-batch batch
 openassembler run my_repo --example-batch batch.npz --verify-application
 ```
 
-For `forward(self, batch)` with a single matching dataclass and direct tensor field reads,
-name the arrays `batch.FIELD`. Use the exact fields reported in
+For `forward(self, batch)` with a single matching dataclass, name the arrays
+`batch.FIELD`. The compiler follows tensor field reads in `forward` and in
+statically bound submodules that receive the record. Use the exact fields reported in
 `model_discovery.scaffolding.forward_interface.input_fields`. Fields the model never
 reads stay out of the archive. The saved bundle records the field order and checks it
 during replay. FP32 inference also accepts contiguous NumPy `complex64` fields.

@@ -162,8 +162,8 @@ def _require_record_fields(interface, input_fields):
 
 def validate_record_fields(root, entrypoint, factory, input_fields, files=None, *, forward_method="forward"):
     """Check the record layout independently of whether we can infer a constructor."""
-    _, _, _, _, definitions, canonical, _ = _parse_model_sources(root, files)
-    _require_record_fields(forward_interface((entrypoint, factory), definitions, canonical, method=forward_method),
+    _, _, _, _, definitions, canonical, local_key = _parse_model_sources(root, files)
+    _require_record_fields(forward_interface((entrypoint, factory), definitions, canonical, local_key, method=forward_method),
                            input_fields)
 
 
@@ -477,7 +477,7 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
         error, effective_model = scaffolding["constructor_error"], None
     if effective_model and input_shapes is not None:
         key = effective_model["entrypoint"], effective_model["factory"]
-        interface = forward_interface(key, definitions, canonical, method=forward_method)
+        interface = forward_interface(key, definitions, canonical, local_key, method=forward_method)
         if input_fields:
             _require_record_fields(interface, input_fields)
             effective_model["input_fields"] = input_fields
@@ -488,7 +488,7 @@ def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None
             effective_model = None
     if effective_model is None and not entrypoint and len(roots) == 1 and not unique and not constructor_error:
         key = next(iter(roots))
-        interface = forward_interface(key, definitions, canonical, method=forward_method)
+        interface = forward_interface(key, definitions, canonical, local_key, method=forward_method)
         if interface and (scaffolding.get("factory") in (None, key[1])):
             scaffolding.update(entrypoint=key[0], factory=key[1], forward_interface=interface)
             if interface["issues"]:

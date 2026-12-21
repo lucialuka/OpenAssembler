@@ -29,6 +29,14 @@ class Model(torch.nn.Module):
         return out, out.sum(-1)
 """
 
+DELEGATED = SOURCE.replace("class Model(torch.nn.Module):", """class ProjectInputs(torch.nn.Module):
+    def forward(self, record):
+        return torch.where(record.allow, record.value, record.bias)
+
+class Model(torch.nn.Module):""").replace(
+    "self.linear =", "self.project = ProjectInputs()\n        self.linear =",
+).replace("torch.where(batch.allow, batch.value - batch.bias, batch.bias)", "self.project(batch) - batch.bias")
+
 
 def archive(**arrays):
     np = pytest.importorskip("numpy")
@@ -44,14 +52,15 @@ def arrays():
             "batch.bias": np.ones((2, 3), dtype="float32")}
 
 
-def test_record_discovery_fx_and_eager_preserve_order(tmp_path):
+@pytest.mark.parametrize("source", [SOURCE, DELEGATED], ids=["direct", "submodule"])
+def test_record_discovery_fx_and_eager_preserve_order(tmp_path, source):
     torch = pytest.importorskip("torch")
     from openassembler.modelfront.graph import capture_model, extract_weights
     from openassembler.modelfront.kernels import prepare
     from openassembler.modelfront.reference import CPUReference
     from openassembler.modelfront.worker import _batch_inputs, _model
 
-    (tmp_path / "network.py").write_text(SOURCE)
+    (tmp_path / "network.py").write_text(source)
     batch = load_batches([archive(**arrays())])[0]
     config = load_config(tmp_path, example_batch=batch, overrides={"mode": "inference"})
     assert config["input_fields"] == ["allow", "bias", "value"]
@@ -70,7 +79,7 @@ def test_record_discovery_fx_and_eager_preserve_order(tmp_path):
     with pytest.raises(ModelError, match="fields disagree"):
         positional = load_batches([archive(**{f"input_{i}": v for i, v in enumerate(batch.inputs)})])[0]
         load_config(tmp_path, example_batch=positional)
-    (tmp_path / "network.py").write_text(SOURCE.replace("batch.bias", "batch.unused"))
+    (tmp_path / "network.py").write_text(source.replace("batch.bias", "batch.unused"))
     with pytest.raises(ModelError, match="must match forward fields"):
         load_config(tmp_path)
 
@@ -85,6 +94,18 @@ def test_record_discovery_fx_and_eager_preserve_order(tmp_path):
 ])
 def test_record_layout_refuses_unknown_or_unproven_fields(tmp_path, change):
     (tmp_path / "network.py").write_text(SOURCE.replace(*change))
+    batch = load_batches([archive(**arrays())])[0]
+    with pytest.raises(ModelError, match="named batch fields"):
+        load_config(tmp_path, example_batch=batch)
+
+
+@pytest.mark.parametrize("change", [
+    ("self.project = ProjectInputs()", "self.project = ProjectInputs()\n        self.project = ProjectInputs()"),
+    ("record.value", "getattr(record, 'value')"),
+    ("return torch.where(record.allow, record.value, record.bias)", "return record"),
+])
+def test_delegated_record_requires_a_unique_child_and_proven_reads(tmp_path, change):
+    (tmp_path / "network.py").write_text(DELEGATED.replace(*change))
     batch = load_batches([archive(**arrays())])[0]
     with pytest.raises(ModelError, match="named batch fields"):
         load_config(tmp_path, example_batch=batch)
@@ -119,7 +140,7 @@ def test_explicit_named_layout_allows_a_constructor_from_toml(tmp_path):
     (12, ["depth", "imu_delta_pose", "init_poses", "intrinsics", "rgb", "timestamps"]),
     (13, ["eeg", "eeg_cov", "fnirs", "fnirs_times"]),
     (14, None),
-    (15, None),
+    (15, ["coupling_adj", "pauli_coeffs", "pauli_ops", "qubit_noise"]),
     (16, ["event_dt_ms", "event_types", "init_inventory", "lob_state", "signed_vol"]),
     (17, ["dem_geo", "hsi", "optical_valid", "sar_complex", "wavelengths_nm"]),
 ])
