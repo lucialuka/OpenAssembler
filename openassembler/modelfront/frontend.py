@@ -136,6 +136,7 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     report = None
     is_tracker = _is_stage_tracker(progress)
     batch_fields = list(example_batch.fields) if example_batch is not None else []
+    batch_args = list(example_batch.arguments) if example_batch is not None else []
     input_fields = batch_fields
     method_hint = (overrides or {}).get('forward_method')
     method = method_hint or 'forward'
@@ -262,13 +263,22 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
             input_fields = explicit_model['input_fields']
             if example_batch is not None and input_fields != batch_fields:
                 raise ModelError('example batch input fields disagree with model.input_fields')
-        complete_toml = bool(explicit_model.get('entrypoint')) and bool(explicit_model.get('input_shapes'))
+        input_args = explicit_model.get('input_args', batch_args)
+        if example_batch is not None and input_args != batch_args:
+            raise ModelError('example batch trailing arguments disagree with model.input_args')
+        has_specialized_record = input_args or 'record_constants' in explicit_model
+        complete_toml = bool(explicit_model.get('entrypoint')) and bool(
+            explicit_model.get('input_shapes') or (has_specialized_record and example_batch is not None))
         if 'record_constants' in explicit_model and not complete_toml:
             raise ModelError('model.record_constants requires a pinned entrypoint and input_shapes')
         check_pinned_fields = bool(input_fields and complete_toml)
         if check_pinned_fields:
             explicit_model['input_fields'] = input_fields
+            if input_args:
+                explicit_model['input_args'] = input_args
         if not complete_toml:
+            if input_args:
+                raise ModelError('named trailing arguments require a pinned entrypoint and input_shapes')
             disc_ep = eff_ep
             if disc_ep is None and isinstance(explicit_model.get('entrypoint'), str):
                 ep_s = explicit_model['entrypoint']
@@ -296,6 +306,8 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
                 if 'assist' in getattr(progress, '_by_id', {}):
                     progress.skip('assist', detail=path.name)
     else:
+        if batch_args:
+            raise ModelError('named trailing arguments require a pinned entrypoint and input_shapes')
         report = discover(eff_ep, eff_shapes)
         if not report['ready']:
             if (report.get('scaffolding') or {}).get('forward_interface'):
@@ -344,13 +356,16 @@ def _load_config(root, *, entrypoint=None, input_shapes=None, out_dir=None, over
     try:
         values = _validate_model_contract(root, model, example_batch=example_batch,
                                           progress=None if is_tracker else progress)
-        if check_pinned_fields or values.get('record_constants'):
+        if check_pinned_fields or values.get('record_constants') or values.get('input_args'):
             from .discovery import validate_record_fields
             files = list(scanned_plan.files) if scanned_plan is not None else None
-            fields = sorted([*values['input_fields'], *values.get('record_constants', {})])
+            supplied = values.get('record_constants', {})
+            integers = sorted(key for key, value in supplied.items() if type(value) is int)
+            fields = sorted([*values['input_fields'], *(key for key in supplied if key not in integers)])
             try:
                 validate_record_fields(root, values['entrypoint'], values['factory'], fields, files,
-                                       forward_method=values.get('forward_method', 'forward'))
+                                       forward_method=values.get('forward_method', 'forward'),
+                                       input_args=values.get('input_args', ()), integer_fields=integers)
             except ValueError as exc:
                 raise ModelError(str(exc)) from None
     except ModelError as exc:
@@ -428,15 +443,25 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
             raise ModelError('model.forward_method must name a public method')
         if method != 'forward':
             values['forward_method'] = method
+    def valid_names(names):
+        return (isinstance(names, list) and len(names) <= 64
+                and all(isinstance(f, str) and f.isascii() and f.isidentifier() and f[0].isalpha()
+                        and len(f) <= 64 for f in names) and names == sorted(set(names)))
+
+    arguments = model.get('input_args', [])
+    if not valid_names(arguments) or (arguments and not model.get('input_fields')):
+        raise ModelError('model.input_args must be sorted unique names for trailing tensors after a record')
+    if arguments:
+        values['input_args'] = arguments
     if 'input_fields' in model:
         fields = model['input_fields']
-        if (not isinstance(fields, list) or len(fields) != len(shapes) or len(fields) > 64
-                or not all(isinstance(f, str) and f.isascii() and f.isidentifier() and f[0].isalpha()
-                           and len(f) <= 64 for f in fields) or fields != sorted(set(fields))):
-            raise ModelError('model.input_fields must be sorted unique public field names, one per input')
+        if not valid_names(fields) or len(fields) + len(arguments) != len(shapes):
+            raise ModelError('model.input_fields must be sorted unique names for the runtime record fields')
         values['input_fields'] = fields
     if example_batch is not None and list(example_batch.fields) != values.get('input_fields', []):
         raise ModelError('example batch input fields disagree with the model')
+    if example_batch is not None and list(example_batch.arguments) != values.get('input_args', []):
+        raise ModelError('example batch trailing arguments disagree with the model')
     if 'record_constants' in model:
         from .record_inputs import validate_record_constants
         try:
@@ -1141,6 +1166,8 @@ def run_model_repository(out_dir: Path, *, backend: str = 'auto', host: str | No
     example, example_request = _example_request(example_batches or ())
     if example is not None and list(example.fields) != config.get('input_fields', []):
         raise ModelError('example batch input fields disagree with the saved model')
+    if example is not None and list(example.arguments) != config.get('input_args', []):
+        raise ModelError('example batch trailing arguments disagree with the saved model')
     if example is not None and (example.shapes != config['input_shapes']
                                 or example.dtypes != config['input_dtypes']):
         raise ModelError('example batch input shapes or dtypes disagree with the saved model')

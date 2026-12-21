@@ -180,6 +180,48 @@ class Model(torch.nn.Module):
         load_config(tmp_path, model_config=contract, example_batch=batch)
 
 
+def test_record_and_trailing_tensors_bind_signature_order(tmp_path):
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.reference import CPUReference
+    from openassembler.modelfront.worker import _batch_inputs, _model
+
+    (tmp_path / "net.py").write_text("""import torch
+from dataclasses import dataclass
+@dataclass
+class Batch:
+    signals: torch.Tensor
+    order: torch.Tensor
+    count: int
+
+class Model(torch.nn.Module):
+    def forward(self, batch: Batch, z: torch.Tensor, x: torch.Tensor):
+        return batch.signals[batch.order] + z - batch.count * x
+""")
+    source = {"entrypoint": "net.py", "factory": "Model", "mode": "inference",
+              "input_fields": ["signals"], "input_args": ["x", "z"],
+              "input_shapes": [[3, 2], [2, 2], [2, 2]],
+              "record_constants": {"order": {"dtype": "i64", "values": [2, 0]}, "count": 3}}
+    contract = tmp_path / "contract.toml"
+    contract.write_text(config_text(source))
+    x = torch.tensor([[1., 2.], [3., 4.]])
+    z = torch.tensor([[-7., -6.], [-5., -4.]])
+    signals = torch.arange(6, dtype=torch.float32).reshape(3, 2)
+    batch = load_batches([archive(**{"arg.z": z.numpy(), "batch.signals": signals.numpy(), "arg.x": x.numpy()})])[0]
+    config = load_config(tmp_path, model_config=contract, example_batch=batch)
+    model = _model(tmp_path, config)
+    inputs = _batch_inputs(batch)
+    plan = capture_model(model, inputs)
+    assert [row["name"] for row in plan["inputs"]] == ["batch_signals", "arg_x", "arg_z"]
+    got = CPUReference(plan, extract_weights(model, plan)).forward(inputs)[plan["outputs"][0]]
+    torch.testing.assert_close(got, signals[[2, 0]] + z - 3 * x)
+    contract.write_text(config_text({k: v for k, v in source.items() if k != "input_shapes"}))
+    assert load_config(tmp_path, model_config=contract, example_batch=batch)["input_shapes"] == source["input_shapes"]
+    contract.write_text(config_text({**source, "record_constants": {**source["record_constants"], "count": [3.]}}))
+    with pytest.raises(ModelError, match="match the forward signature"):
+        load_config(tmp_path, model_config=contract, example_batch=batch)
+
+
 @pytest.mark.parametrize("case,fields", [
     (11, ["delta_t", "dst", "nbr_dt", "nbr_mask", "nbr_nodes", "nbr_rels", "neg_dst", "rel", "src"]),
     (12, ["depth", "imu_delta_pose", "init_poses", "intrinsics", "rgb", "timestamps"]),

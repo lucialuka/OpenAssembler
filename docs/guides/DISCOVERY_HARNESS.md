@@ -182,7 +182,7 @@ does not compile the surrounding Python application or validate training.
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture reaches a runtime-dependent shape in rasterization. |
 | 13 | [Full configured model with named arrays, fixed timestamps, and the original CUDA matrix log](#fixed-timestamps-and-cuda-matrix-logarithm) |
-| 14 | [Configured Fourier U-Net verified](#fourier-u-net-with-complex-weights). The full model requires a batch record with scalar metadata and additional positional inputs. |
+| 14 | [Full placer and native sources built with a fixed netlist](#fixed-topology-circuit-placer). The saved model passed A100 verification. |
 | 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
@@ -549,6 +549,27 @@ three output checks using two synthetic density grids. The largest absolute
 error was `4.62e-7`. The build took 42.4 seconds, including 10.8 seconds of native
 assembly and 6.5 seconds to transfer 9.1 MiB. All 33 artifact hashes matched.
 The saved bundle passed the same three checks on an A100-SXM4-40GB during replay.
+
+### Fixed-topology circuit placer
+
+Case 14's complete `HypergraphDiffusionCircuitPlacer` compiles with its three
+configured hypergraph layers and 64×64 density grid. The test used the original
+dataset's synthetic validation fallback with 257 cells, 359 nets and 1,457
+pins. A pinned contract fixes `num_graphs`, `net_ptr`, `net_pins` and
+`cell_batch_idx`. Each archive supplies `batch.cell_feats`, `batch.cell_sizes`,
+`batch.net_weights`, `arg.noisy_xy` and `arg.t_step`. The two batches use the same
+topology with different coordinates and diffusion times.
+
+The model uses the original CPU-reference bilinear density path. Its four
+scatter additions lower to ordered native accumulations. The record's fixed
+graph IDs let the compiler resolve the per-graph mask to a static selection.
+CPU plan execution matched all eager outputs on both batches within `6.86e-7`
+absolute error. The 411-step plan and both standalone CUDA entries compiled
+in the repository-scope build. It published 84 artifacts in 191.8 seconds,
+including 21.1 seconds of model assembly and 18.4 seconds of artifact transfer.
+All 84 artifact hashes matched. Replay on a Modal A100-SXM4-40GB passed all 15
+output checks with a largest absolute error of `1.44e-6` at the default
+tolerances. The build used initialized weights and made zero provider calls.
 
 ### Full build with static scans and runtime randomness
 

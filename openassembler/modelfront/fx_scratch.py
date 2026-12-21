@@ -10,6 +10,11 @@ def index_sum(messages, index, axis, shape):
     return messages.new_zeros(shape).index_add_(axis, index, messages)
 
 
+def index_sum_like(messages, index, axis, template):
+    import torch
+    return torch.zeros_like(template).index_add_(axis, index, messages)
+
+
 def scratch_zeros(shape, complex_storage=False):
     import torch
     return torch.zeros(
@@ -22,12 +27,16 @@ def slice_replace(base, replacement, key):
     return result
 
 
-def collect_slice_writes(torch, graph, enabled):
-    """Prove indexed writes have a fresh destination with no intervening readers."""
+def collect_scratch_writes(torch, graph, enabled):
+    """Prove scratch mutations and collect complete zero-filled slice writes for stacking."""
     from .graph import ModelGraphError, _node_error
 
     writes = [node for node in graph.nodes if node.op == "call_function" and node.target is operator.setitem]
-    if not writes:
+    reductions = [node for node in graph.nodes if enabled and node.op == "call_method"
+                  and node.target == "index_add_" and len(node.args) == 4 and not node.kwargs
+                  and isinstance(node.args[0], torch.fx.Node) and node.args[0].op == "call_function"
+                  and node.args[0].target is torch.zeros_like and len(node.args[0].args) == 1 and not node.args[0].kwargs]
+    if not writes and not reductions:
         return {}
 
     def reject(node, reason):
@@ -66,6 +75,11 @@ def collect_slice_writes(torch, graph, enabled):
         readers = [reader for reader in dest.users if reader not in assignments]
         if len(assignments) > 256 or any(positions[user] <= positions[last] for user in readers):
             reject(last, "cloned scratch needs at most 256 writes before its first read")
+    for reduction in reductions:
+        dest = reduction.args[0]
+        if (dest in reduction.args[2:]
+                or any(positions[user] <= positions[reduction] for user in dest.users if user is not reduction)):
+            reject(reduction, "indexed accumulation requires a fresh scratch tensor before its first read")
     for dest, assignments in cloned.items():
         readers = [reader for reader in dest.users if reader not in assignments]
         result = dest.args[0]
@@ -76,6 +90,15 @@ def collect_slice_writes(torch, graph, enabled):
             graph.erase_node(write)
         for reader in readers:
             reader.replace_input_with(dest, result)
+        graph.erase_node(dest)
+    for reduction in reductions:
+        dest, axis, index, messages = reduction.args
+        with graph.inserting_before(reduction):
+            result = graph.call_function(index_sum_like, (messages, index, axis, dest.args[0]))
+            result.meta = dict(reduction.meta)
+        reduction.replace_all_uses_with(result)
+        dest.replace_all_uses_with(result)
+        graph.erase_node(reduction)
         graph.erase_node(dest)
     return groups
 
@@ -170,7 +193,7 @@ def capture_scratch(torch, tracer):
             if (func is torch.Tensor.index_add_ and len(args) == 4 and not kwargs
                     and self.fresh.get(id(args[0])) is args[0] and args[0].dtype == torch.float32
                     and type(args[1]) is int
-                    and all(isinstance(v, torch.fx.Proxy) for v in args[2:])):
+                    and isinstance(args[2], (torch.fx.Proxy, torch.Tensor)) and isinstance(args[3], torch.fx.Proxy)):
                 dest, axis, index, messages = args
                 self.fresh.pop(id(dest))
                 result = tracer.create_proxy("call_function", index_sum,
@@ -178,6 +201,18 @@ def capture_scratch(torch, tracer):
                 # Keep dest alive for identity-based reuse until tracing ends.
                 tracer.scratch_results[id(dest)] = dest, result
                 return result
+            if (func is torch.Tensor.scatter_add_ and len(args) == 4 and not kwargs
+                    and self.fresh.get(id(args[0])) is args[0] and args[0].dtype == torch.float32
+                    and type(args[1]) is int and isinstance(args[2], (torch.fx.Proxy, torch.Tensor))
+                    and isinstance(args[3], torch.fx.Proxy)):
+                dest, axis, index, messages = args
+                if id(dest) not in self.written and not any(root is dest for _, root, _ in self.rows.values()):
+                    current = tracer.scratch_results.get(id(dest))
+                    base = current[1] if current else tracer.create_proxy("call_function", scratch_zeros,
+                                                                        (tuple(dest.shape),), {})
+                    result = tracer.create_proxy("call_function", torch.scatter_add, (base, axis, index, messages), {})
+                    tracer.scratch_results[id(dest)] = dest, result
+                    return result
             if (func is torch.Tensor.__setitem__ and len(args) == 3 and not kwargs
                     and self.fresh.get(id(args[0])) is args[0]
                     and args[0].dtype in (torch.float32, torch.complex64)):

@@ -136,7 +136,8 @@ def _model(root: Path, config: dict):
             raise ValueError(f"selected entrypoint {method!r} must be a public instance method")
     if config.get('input_fields'):
         from .record_inputs import bind_record
-        model = bind_record(model, config['input_fields'], method, constants=config.get('record_constants'))
+        model = bind_record(model, config['input_fields'], method, constants=config.get('record_constants'),
+                            arguments=config.get('input_args', ()))
     return model.train(config['mode'] == 'training')
 
 
@@ -759,6 +760,8 @@ def process(request: dict, *, artifact_output: Path | None = None) -> dict:
         batches = load_batches([base64.b64decode(blob, validate=True) for blob in request.get('example_batches', [])])
         if batches and list(batches[0].fields) != config.get('input_fields', []):
             raise ValueError('example batch input fields disagree with the saved model')
+        if batches and list(batches[0].arguments) != config.get('input_args', []):
+            raise ValueError('example batch trailing arguments disagree with the saved model')
         if batches and (batches[0].shapes != config['input_shapes'] or batches[0].dtypes != config['input_dtypes']):
             raise ValueError('example batch inputs disagree with the model shapes or dtypes')
         if request['action'] == 'preflight':

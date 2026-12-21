@@ -351,6 +351,8 @@ class CPUReference:
                 result = dense.index_select(1, index)
             elif op == "index_sum":
                 result = xs[0].new_zeros(dims).index_add_(attrs["dim"], xs[1], xs[0])
+            elif op == "scatter_add":
+                result = xs[2].scatter_add(attrs["dim"], xs[1], xs[0])
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

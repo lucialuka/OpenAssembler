@@ -8,7 +8,7 @@ from .kernels import KernelSpec, canonical, shape_of
 from .kernels_semantics import AUX_DTYPES, checked_index
 
 
-INDEXING_OPS = frozenset({"index_sum", "gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
+INDEXING_OPS = frozenset({"index_sum", "scatter_add", "gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
                           "shortlist_grad"})
 _STORAGE = {"f32": (4, "f32", "%f0"), "i64": (8, "u64", "%d5"), "bool": (1, "u8", "%r9")}
 COLUMN_TILES = (8, 16, 32)
@@ -411,6 +411,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         return _emit_index_select_mask(inputs, output, attrs)
     if op == "shortlist_grad":
         return _emit_shortlist_grad(inputs, output, attrs)
+    scatter = op == "scatter_add"
     select = op in ("index_select", "index_select_backward", "index_sum")
     wrap = attrs.pop("wrap_negative", False) if select else False
     if op == "index_sum" and (wrap is not False or set(attrs) != {"dim"}):
@@ -420,12 +421,13 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     wide = attrs.pop("wide_fiber", None)
     columns = attrs.pop("shared_columns", None)
     unroll = attrs.pop("column_unroll", None)
-    if ((not mapped and len(inputs) != 2) or set(attrs) != {"dim"} or type(wrap) is not bool
+    if (len(inputs) != (3 if mapped or scatter else 2) or set(attrs) != {"dim"} or type(wrap) is not bool
+            or (scatter and any(value is not None for value in (wide, shared, columns, unroll)))
             or (select and any(value is not None for value in (shared, columns, unroll))) or (wide and mapped)):
         raise ValueError(f"invalid {op} operands or attributes")
     if unroll is not None and (columns is None or type(unroll) is not int or unroll != 4):
         raise ValueError("gather column unrolling requires shared columns and a group size of four")
-    backward = op in ("gather_backward", "index_select_backward", "index_sum")
+    backward = op in ("gather_backward", "index_select_backward", "index_sum", "scatter_add")
     dtypes = ("f32",) if backward else AUX_DTYPES
     first, indices = shape_of(inputs[0], dtypes=dtypes), shape_of(inputs[1], dtypes=("i64",))
     out = shape_of(output, dtypes=dtypes)
@@ -438,6 +440,10 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     # All ABI-relevant values, including integer/Boolean storage, are hashed.
     attrs = {"dim": axis, "dtype": dtype}
     shapes = (first, indices)
+    if scatter:
+        if shape_of(inputs[2]) != out:
+            raise ValueError("scatter_add base and output must have the same FP32 shape")
+        shapes = (*shapes, out)
     if select:
         attrs["wrap_negative"] = wrap
     if mapped:
@@ -472,10 +478,10 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
     if columns is not None:
         return _gather_backward_columns(name, first, out, attrs)
     params = ".param .u64 a0,.param .u64 a1"
-    if mapped:
+    if mapped or scatter:
         params += ",.param .u64 a2"
     params += ",.param .u64 output"
-    if not backward or op == "index_sum":
+    if not backward or op in ("index_sum", "scatter_add"):
         params += ",.param .u64 status"
     count = math.prod(out)
     lines = [f".visible .entry {name}({params}) {{",
@@ -492,7 +498,11 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
         # One thread owns each destination. Reduce that fiber in index order,
         # including duplicates, without floating-point atomics or a zero pass.
         seed_stride = math.prod(values[axis + 1:])
-        lines += ["mov.f32 %f0,0f00000000;"]
+        if scatter:
+            lines += ["ld.param.u64 %d3,[a2]; mul.wide.u32 %d4,%r2,4; add.u64 %d3,%d3,%d4;",
+                      "ld.global.f32 %f0,[%d3];"]
+        else:
+            lines.append("mov.f32 %f0,0f00000000;")
         _fiber_address(lines, source, values, axis, check=True)
         lines += [f"div.u32 %r5,%r2,{stride}; rem.u32 %r5,%r5,{source[axis]};", "cvt.u64.u32 %d5,%r5;"]
         if select:
@@ -503,7 +513,7 @@ def emit_indexing_kernel(op, inputs, output, attrs=None):
                   "index_loop: ld.global.u64 %d12,[%d3];"]
         if wrap:
             wrap_negative_index(lines, source[axis])
-        if op == "index_sum":
+        if op in ("index_sum", "scatter_add"):
             checked_index(lines, "%d12", source[axis])
             lines.append("@!%p7 mov.f32 %f0,0f7fc00000;")
         lines += ["setp.eq.u64 %p2,%d12,%d5;",

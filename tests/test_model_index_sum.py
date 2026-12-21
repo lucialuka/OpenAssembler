@@ -26,6 +26,18 @@ def test_checked_device_sum_duplicate_and_invalid_indices():
             emit_kernel("index_sum", inputs, {"shape": [3, 2]}, {"dim": 0, **flags})
 
 
+def test_ordered_scatter_add_preserves_base_and_checks_indices():
+    base = {"shape": [3, 4]}
+    kernel = emit_kernel("scatter_add", [{"shape": [2, 3]}, {"shape": [2, 3], "dtype": "i64"}, base],
+                         base, {"dim": 1})
+    contributions = struct.pack("<6f", 1, 2, 3, 4, 5, 6)
+    initial = struct.pack("<12f", *range(12))
+    data, status = _emulate(kernel, [contributions, struct.pack("<6q", 1, 1, 3, 0, 3, 3), initial], 48, status=True)
+    assert status == 0 and struct.unpack("<12f", data) == (0, 4, 2, 6, 8, 5, 6, 18, 8, 9, 10, 11)
+    _, status = _emulate(kernel, [contributions, struct.pack("<6q", 1 << 32, 1, 3, 0, 3, 3), initial], 48, status=True)
+    assert status == 1
+
+
 def _compare(module, inputs, *, optimize=False):
     torch = pytest.importorskip("torch")
     plan = capture_model(module, inputs, allow_inplace=True)
@@ -48,6 +60,23 @@ def _compare(module, inputs, *, optimize=False):
                 torch.testing.assert_close(gradients["inputs"][spec["name"]], value.grad)
         inputs = tuple(x.flip(-1).detach().requires_grad_(x.requires_grad) for x in inputs)
     return plan
+
+
+def test_repeated_scatter_add_into_fresh_scratch_preserves_gradients():
+    torch = pytest.importorskip("torch")
+
+    class Sum(torch.nn.Module):
+        def forward(self, values, indices, base):
+            scratch = torch.zeros((2, 3))
+            scratch.scatter_add_(1, indices, values)
+            scratch.scatter_add_(1, indices, values * 2)
+            return base.scatter_add(1, indices, values) + scratch
+
+    indices = torch.tensor([[0, 1, 1, 2], [2, 0, 2, 1]])
+    values = torch.randn(2, 4, requires_grad=True)
+    base = torch.randn(2, 3, requires_grad=True)
+    plan = _compare(Sum(), (values, indices, base), optimize=True)
+    assert sum(step["kernel"] == "scatter_add" for step in plan["steps"]) == 3
 
 
 @pytest.mark.parametrize("optimize", [False, True])

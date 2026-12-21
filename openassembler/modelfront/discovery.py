@@ -160,11 +160,18 @@ def _require_record_fields(interface, input_fields):
         raise ValueError(f"named batch fields must match forward fields {expected}. Got {input_fields}")
 
 
-def validate_record_fields(root, entrypoint, factory, input_fields, files=None, *, forward_method="forward"):
+def validate_record_fields(root, entrypoint, factory, input_fields, files=None, *, forward_method="forward",
+                           input_args=(), integer_fields=()):
     """Check the record layout independently of whether we can infer a constructor."""
     _, _, _, _, definitions, canonical, local_key = _parse_model_sources(root, files)
-    _require_record_fields(forward_interface((entrypoint, factory), definitions, canonical, local_key, method=forward_method),
-                           input_fields)
+    interface = forward_interface((entrypoint, factory), definitions, canonical, local_key, method=forward_method)
+    if input_args or integer_fields:
+        observed = (interface or {}).get("record_layout")
+        expected = {"fields": input_fields, "integer_fields": list(integer_fields), "arguments": list(input_args)}
+        if observed != expected:
+            raise ValueError(f"named batch layout must match the forward signature {observed}. Got {expected}")
+    else:
+        _require_record_fields(interface, input_fields)
 
 
 def discover_model(root: Path, files=None, *, entrypoint=None, input_shapes=None, input_fields=None,
@@ -1881,7 +1888,7 @@ def config_text(config: dict, *, minimal: bool = False) -> str:
         'loss': 'mse', 'dropout': 'error', 'allow_inplace': False, 'prepare': 'strict',
         'autograd_functions': 'error', 'label_smoothing': 0.0, 'optimizer_fusion': False,
     }
-    fields = ['entrypoint', 'factory', 'forward_method', 'input_shapes', 'input_fields', 'math', 'mode', 'seed', 'steps',
+    fields = ['entrypoint', 'factory', 'forward_method', 'input_shapes', 'input_fields', 'input_args', 'math', 'mode', 'seed', 'steps',
               'learning_rate', 'rtol', 'atol', 'storage_views', 'reuse_storage', 'tensor_packing',
               'execution', 'sass_listings', 'gpu', 'budget', 'build_backend']
     lines = ['# Inferred by OpenAssembler; source files were not modified.', '[model]']

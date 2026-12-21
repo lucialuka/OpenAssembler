@@ -364,14 +364,14 @@ def prepare(plan):
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
         op = step.get('kernel')
-        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum','one_hot'):
+        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum','scatter_add','one_hot'):
             lower = 0
-            if op in ('gather', 'index_select', 'index_sum'):
+            if op in ('gather', 'index_select', 'index_sum', 'scatter_add'):
                 from .kernels_indexing import gather_axis, index_select_axis
-                source, index = step['inputs']
-                if op == 'index_sum':
+                source, index = step['inputs'][:2]
+                if op in ('index_sum', 'scatter_add'):
                     source = step['output']
-                axis_for = gather_axis if op == 'gather' else index_select_axis
+                axis_for = gather_axis if op in ('gather', 'scatter_add') else index_select_axis
                 axis = axis_for(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))
                 upper = specs[source]['shape'][axis]
                 if op == 'index_select' and step['attrs'].get('wrap_negative') is True:

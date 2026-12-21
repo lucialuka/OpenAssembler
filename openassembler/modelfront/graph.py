@@ -15,7 +15,7 @@ import operator
 from pathlib import Path
 
 from .fx_scratch import (
-    capture_scratch, collect_slice_writes, index_sum, scratch_zeros, slice_replace, stack_slice_writes,
+    capture_scratch, collect_scratch_writes, index_sum, index_sum_like, scratch_zeros, slice_replace, stack_slice_writes,
 )
 from .fx_modules import encoder_forward, encoder_layer_forward, gru_cell_forward
 from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
@@ -300,9 +300,11 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                 root_fn = module_forwards.get(type(self.root), root_fn)
             if is_module and isinstance(self.root, RecordForward):
                 fields = self.root.input_fields
-                if concrete_args or len(fields) != len(self._example_inputs):
+                arguments = self.root.input_arguments
+                if concrete_args or len(fields) + len(arguments) != len(self._example_inputs):
                     raise ModelGraphError("record input count does not match the example batch")
-                inputs = [self.create_proxy("placeholder", "batch_" + name, (), {}) for name in fields]
+                names = [*("batch_" + name for name in fields), *("arg_" + name for name in arguments)]
+                inputs = [self.create_proxy("placeholder", name, (), {}) for name in names]
                 return root_fn, [self.root, *inputs]
             return super().create_args_for_root(root_fn, is_module, concrete_args)
 
@@ -545,7 +547,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if node.users:
                     continue
             raise ModelGraphError(f"{node.name}: capture requires finite FP32 values outside direct additive SDPA masks")
-    slice_writes = collect_slice_writes(torch, traced.graph, allow_inplace)
+    slice_writes = collect_scratch_writes(torch, traced.graph, allow_inplace)
     function_ops = {
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
         operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
@@ -556,8 +558,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
-        torch.gather: "gather",
-        torch.index_select: "index_select", index_sum: "index_sum",
+        torch.gather: "gather", torch.scatter_add: "scatter_add",
+        torch.index_select: "index_select", index_sum: "index_sum", index_sum_like: "index_sum",
         torch.cdist: "cdist", functional.normalize: "normalize", functional.one_hot: "one_hot",
         torch.norm: "norm", torch.linalg.vector_norm: "norm", torch.linalg.norm: "norm",
         torch.linalg.inv: "inverse", torch.inverse: "inverse",
@@ -605,7 +607,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
-               "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "index_select", "argmax", "argmin"}
+               "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "scatter_add",
+               "index_select", "argmax", "argmin"}
     real_fft = {torch.fft.rfftn: (False, None), torch.fft.irfftn: (True, None),
                 torch.fft.rfft2: (False, (-2, -1)), torch.fft.irfft2: (True, (-2, -1))}
     spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex,
@@ -1402,6 +1405,18 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         from .kernels_indexing import index_select_axis
 
         src, ids = plan["buffers"][source], plan["buffers"][index]
+        if wrap_negative and ids["dtype"] == "bool" and index in plan.get("constants", {}):
+            import base64
+
+            if not 0 <= axis < len(src["shape"]) or ids["shape"] != [src["shape"][axis]]:
+                fail(node, "a static Boolean mask must cover one complete input axis")
+            mask = base64.b64decode(plan["constants"][index])
+            positions = [i for i, selected in enumerate(mask) if selected]
+            if not positions:
+                fail(node, "a static Boolean mask must select at least one element")
+            index = _register_constant(torch.tensor(positions, dtype=torch.int64),
+                                       CONSTANT_PREFIX + node.name + "_mask", node)
+            ids, wrap_negative = plan["buffers"][index], False
         if ids["dtype"] != "i64":
             fail(node, "index_select requires int64 indices")
         try:
@@ -2050,6 +2065,28 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     plan["index_domains"].append(domain)
             values[node] = emit("index_sum", [messages, index], buffer(node.name, dims), {"dim": axis})
             continue
+        if op == "scatter_add":
+            from .kernels_indexing import gather_axis
+
+            get = lambda i, key: node.args[i] if i < len(node.args) else node.kwargs.get(key)
+            base, ids, messages = [tensor(get(i, key), node) for i, key in ((0, "input"), (2, "index"), (3, "src"))]
+            require_f32(base, node)
+            require_f32(messages, node)
+            dims = plan["buffers"][base]["shape"]
+            index = plan["buffers"][ids]
+            if (get(4, "out") is not None or index["dtype"] != "i64"
+                    or index["shape"] != plan["buffers"][messages]["shape"]):
+                fail(node, "scatter_add requires matching int64 indices and FP32 contributions")
+            try:
+                axis = gather_axis(dims, index["shape"], resolve(get(1, "dim")))
+            except ValueError as error:
+                fail(node, str(error))
+            if ids in {spec["name"] for spec in plan["inputs"]}:
+                domain = {"name": ids, "lower": 0, "upper": dims[axis]}
+                if domain not in plan.setdefault("index_domains", []):
+                    plan["index_domains"].append(domain)
+            values[node] = emit("scatter_add", [messages, ids, base], buffer(node.name, dims), {"dim": axis})
+            continue
         if op == "index_select":
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             if get(3, "out") is not None:
@@ -2467,8 +2504,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             view([ov],name)
         elif op == "concat":
             raw_inputs = node.args[0] if node.args else node.kwargs.get("tensors")
-            if not isinstance(raw_inputs, (tuple, list)) or len(raw_inputs) < 2:
-                fail(node, "native concatenation requires at least two tensor operands")
+            if not isinstance(raw_inputs, (tuple, list)) or not raw_inputs:
+                fail(node, "native concatenation requires at least one tensor operand")
             inputs = [tensor(x, node) for x in raw_inputs]
             if any(plan["buffers"][t]["dtype"] != buf_dtype for t in inputs):
                 fail(node, "native concatenation requires matching operand dtypes")
@@ -2477,7 +2514,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 fail(node, "native concatenation requires rank one through five and a constant valid axis")
             if node.kwargs.get("out") is not None:
                 fail(node, "concatenation out= mutation is unsupported")
-            emit("concat", inputs, name, {"axis": axis % len(dims)})
+            if len(inputs) == 1:
+                emit("copy", inputs, name)
+            else:
+                emit("concat", inputs, name, {"axis": axis % len(dims)})
         elif op == "layernorm":
             x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
             if module is not None:
@@ -2661,7 +2701,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         elif op in UNARY_LOWERINGS:
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             x = tensor(get(0, "input"), node)
-            if plan["buffers"][x]["dtype"] != "f32" or node.kwargs.get("out") is not None:
+            if (op != "expand" and plan["buffers"][x]["dtype"] != "f32") or node.kwargs.get("out") is not None:
                 fail(node, f"{op} requires FP32 input without out= mutation")
             if not allow_inplace and (node.kwargs.get("inplace") or getattr(module, "inplace", False) and op != "dropout"):
                 fail(node, f"in-place {op} is unsupported")
@@ -3105,6 +3145,9 @@ def _differentiate(plan, trainable):
         elif op == "index_sum":
             accumulate(args[0], emit("index_select", [dy, args[1]], shapes[0],
                                      {"dim": attrs["dim"], "wrap_negative": False}))
+        elif op == "scatter_add":
+            accumulate(args[0], emit("gather", [dy, args[1]], shapes[0], {"dim": attrs["dim"]}))
+            accumulate(args[2], dy)
         elif op == "index_select":
             from .kernels_indexing import index_select_mask_shape
 

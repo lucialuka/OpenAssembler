@@ -23,6 +23,7 @@ def _record_fields(definitions, canonical):
                       if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name)}
             if fields:
                 tensor_fields = set()
+                integer_fields = set()
                 if (not node.bases and not node.keywords and len(node.decorator_list) == 1
                         and all(isinstance(s, ast.AnnAssign) or
                                 isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
@@ -30,7 +31,10 @@ def _record_fields(definitions, canonical):
                     tensor_fields = {s.target.id for s in node.body if isinstance(s, ast.AnnAssign)
                                      and isinstance(s.target, ast.Name) and s.value is None
                                      and canonical(rel, s.annotation) == "torch.Tensor"}
-                yield name, fields, tensor_fields
+                    integer_fields = {s.target.id for s in node.body if isinstance(s, ast.AnnAssign)
+                                      and isinstance(s.target, ast.Name) and s.value is None
+                                      and canonical(rel, s.annotation) in ("int", "builtins.int")}
+                yield name, fields, tensor_fields, integer_fields
 
 
 def _child_forward(key, function, call, definitions, canonical, local_key):
@@ -159,15 +163,24 @@ def forward_interface(key, definitions, canonical, local_key, method="forward"):
                 n.attr for n in ast.walk(forward) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                 and n.value.id == arg.arg and isinstance(n.ctx, ast.Load)
             }
-            matches = [(record, fields, tensor_fields) for record, fields, tensor_fields in records
+            matches = [(record, fields, tensor_fields, integer_fields)
+                       for record, fields, tensor_fields, integer_fields in records
                        if record == kind or (not kind and len(reads) >= 2 and reads <= fields)]
             if len(matches) == 1:
-                record, fields, tensor_fields = matches[0]
+                record, fields, tensor_fields, integer_fields = matches[0]
                 item["container"], item["fields"] = record, sorted(fields & reads)
-                if (len(required) == 1 and arg in positional and not args.vararg and not args.kwarg
-                        and proven is not None and 0 < len(reads) <= 64 and reads <= tensor_fields
+                if (len(positional) > 1 and arg is positional[1] and not args.vararg and not args.kwarg
+                        and all(a in positional and canonical(rel, a.annotation) == "torch.Tensor"
+                                for a in required if a is not arg)
+                        and proven is not None and 0 < len(reads) <= 64 and reads <= tensor_fields | integer_fields
                         and all(f.isascii() and f[0].isalpha() and len(f) <= 64 for f in reads)):
-                    result["input_fields"] = sorted(reads)
+                    extra = sorted(a.arg for a in required if a is not arg)
+                    if extra or reads & integer_fields:
+                        result["record_layout"] = {"fields": sorted(reads & tensor_fields),
+                                                   "integer_fields": sorted(reads & integer_fields),
+                                                   "arguments": extra}
+                    else:
+                        result["input_fields"] = sorted(reads)
         if "container" in item:
             fields = f" ({', '.join(item['fields'])})" if item.get("fields") else ""
             requirement = "Native capture requires positional tensors with fixed shapes"
