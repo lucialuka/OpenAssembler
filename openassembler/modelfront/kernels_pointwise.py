@@ -263,6 +263,7 @@ def _reference(op, xs, attrs):
     if op in ("cosh", "sinh", "acosh", "log1p", "log10"): return getattr(torch, op)(xs[0])
     if op == "acosh_backward": return xs[0] / (xs[1] + 1).sqrt() / (xs[1] - 1).sqrt()
     if op == "abs": return torch.abs(xs[0])
+    if op == "floor": return torch.floor(xs[0])
     if op == "abs_backward": return xs[0] * torch.sign(xs[1])
     if op == "clamp": return torch.clamp(xs[0], attrs.get("min"), attrs.get("max"))
     if op == "clamp_backward":
@@ -355,6 +356,7 @@ TABLE = {
     "acosh": (1, (), (), lambda B, x, a: _acosh(B, x)),
     "acosh_backward": (2, (), (), _acosh_backward),
     "abs": (1, (), (), lambda B, x, a: B.op("abs.f32", x)),
+    "floor": (1, (), (), lambda B, x, a: B.op("cvt.rmi.f32.f32", x)),
     "abs_backward": (2, (), (), lambda B, dy, x, a: _abs_backward(B, dy, x)),
     "clamp": (1, (), ("min", "max"), _clamp),
     "clamp_backward": (2, (), ("min", "max"), _clamp_backward),

@@ -212,6 +212,17 @@ model passed all 15 training checks, and an explicit device launch checked a
 singular matrix alongside an invertible matrix. The full case 12 model still
 reaches a data-dependent shape at the rasterizer’s `min(means2d.shape[0], 128)` call.
 
+Another case 12 adapter called the original four-level voxel encoder and six
+HexPlane samplers for all 65,536 configured points. The compiler evaluated the
+voxel indices as signed int64 and lowered border sampling through weighted
+gathers. All 12 output checks passed on a Modal A100-SXM4-40GB, with a maximum
+absolute error of `2.57e-9` across two synthetic position batches and three
+iterations. The 572-step plan used 135 native SM80 kernels. The build took
+67.2 seconds, including 12.1 seconds of assembly and 15.2 seconds to transfer
+18.2 MiB. All 34 artifact hashes matched. A separate border-sampling training
+build passed 15/15 A100 checks with sample points at, inside, and outside the
+clipping boundaries.
+
 Explicit A100 launches also verified the original CUDA sources from cases 06,
 13 and 14. For case 06, the forward scan and backward gradients matched a
 float64 PyTorch recurrence and autograd reference on a 137-token sequence

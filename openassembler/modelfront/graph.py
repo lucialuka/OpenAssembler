@@ -552,8 +552,9 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
         operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
         operator.sub: "sub", torch.sub: "sub", operator.truediv: "divide", torch.div: "divide",
+        operator.xor: "xor", torch.bitwise_xor: "xor", operator.mod: "remainder", torch.remainder: "remainder",
         operator.neg: "neg", torch.neg: "neg", torch.square: "square",
-        torch.sqrt: "sqrt", torch.rsqrt: "rsqrt", functional.silu: "silu",
+        torch.sqrt: "sqrt", torch.rsqrt: "rsqrt", torch.floor: "floor", functional.silu: "silu",
         torch.chunk: "chunk", torch.split: "split", torch.unbind: "unbind",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
@@ -602,7 +603,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.ConvTranspose1d, torch.nn.ConvTranspose2d,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
-    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
+    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "floor", "bitwise_xor", "remainder", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max", "inverse",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
@@ -1824,7 +1825,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
               "mha" if isinstance(module, torch.nn.MultiheadAttention) else
               function_ops.get(node.target) if node.op == "call_function" else node.target)
         op = {"unsqueeze": "reshape", "squeeze": "reshape", "view_as": "reshape", "reshape_as": "reshape",
-              "expand_as": "expand", "clip": "clamp"}.get(op, op)
+              "expand_as": "expand", "clip": "clamp", "bitwise_xor": "xor"}.get(op, op)
         if op == "mha":
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             q_in = tensor(get(0, "query"), node)
@@ -2096,7 +2097,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
-        if out_dtype_meta == "i64" and op in ("one_hot", "sub", "add", "mul", "clamp"):
+        if out_dtype_meta == "i64" and op in ("one_hot", "sub", "add", "mul", "xor", "abs", "remainder", "clamp"):
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             if node.kwargs.get("out") is not None or node.kwargs.get("alpha", 1) != 1:
                 fail(node, "integer operations require default alpha without out= mutation")
@@ -2124,6 +2125,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if any(type(v) is not int or not -(1 << 63) <= v < 1 << 63 for v in bounds.values()):
                     fail(node, "integer clamp requires static integer lower and upper bounds")
                 emit("i64_clamp", [x], name, bounds)
+            elif op == "remainder":
+                divisor = resolve(get(1, "other"))
+                if type(divisor) is not int or not 1 <= divisor < 2**63 or divisor & (divisor - 1):
+                    fail(node, "int64 remainder requires a positive constant power-of-two divisor")
+                emit("i64_remainder", [x], name, {"divisor": divisor})
+            elif op == "abs":
+                emit("i64_abs", [x], name)
             else:
                 emit("i64_" + op, [x, integer_operand(get(1, "other"))], name)
             values[node] = name
@@ -2388,19 +2396,20 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             require_f32(grid, node, "grid_sample requires FP32 image and grid")
             source, coordinates = plan["buffers"][image]["shape"], plan["buffers"][grid]["shape"]
             align = resolve(get(4, "align_corners"))
+            padding = resolve(get(3, "padding_mode", "zeros"))
             if (len(source) not in (4, 5) or len(coordinates) != len(source)
                     or coordinates[0] != source[0] or coordinates[-1] != len(source) - 2
                     or dims != [*source[:2], *coordinates[1:-1]]
                     or max(source[2:]) >= 2**23
                     or resolve(get(2, "mode", "bilinear")) != "bilinear"
-                    or resolve(get(3, "padding_mode", "zeros")) != "zeros"
+                    or padding not in ("zeros", "border")
                     or not (align is None or type(align) is bool)):
-                fail(node, "grid_sample requires fixed FP32 2D or 3D bilinear sampling with zero padding")
+                fail(node, "grid_sample requires fixed FP32 2D or 3D bilinear sampling with zeros or border padding")
 
             def index_constant(i):
                 return _register_constant(torch.tensor(i, dtype=torch.int64), CONSTANT_PREFIX + f"int_{i}", node)
 
-            grid_sample(image, grid, name, bool(align), plan["buffers"], emit, view, fresh, index_constant)
+            grid_sample(image, grid, name, bool(align), padding, plan["buffers"], emit, view, fresh, index_constant)
         elif op == "gather":
             from .kernels_indexing import gather_axis
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
@@ -2710,7 +2719,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 if isinstance(value, str) and value in plan["buffers"]:
                     fail(node, f"{op} {label} must be a Python scalar, not a tensor")
                 return None if value is None else scalar(value, node)
-            if op in ("tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs"):
+            if op in ("tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "floor"):
                 emit(op, [x], name)
             elif op == "pow":
                 exponent = resolve(get(1, "exponent"))
@@ -2999,7 +3008,7 @@ _MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill
 _NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast",
                           "batch_norm_running"})
 
-UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
+UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "floor", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
                              "relu6", "leaky_relu", "softplus", "hardsigmoid", "hardswish", "dropout", "expand",
                              "adaptive_avg_pool2d", "max_pool2d", "avg_pool2d", "batch_norm"})
 # Pointwise ops whose derivative kernel takes (upstream, forward input).
@@ -3239,6 +3248,8 @@ def _differentiate(plan, trainable):
                 start += dims[axis]
         elif op == "custom":
             _custom_derivative(plan, step, dy, steps, emit, fresh, accumulate)
+        elif op == "floor":
+            accumulate(args[0], emit("fill", [], shapes[0], {"value": 0.0}))
         elif op in _NO_GRADIENT:
             pass
         elif op == "select":

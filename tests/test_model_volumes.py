@@ -146,10 +146,11 @@ def test_pointwise_conv3d_through_projection(batch, bias):
 
 
 @pytest.mark.parametrize("rank,align", [(2, True), (2, False), (3, True), (3, False)])
-def test_grid_sample_inputs_coordinates_and_backward(rank, align):
+@pytest.mark.parametrize("padding", ["zeros", "border"])
+def test_grid_sample_inputs_coordinates_and_backward(rank, align, padding):
     class Sample(torch.nn.Module):
         def forward(self, image, grid):
-            return torch.nn.functional.grid_sample(image, grid, align_corners=align)
+            return torch.nn.functional.grid_sample(image, grid, align_corners=align, padding_mode=padding)
 
     torch.manual_seed(243)
     image = torch.randn(2, 3, *((5, 4) if rank == 2 else (3, 5, 4)))
@@ -157,7 +158,28 @@ def test_grid_sample_inputs_coordinates_and_backward(rank, align):
     grid.reshape(-1, rank)[0] = 1.0
     grid.reshape(-1, rank)[1] = -1.0
     grid.reshape(-1, rank)[2] = grid.reshape(-1, rank)[3]
+    if padding == "border" and not align:
+        edge = torch.tensor([1.0 - 1.0 / width for width in reversed(image.shape[2:])])
+        grid.reshape(-1, rank)[2] = edge
+        grid.reshape(-1, rank)[3] = -edge
     check_graph(Sample(), (image.requires_grad_(), grid.requires_grad_()))
+
+
+def test_voxel_arithmetic_keeps_signed_int64_semantics():
+    class Voxel(torch.nn.Module):
+        def forward(self, coordinates, indices):
+            cell = coordinates.floor()
+            hashes = ((cell.long() * 2654435761 ^ indices) % 131072).abs()
+            return cell, hashes, indices.abs()
+
+    xyz = torch.tensor([-31.01, -1.25, 0.0, 12.42, 37.93])
+    ids = torch.tensor([2**63 - 1, -2**63, -1, 1 << 40, 15])
+    model = Voxel().eval()
+    plan = capture_model(model, (xyz, ids))
+    prepare(plan)
+    actual = CPUReference(plan, extract_weights(model, plan)).forward((xyz, ids))
+    for name, expected in flatten_outputs(plan, model(xyz, ids)).items():
+        assert torch.equal(actual[name], expected)
 
 
 @pytest.mark.parametrize("aliases", [False, True])

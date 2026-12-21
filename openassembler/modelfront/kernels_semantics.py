@@ -4,7 +4,7 @@ import math
 
 from .model_rng import NORMAL_OP, RNG_OPS
 
-INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_clamp", "one_hot"})
+INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_xor", "i64_remainder", "i64_abs", "i64_clamp", "one_hot"})
 SEMANTIC_OPS=INTEGER_OPS | RNG_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'grad_norm_sq','clip_grad_coef','clip_grad_scale',
@@ -42,8 +42,14 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     shapes=tuple(shape_of(s,dtypes=AUX_DTYPES) for s in inputs)
     types=[s.get('dtype','f32') for s in inputs]
     valid=False
-    if op in ("i64_add", "i64_sub", "i64_mul"):
+    if op in ("i64_add", "i64_sub", "i64_mul", "i64_xor"):
         valid = types == ["i64", "i64"] and broadcast_shape(*shapes) == out and not attrs
+    elif op == "i64_remainder":
+        divisor = attrs.get("divisor")
+        valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"divisor"}
+                 and type(divisor) is int and 1 <= divisor < 2**63 and not divisor & (divisor - 1))
+    elif op == "i64_abs":
+        valid = types == ["i64"] and shapes[0] == out and not attrs
     elif op == "i64_clamp":
         valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"min", "max"}
                  and all(type(v) is int and -(1 << 63) <= v < (1 << 63) for v in attrs.values()))
@@ -353,12 +359,18 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                 for test, bound in (("lt", attrs["min"]), ("gt", attrs["max"])):
                     lines += [f"mov.b64 %d13,{bound & ((1<<64)-1):#x};",
                               f"setp.{test}.s64 %p1,%d12,%d13; selp.b64 %d12,%d13,%d12,%p1;"]
+            elif op == "i64_remainder":
+                load(0, "%r2", "%d12", 8, "u64")
+                lines.append(f"and.b64 %d12,%d12,{attrs['divisor'] - 1:#x};")
+            elif op == "i64_abs":
+                load(0, "%r2", "%d12", 8, "u64")
+                lines.append("setp.lt.s64 %p1,%d12,0; @%p1 sub.u64 %d12,0,%d12;")
             else:
                 for i, operand in enumerate(shapes):
                     index("%r2", out, operand, "%r3")
                     load(i, "%r3", f"%d{12+i}", 8, "u64")
-                instr = "mul.lo" if op == "i64_mul" else op[4:]
-                lines.append(f"{instr}.u64 %d12,%d12,%d13;")
+                instr = {"i64_mul": "mul.lo.u64", "i64_xor": "xor.b64"}.get(op, op[4:] + ".u64")
+                lines.append(f"{instr} %d12,%d12,%d13;")
             lines += ["mul.wide.u32 %d10,%r2,8; add.u64 %d11,%d4,%d10; st.global.u64 [%d11],%d12;"]
         elif op=='broadcast_to':
             index('%r2',out,shapes[0],'%r3')

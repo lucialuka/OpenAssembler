@@ -1,11 +1,11 @@
-"""Decompose fixed-shape zero-padded grid sampling into native tensor operations."""
+"""Decompose fixed-shape grid sampling into native tensor operations."""
 from __future__ import annotations
 
 from itertools import product
 import math
 
 
-def grid_sample(image, grid, output, align_corners, buffers, emit, reshape, reserve, integer):
+def grid_sample(image, grid, output, align_corners, padding, buffers, emit, reshape, reserve, integer):
     """Bilinear or trilinear FP32 sampling with deterministic gather gradients."""
     source_shape = buffers[image]["shape"]
     windows = source_shape[2:]
@@ -41,23 +41,34 @@ def grid_sample(image, grid, output, align_corners, buffers, emit, reshape, rese
         else:
             shifted = unary("mul", normalized, region, {"scalar": 0.5 * width})
             pixel = unary("add", shifted, region, {"scalar": -0.5})
-        # Values farther outside have zero contribution. Bound coordinates
-        # before converting so even a large finite input leaves a valid index.
-        pixel = unary("clamp", pixel, region, {"min": -1.0, "max": float(width)})
-        truncated = unary("cast", pixel, region, dtype="i64")
-        rounded = unary("cast", truncated, region)
-        negative_fraction = combine("lt", pixel, rounded, region)
-        correction = unary("cast", negative_fraction, region, dtype="i64")
-        lower = combine("i64_sub", truncated, correction, region, "i64")
+        if padding == "border":
+            # Inclusive comparisons give the border clip a zero derivative
+            # exactly at each endpoint, matching PyTorch's coordinate gradient.
+            edge = fill(width - 1)
+            below = combine("le", pixel, zero, region)
+            above = combine("ge", pixel, edge, region)
+            pixel = emit("select", [below, zero, pixel], reserve("sample_low_edge", region))
+            pixel = emit("select", [above, edge, pixel], reserve("sample_high_edge", region))
+            lower = unary("cast", pixel, region, dtype="i64")
+        else:
+            # Bound even large finite inputs before converting for zero padding.
+            pixel = unary("clamp", pixel, region, {"min": -1.0, "max": float(width)})
+            truncated = unary("cast", pixel, region, dtype="i64")
+            rounded = unary("cast", truncated, region)
+            negative_fraction = combine("lt", pixel, rounded, region)
+            correction = unary("cast", negative_fraction, region, dtype="i64")
+            lower = combine("i64_sub", truncated, correction, region, "i64")
         upper = combine("i64_add", lower, integer(1), region, "i64")
         fraction = difference(pixel, unary("cast", lower, region))
         terms = []
-        limit = fill(width)
+        limit = fill(width) if padding == "zeros" else None
         for index, factor in ((lower, difference(one, fraction)), (upper, fraction)):
-            position = unary("cast", index, region)
-            valid = combine("mul", combine("ge", position, zero, region),
-                            combine("lt", position, limit, region), region)
-            weight = combine("mul", valid, factor, region)
+            weight = factor
+            if limit is not None:
+                position = unary("cast", index, region)
+                valid = combine("mul", combine("ge", position, zero, region),
+                                combine("lt", position, limit, region), region)
+                weight = combine("mul", valid, factor, region)
             address = unary("i64_clamp", index, region, {"min": 0, "max": width - 1}, "i64")
             if stride != 1:
                 address = combine("i64_mul", address, integer(stride), region, "i64")
