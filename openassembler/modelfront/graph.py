@@ -559,6 +559,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
         torch.sum: "sum", torch.mean: "mean", torch.cumprod: "cumprod", torch.argmax: "argmax", torch.argmin: "argmin",
+        torch.argsort: "argsort",
         torch.gather: "gather", torch.scatter_add: "scatter_add",
         torch.index_select: "index_select", index_sum: "index_sum", index_sum_like: "index_sum",
         torch.cdist: "cdist", functional.normalize: "normalize", functional.one_hot: "one_hot",
@@ -609,7 +610,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
                "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "scatter_add",
-               "index_select", "argmax", "argmin"}
+               "index_select", "argsort", "argmax", "argmin"}
     real_fft = {torch.fft.rfftn: (False, None), torch.fft.irfftn: (True, None),
                 torch.fft.rfft2: (False, (-2, -1)), torch.fft.irfft2: (True, (-2, -1))}
     spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex,
@@ -2105,6 +2106,45 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     or dtype not in (None, torch.float32) or node.kwargs.get("out") is not None):
                 fail(node, "cumprod requires a fixed axis and FP32 output")
             values[node] = emit("cumprod", [x], buffer(node.name, dims), {"dim": axis % len(dims)})
+            continue
+        if op == "argsort":
+            from .kernels_sort import sort_geometry
+
+            get = lambda i, key, default=None: node.args[i] if i < len(node.args) else node.kwargs.get(key, default)
+            keys = tensor(get(0, "input"), node)
+            require_f32(keys, node)
+            dims = plan["buffers"][keys]["shape"]
+            descending, stable = resolve(get(2, "descending", False)), resolve(get(3, "stable", False))
+            if type(descending) is not bool or type(stable) is not bool or node.kwargs.get("out") is not None:
+                fail(node, "argsort requires fixed Boolean options and an implicit output")
+            try:
+                axis, width, padded, rows, _ = sort_geometry(dims, resolve(get(1, "dim", -1)))
+            except ValueError as error:
+                fail(node, str(error))
+            if padded > MAX_CONSTANT_ELEMENTS:
+                fail(node, "argsort axis exceeds the index seed size limit")
+            seed = _register_constant(torch.arange(padded, dtype=torch.int64),
+                                      CONSTANT_PREFIX + f"argsort_seed_{padded}", node)
+            index_shape = [rows, padded]
+            order = fresh("sort_seed", index_shape, "i64")
+            if rows == 1:
+                view([seed], order)
+            else:
+                emit("broadcast_to", [seed], order)
+            attrs = {"dim": axis, "descending": descending}
+            for level in range(1, padded.bit_length()):
+                span = 1 << level
+                for shift in reversed(range(level)):
+                    stride = 1 << shift
+                    stage = _register_constant(torch.tensor([span, stride], dtype=torch.int64),
+                                               CONSTANT_PREFIX + f"argsort_stage_{span}_{stride}", node)
+                    order = emit("argsort_pass", [keys, order, stage], fresh("sort_indices", index_shape, "i64"), attrs)
+            name = buffer(node.name, dims, "i64")
+            if axis == len(dims) - 1 and padded == width:
+                view([order], name)
+            else:
+                emit("argsort_layout", [order], name, {"dim": axis})
+            values[node] = name
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]

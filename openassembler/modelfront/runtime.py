@@ -840,7 +840,8 @@ class Runtime:
             self._status.zero_()
             if status == SINGULAR_MATRIX:
                 raise ValueError("matrix inverse has a singular pivot (checked on the device)")
-            raise ValueError("gather index, index_select index, index_add_ destination, one_hot class, embedding index or cross_entropy label outside its valid range "
+            raise ValueError("gather index, index_select index, indexed accumulation destination, sort index or stage, "
+                             "one_hot class, embedding index or cross_entropy label outside its valid range "
                              "(checked on the device)")
 
     def backward(self, seeds=None, *, zero_missing=False):

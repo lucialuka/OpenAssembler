@@ -231,6 +231,12 @@ depth checks on a Modal A100-SXM4-80GB, with a maximum absolute error of
 A separate training build for two scan axes and repeated zero factors passed
 15/15 A100 checks.
 
+A synthetic depth-ordering test checked 65,533 keys and a separate non-last
+axis, with ties in both inputs. The native sort reuses the same compare-and-swap
+kernel across passes for a given shape and direction. Its 146-step plan used
+six native kernels and produced exact indices in all six A100 checks. Native
+assembly took 1.5 seconds. All 148 artifact hashes matched.
+
 Explicit A100 launches also verified the original CUDA sources from cases 06,
 13 and 14. For case 06, the forward scan and backward gradients matched a
 float64 PyTorch recurrence and autograd reference on a 137-token sequence

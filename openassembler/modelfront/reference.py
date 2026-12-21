@@ -365,6 +365,24 @@ class CPUReference:
                     gradient[..., i] = upstream * prefix[..., i - 1] if i else upstream
                     carry = upstream * values[..., i]
                 result = gradient.movedim(-1, axis)
+            elif op == "argsort_pass":
+                order, (span, stride) = xs[1], xs[2].tolist()
+                keys = xs[0].movedim(attrs["dim"], -1)
+                width = keys.shape[-1]
+                keys = keys.reshape(order.shape[0], width)
+                slots = torch.arange(order.shape[1])
+                peer = order.index_select(1, slots ^ stride)
+                pad = float("-inf" if attrs["descending"] else "inf")
+                first = torch.where(order < width, keys.gather(1, order.clamp(max=width - 1)), pad)
+                second = torch.where(peer < width, keys.gather(1, peer.clamp(max=width - 1)), pad)
+                earlier = first > second if attrs["descending"] else first < second
+                earlier |= (first == second) & (order < peer)
+                later_slot = ((slots & span) != 0) ^ ((slots & stride) != 0)
+                result = torch.where(earlier ^ later_slot, order, peer)
+            elif op == "argsort_layout":
+                axis = attrs["dim"]
+                layout = [*dims[:axis], *dims[axis + 1:], dims[axis]]
+                result = xs[0][:, :dims[axis]].reshape(layout).movedim(-1, axis)
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

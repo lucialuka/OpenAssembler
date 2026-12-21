@@ -193,6 +193,23 @@ def test_cumprod_reverse_scan_preserves_gradients_at_zero_factors(axis):
     assert any(step["kernel"] == "cumprod_backward" for step in plan["backward"]["steps"])
 
 
+@pytest.mark.parametrize("axis,descending", [(1, False), (-1, True)])
+def test_argsort_retains_tie_order_on_padded_fibers(axis, descending):
+    class Order(torch.nn.Module):
+        def forward(self, scores):
+            return scores.argsort(dim=axis, descending=descending, stable=True)
+
+    scores = torch.tensor([[[-2., 1., -2.], [4., 1., 4.], [-2., 5., 4.], [0., -1., 3.], [4., 1., 0.]]])
+    model = Order().eval()
+    plan = optimize_plan(capture_model(model, scores), reuse_storage=True)
+    _, prepared, kernels = prepare(plan)
+    passes = [step for step in prepared if step["kernel"] == "argsort_pass"]
+    assert len(passes) > 1 and len({step["entry"] for step in passes}) == 1
+    assert sum(kernel.op == "argsort_pass" for kernel in kernels.values()) == 1
+    got = CPUReference(plan, extract_weights(model, plan)).forward([scores])[plan["outputs"][0]]
+    assert torch.equal(got, model(scores))
+
+
 @pytest.mark.parametrize("aliases", [False, True])
 def test_index_accumulations_on_disjoint_fresh_rows(aliases):
     class Rows(torch.nn.Module):
