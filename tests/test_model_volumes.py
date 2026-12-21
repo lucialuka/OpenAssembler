@@ -105,6 +105,37 @@ def test_complex_scratch_uses_multiple_static_slices_and_einsum():
     check_graph(Filter(), (torch.randn(1, 3, 5, 7, requires_grad=True),), inplace=True)
 
 
+def test_rfft2_filter_preserves_complex_state_and_untouched_frequencies(tmp_path):
+    from openassembler.modelfront.runtime import load_weights, save_weights
+
+    class Filter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.taps = torch.nn.Parameter(torch.randn(3, 3, 2, 2, dtype=torch.complex64))
+
+        def forward(self, x):
+            freq = torch.fft.rfft2(x)
+            mixed = torch.einsum("biuv,iouv->bouv", freq[:, :, :2, :2], self.taps)
+            patch = freq.clone()
+            patch[:, :, :2, :2] = mixed
+            return torch.fft.irfft2(patch, s=x.shape[-2:])
+
+    torch.manual_seed(143)
+    model = Filter().eval()
+    x = torch.randn(2, 3, 5, 7)
+    plan = optimize_plan(capture_model(model, x, allow_inplace=True))
+    prepare(plan)
+    spec = next(p for p in plan["parameters"] if p["target"] == "taps")
+    assert spec["complex_shape"] == [3, 3, 2, 2] and not spec["requires_grad"]
+    save_weights(extract_weights(model, plan), plan, tmp_path)
+    weights = load_weights(tmp_path, plan, torch, device="cpu")
+    torch.testing.assert_close(torch.view_as_complex(weights[spec["name"]]).reshape(model.taps.shape), model.taps)
+    result = CPUReference(plan, weights).forward([x])[plan["outputs"][0]]
+    torch.testing.assert_close(result, model(x), atol=3e-6, rtol=3e-5)
+    with pytest.raises(ModelGraphError, match="FP32"):
+        capture_model(model.train(), x, allow_inplace=True)
+
+
 @pytest.mark.parametrize("batch", [None, 2])
 @pytest.mark.parametrize("bias", [False, True])
 def test_pointwise_conv3d_through_projection(batch, bias):

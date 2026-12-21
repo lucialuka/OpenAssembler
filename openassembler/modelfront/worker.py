@@ -118,14 +118,17 @@ def _model(root: Path, config: dict):
     if config.get('prepare', 'strict') == 'auto_cpu_fp32':
         with torch.no_grad():
             for p in model.parameters():
-                p.data = p.data.detach().to(device='cpu', dtype=torch.float32).contiguous()
+                dtype = p.dtype if p.is_complex() else torch.float32
+                p.data = p.data.detach().to(device='cpu', dtype=dtype).contiguous()
             for _, buf in model.named_buffers():
                 if buf.is_floating_point():
                     buf.data = buf.data.detach().to(device='cpu', dtype=torch.float32).contiguous()
                 else:
                     buf.data = buf.data.detach().to(device='cpu').contiguous()
-    if any(p.device.type != 'cpu' or p.dtype != torch.float32 for p in model.parameters()):
-        raise ValueError('model factory must create FP32 CPU parameters; GPU initialization is outside capture')
+    complex_inference = config['mode'] == 'inference' and config.get('math', 'fp32') == 'fp32'
+    allowed = (torch.float32, torch.complex64) if complex_inference else (torch.float32,)
+    if any(p.device.type != 'cpu' or p.dtype not in allowed for p in model.parameters()):
+        raise ValueError('model factory must create FP32 CPU parameters, or complex64 CPU parameters for FP32 inference')
     method = config.get('forward_method', 'forward')
     if method != 'forward':
         if (not isinstance(method, str) or not method.isidentifier() or method.startswith('_')
@@ -423,6 +426,8 @@ def _run(output: Path, config: dict, verify: bool, source_root: Path | None = No
                 item = entries[parameter['name']]
                 data = (output / item['path']).read_bytes()
                 tensor = torch.frombuffer(bytearray(data), dtype=dtype_map[parameter.get('dtype', 'f32')]).reshape(parameter['shape'])
+                if 'complex_shape' in parameter:
+                    tensor = torch.view_as_complex(tensor).reshape(parameter['complex_shape'])
                 state[parameter['target']].copy_(tensor)
         if config['math'] in MATRIX_OPERANDS or any(s.get('kernel') == 'dropout_rng' for s in plan.get('steps', [])):
             from openassembler.modelfront.reference import CPUReference

@@ -182,7 +182,7 @@ does not compile the surrounding Python application or validate training.
 | 11 | [Full inference build with supplied named batches](#full-build-with-named-example-batches) |
 | 12 | Discover [direct tensor fields](ML_REPO_GUIDE.md#input-data-and-what-training-means-here) with exact example arrays. Full capture reaches a runtime-dependent shape in rasterization. |
 | 13 | [Full configured model with named arrays, fixed timestamps, and the original CUDA matrix log](#fixed-timestamps-and-cuda-matrix-logarithm) |
-| 14 | The model needs a batch record with scalar metadata and additional positional inputs. |
+| 14 | [Configured Fourier U-Net verified](#fourier-u-net-with-complex-weights). The full model requires a batch record with scalar metadata and additional positional inputs. |
 | 15 | Verify the original configured transformer and complex gate construction. Full capture reaches the unsupported `torch.linalg.svd` in the tensor network. |
 | 16 | [Full inference build with supplied synthetic batches](#full-build-with-static-scans-and-runtime-randomness) |
 | 17 | [Full inference build with supplied complex64 named batches](#complex64-inference-with-named-batches) |
@@ -535,6 +535,20 @@ All 220 published artifact hashes matched. No hosted discovery call was made.
 The repository-scope build also emitted both standalone CUDA entries and
 published 225 checksummed artifacts in 78.2 seconds. Verifying that saved bundle
 with `run --verify` passed all 15 model output checks again on the A100.
+
+### Fourier U-Net with complex weights
+
+The original case 14 `SpectralFourierUNet2D` compiled with its configured 64
+channels and 64×64 grids. The plan packs the `[128,128,8,8]` complex64 filter
+bank into FP32 real–imaginary pairs and keeps both components in the saved
+weights. It lowers the real two-dimensional Fourier transforms and replaces
+the low-frequency region of the cloned spectrum before the inverse transform.
+
+The 141-step plan used 97 native SM80 kernels. A Modal A100-SXM4-80GB passed all
+three output checks using two synthetic density grids. The largest absolute
+error was `4.62e-7`. The build took 42.4 seconds, including 10.8 seconds of native
+assembly and 6.5 seconds to transfer 9.1 MiB. All 33 artifact hashes matched.
+The saved bundle passed the same three checks on an A100-SXM4-40GB during replay.
 
 ### Full build with static scans and runtime randomness
 

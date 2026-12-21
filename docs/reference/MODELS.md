@@ -184,7 +184,7 @@ and CPU reference. Shapes are fixed per compiled plan, with a limit of $2^{28}$ 
 | Indexed assignment | With `--allow-inplace`, write each slice along one fixed axis of a fresh FP32 `torch.zeros_like` tensor exactly once before its first read. Up to 256 assignments lower to a stack in index order. Fresh FP32 `torch.zeros` also accepts ordered rectangular tensor writes with fixed integer indices and unit-stride slices. A following scalar assignment fills its selected region. Tensor sources must match the selected slice shape and dtype. |
 | Diagonal embedding | `torch.diag_embed` with a fixed integer offset and two fixed axes. FP32 training extracts the diagonal for the input gradient. Complex64 inference embeds both components. |
 | Grid sampling | Finite FP32 `F.grid_sample` in bilinear mode with zero padding, NCHW or NCDHW input and either `align_corners` setting. Three spatial dimensions use trilinear weights. |
-| Spectral transforms | FP32 `torch.fft.rfftn` and paired complex64 `irfftn`, up to three fixed axes of length 64, with no padding or cropping. Complex64 intermediate values support real and imaginary views, static slices and reshapes, `stack`, matrix products and two-input `einsum` contractions lowered through FP32 kernels. |
+| Spectral transforms | FP32 `torch.fft.rfftn` and paired complex64 `irfftn`, up to three fixed axes of length 64, with no padding or cropping. [`rfft2`](https://docs.pytorch.org/docs/main/generated/torch.fft.rfft2.html) and `irfft2` use the same lowering and default to the last two axes. Complex64 intermediate values support real and imaginary views, static slices and reshapes, `stack`, matrix products and two-input `einsum` contractions lowered through FP32 kernels. |
 | Attention | `nn.MultiheadAttention` (rank 2/3, `batch_first`, self/cross attention, `attn_mask`, `key_padding_mask`, `is_causal`, `need_weights`, `average_attn_weights`, `dropout = "rng"`; excludes `bias_k`/`bias_v`/`add_zero_attn` and simultaneous `attn_mask` + `is_causal`); `F.scaled_dot_product_attention` (FP32 rank 3/4, Boolean or FP32 additive broadcast mask, causal mode, `enable_gqa=True`, `dropout_p` via `dropout = "rng"`, fused short-query decode). |
 | Loss | Training only. Inference builds ignore discovered training settings and support multiple outputs. MSE; mean cross-entropy over rank-2+ `[..., classes]` logits (including 3-D `[B, T, V]` directly) and int64 labels (device-checked), with optional `ignore_index` and `label_smoothing` for small and wide (>1024) vocabularies. |
 
@@ -213,16 +213,16 @@ runtime-dependent sample shapes are outside this interface.
 For the finite-size real transforms, the compiler builds Fourier coefficient
 matrices and lowers each axis through the native FP32 linear kernels. With
 `--allow-inplace`, consecutive static writes into compiler-tracked complex
-zero scratch lower to tensor updates. This path supports the spectral blocks
+zero scratch or a fresh clone lower to tensor updates. The compiler checks
+that a clone's first read follows its final assignment. This path supports the spectral blocks
 in [case 10](../guides/DISCOVERY_HARNESS.md#full-build-with-3d-spectral-layers).
 
-For FP32 inference, contiguous materialized `complex64` tensors can cross the
-model interface. The plan uses interleaved FP32 storage views for those inputs
-and records the logical shape and output structure. A complex input occupies
-two FP32 elements per complex value, with a maximum of $2^{27}$ values. The
-native runtime operates on the real and imaginary parts. The PyTorch host
-binding reconstructs complex outputs in `native_forward` and in a
-`torch.no_grad()` forward.
+FP32 inference accepts contiguous materialized `complex64` inputs, parameters
+and buffers. Each complex value occupies two interleaved FP32 elements, with a
+maximum of $2^{27}$ values per tensor. The plan records the logical shape, and
+saved weights retain both components. The native runtime operates on the real
+and imaginary parts. The PyTorch host binding reconstructs complex outputs in
+`native_forward` and in a `torch.no_grad()` forward.
 
 FP32 softmax supports a fixed non-last axis at ranks two through five. The
 compiler moves that axis to the end, applies native row softmax, and restores

@@ -1,4 +1,4 @@
-"""Functional FX capture of proven writes into fresh zero-filled scratch tensors."""
+"""Functional FX capture of proven writes into fresh scratch tensors."""
 from __future__ import annotations
 
 import operator
@@ -34,8 +34,14 @@ def collect_slice_writes(torch, graph, enabled):
         raise ModelGraphError(_node_error(node, reason))
 
     groups = {}
+    cloned = {}
     for write in writes:
         dest, key, value = write.args
+        if (enabled and isinstance(dest, torch.fx.Node) and dest.op == "call_method"
+                and dest.target == "clone" and len(dest.args) == 1 and not dest.kwargs
+                and isinstance(value, torch.fx.Node) and value is not dest and not write.users):
+            cloned.setdefault(dest, []).append(write)
+            continue
         if (not enabled or not isinstance(dest, torch.fx.Node) or dest.op != "call_function"
                 or dest.target is not torch.zeros_like or len(dest.args) != 1 or dest.kwargs
                 or not isinstance(value, torch.fx.Node) or value is dest):
@@ -55,6 +61,22 @@ def collect_slice_writes(torch, graph, enabled):
             reject(last, "scratch writes require one axis and at most 256 assignments")
         if any(user not in assignments and positions[user] <= positions[last] for user in dest.users):
             reject(last, "scratch tensor is read before its final assignment")
+    for dest, assignments in cloned.items():
+        last = assignments[-1]
+        readers = [reader for reader in dest.users if reader not in assignments]
+        if len(assignments) > 256 or any(positions[user] <= positions[last] for user in readers):
+            reject(last, "cloned scratch needs at most 256 writes before its first read")
+    for dest, assignments in cloned.items():
+        readers = [reader for reader in dest.users if reader not in assignments]
+        result = dest.args[0]
+        for write in assignments:
+            with graph.inserting_before(write):
+                result = graph.call_function(slice_replace, (result, write.args[2], write.args[1]))
+                result.meta = dict(write.meta)
+            graph.erase_node(write)
+        for reader in readers:
+            reader.replace_input_with(dest, result)
+        graph.erase_node(dest)
     return groups
 
 

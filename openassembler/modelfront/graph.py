@@ -77,6 +77,11 @@ def extract_weights(model, plan):
             value = _attribute(model, spec["target"])
         except AttributeError as exc:
             raise ModelGraphError(f"missing captured model state {spec['target']!r}") from exc
+        if "complex_shape" in spec:
+            if (not isinstance(value, torch.Tensor) or value.dtype != torch.complex64
+                    or list(value.shape) != spec["complex_shape"] or value.device.type != "cpu"):
+                raise ModelGraphError(f"captured complex state {spec['target']!r} changed shape, dtype or CPU ownership")
+            value = torch.view_as_real(value.detach().resolve_conj().resolve_neg()).reshape(spec["shape"])
         if (not isinstance(value, torch.Tensor) or value.device.type != "cpu"
                 or value.dtype != expected_dtype or list(value.shape) != spec["shape"]):
             raise ModelGraphError(f"model state {spec['target']!r} changed shape, dtype or CPU ownership")
@@ -449,21 +454,23 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         raise ModelGraphError("capture requires at least one tensor input")
     model_state = [*model.named_parameters(), *model.named_buffers()]
     mask_candidates = set()
+    complex_inference = not model.training and math_mode == "fp32"
     for position, (label, tensor) in enumerate([*(('input', x) for x in example_inputs), *model_state]):
         is_example = position < len(example_inputs)
         is_param = not is_example and isinstance(tensor, torch.nn.Parameter)
         allowed_dtypes = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
-        if is_example and not model.training and math_mode == "fp32":
+        if complex_inference:
             allowed_dtypes += (torch.complex64,)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype not in allowed_dtypes or tensor.layout != torch.strided
                 or not tensor.is_contiguous() or any(dim <= 0 for dim in tensor.shape)):
-            dtypes = ("FP32" if is_param else "FP32, int64 index or Boolean mask"
-                      + (", or complex64 in FP32 inference" if is_example else ""))
+            dtypes = ("FP32" if is_param else "FP32, int64 index or Boolean mask")
+            if complex_inference:
+                dtypes += ", or complex64 in FP32 inference"
             raise ModelGraphError(f"{label}: native model capture requires contiguous positive-shape CPU {dtypes} tensors")
         if tensor.dtype == torch.complex64 and (tensor.is_conj() or tensor.is_neg()
                 or tensor.numel() > 2**27 or not bool(torch.isfinite(tensor).all())):
-            raise ModelGraphError("complex64 capture inputs require finite, materialized values within the storage limit")
+            raise ModelGraphError("complex64 capture requires finite, materialized values within the storage limit")
         if tensor.dtype == torch.float32 and not bool(torch.isfinite(tensor).all()):
             if not is_example or not bool((torch.isfinite(tensor) | torch.isneginf(tensor)).all()):
                 raise ModelGraphError(f"{label}: FP32 capture examples and initial state must contain finite FP32 values")
@@ -599,8 +606,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
                "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "index_select", "argmax", "argmin"}
-    spectral_functions = {torch.fft.rfftn, torch.fft.irfftn, torch.view_as_real, torch.view_as_complex,
-                          torch.complex, scratch_zeros, slice_replace}
+    real_fft = {torch.fft.rfftn: (False, None), torch.fft.irfftn: (True, None),
+                torch.fft.rfft2: (False, (-2, -1)), torch.fft.irfft2: (True, (-2, -1))}
+    spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex,
+                                          scratch_zeros, slice_replace}
     methods.add("cfloat")
     shape_ops = {operator.getitem, operator.setitem, getattr, operator.floordiv, operator.mod, math.prod, min, max}
     for node in traced.graph.nodes:
@@ -763,17 +772,23 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             return _register_constant(constant, CONSTANT_PREFIX + target, node)
         is_param = isinstance(tensor, torch.nn.Parameter)
         allowed = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
+        if complex_inference:
+            allowed += (torch.complex64,)
         if (not isinstance(tensor, torch.Tensor) or tensor.device.type != "cpu"
                 or tensor.dtype not in allowed or not tensor.is_contiguous()):
             fail(node, f"state {target!r} must be contiguous CPU {'FP32' if is_param else 'FP32, int64 or Boolean'}")
         if id(tensor) in aliases:
             return aliases[id(tensor)]
-        dtype_str = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[tensor.dtype]
-        name = buffer("parameter:" + target, tensor.shape, dtype=dtype_str)
+        complex_state = tensor.dtype == torch.complex64
+        dtype_str = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool", torch.complex64: "f32"}[tensor.dtype]
+        dims = [tensor.numel(), 2] if complex_state else list(tensor.shape)
+        name = buffer("parameter:" + target, dims, dtype=dtype_str)
         aliases[id(tensor)] = name
-        requires_grad = bool(is_param and tensor.requires_grad)
-        plan["parameters"].append({"name": name, "target": target, "shape": list(tensor.shape),
-                                   "dtype": dtype_str, "requires_grad": requires_grad})
+        requires_grad = bool(is_param and tensor.requires_grad and not complex_state)
+        spec = {"name": name, "target": target, "shape": dims, "dtype": dtype_str, "requires_grad": requires_grad}
+        if complex_state:
+            spec["complex_shape"] = list(tensor.shape)
+        plan["parameters"].append(spec)
         if requires_grad:
             trainable.add(name)
         return name
@@ -1500,17 +1515,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 fail(node, "expected a captured complex64 operand")
             return value.real, value.imag
 
-        if target in (torch.fft.rfftn, torch.fft.irfftn):
+        if target in real_fft:
             if math_mode != "fp32" or set(node.kwargs) - {"input", "s", "dim", "norm"}:
                 fail(node, "real Fourier transforms require FP32 math and static arguments")
-            inverse = target is torch.fft.irfftn
+            inverse, default_axes = real_fft[target]
             first = resolve(args[0] if args else node.kwargs.get("input"))
             real_input = parts(first)[0] if inverse else first
             if not isinstance(real_input, str) or plan["buffers"][real_input]["dtype"] != "f32":
                 fail(node, "Fourier transform expects FP32 or paired complex64 values")
             source = plan["buffers"][real_input]["shape"]
             sizes = resolve(args[1] if len(args) > 1 else node.kwargs.get("s"))
-            axes = resolve(args[2] if len(args) > 2 else node.kwargs.get("dim"))
+            axes = resolve(args[2] if len(args) > 2 else node.kwargs.get("dim", default_axes))
             norm = resolve(args[3] if len(args) > 3 else node.kwargs.get("norm")) or "backward"
             rank = len(source)
             if axes is None:
@@ -1654,7 +1669,10 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if node.op == "call_function" and getattr(node.target, "__module__", "") == "torch.fx._symbolic_trace":
             continue
         if node.op == "get_attr":
-            values[node] = parameter(node.target, node)
+            name = parameter(node.target, node)
+            meta = node.meta.get("tensor_meta")
+            values[node] = (split_complex(name, shape(node, complex_ok=True))
+                            if getattr(meta, "dtype", None) == torch.complex64 else name)
             continue
         if node.op == "output":
             plan["output_structure"] = structure(node.args[0])
@@ -3312,7 +3330,8 @@ def append_training(plan, *, learning_rate=0.001, loss="mse"):
     from .kernels_mse import mse_partial_spec, use_parallel_mse
     from .optimization import validate_storage, storage_layout
     reuse_storage = validate_storage(plan) is not None
-    if plan.get("complex_inputs") or plan.get("has_complex_outputs"):
+    if (plan.get("complex_inputs") or plan.get("has_complex_outputs")
+            or any("complex_shape" in p for p in plan["parameters"])):
         raise ModelGraphError("complex64 model interfaces support inference only")
     if any(step["kernel"] == NORMAL_OP for step in plan["steps"]):
         raise ModelGraphError("torch.randn requires FP32 inference capture")

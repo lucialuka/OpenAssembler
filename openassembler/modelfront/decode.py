@@ -34,7 +34,9 @@ class DecodeSession:
                 expected=list(specs[name]['shape']);expected[-2]+=1
                 if runtime.specs[output]['shape']!=expected:raise ValueError('decode must append exactly one cache token')
             targets={p['target']:p for p in runtime.plan['parameters']}
-            if set(targets)!=set(canonical) or any(targets[t]['shape']!=canonical[t]['shape'] for t in canonical):
+            if set(targets)!=set(canonical) or any(
+                    targets[t]['shape']!=canonical[t]['shape'] or targets[t].get('complex_shape')!=canonical[t].get('complex_shape')
+                    for t in canonical):
                 raise ValueError('decode bucket parameter schema mismatch')
             # Explicit single owner for model state across all compiled variants.
             runtime.weights={targets[t]['name']:prefill.weights[canonical[t]['name']] for t in canonical}
@@ -126,6 +128,8 @@ class _LazyVariants:
             if not isinstance(target,str) or target in result:
                 raise ValueError('decode specialization parameter targets must be unique')
             result[target]=self.spec(item)
+            if 'complex_shape' in item:
+                result[target]['complex_shape']=list(item['complex_shape'])
         return result
 
     def validate_prefill(self):

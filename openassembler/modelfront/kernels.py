@@ -301,6 +301,12 @@ def tensor_specs(plan):
         specs[name] = spec
     for spec in specs.values():
         shape_of(spec, dtypes=("f32","i64","bool"))
+    for spec in plan.get("parameters", []):
+        if "complex_shape" in spec:
+            dims = shape_of({"shape": spec["complex_shape"], "dtype": "f32"})
+            if (spec.get("dtype") != "f32" or spec["shape"] != [math.prod(dims), 2]
+                    or spec.get("requires_grad") is not False):
+                raise ValueError("complex model state must have packed FP32 storage without parameter gradients")
     return specs
 
 
