@@ -223,6 +223,14 @@ iterations. The 572-step plan used 135 native SM80 kernels. The build took
 build passed 15/15 A100 checks with sample points at, inside, and outside the
 clipping boundaries.
 
+The original rasterizer's PyTorch path also compiled for 128 depth-ordered
+Gaussians at the configured 256×320 resolution. Its alpha compositing uses an
+ordered native cumulative product. The 51-step adapter passed all six RGB and
+depth checks on a Modal A100-SXM4-80GB, with a maximum absolute error of
+`1.67e-6`. The build took 29.6 seconds and all 13 artifact hashes matched.
+A separate training build for two scan axes and repeated zero factors passed
+15/15 A100 checks.
+
 Explicit A100 launches also verified the original CUDA sources from cases 06,
 13 and 14. For case 06, the forward scan and backward gradients matched a
 float64 PyTorch recurrence and autograd reference on a 137-token sequence

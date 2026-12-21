@@ -353,6 +353,18 @@ class CPUReference:
                 result = xs[0].new_zeros(dims).index_add_(attrs["dim"], xs[1], xs[0])
             elif op == "scatter_add":
                 result = xs[2].scatter_add(attrs["dim"], xs[1], xs[0])
+            elif op == "cumprod":
+                result = xs[0].cumprod(attrs["dim"])
+            elif op == "cumprod_backward":
+                axis = attrs["dim"]
+                adjoint, values, prefix = [x.movedim(axis, -1) for x in xs]
+                gradient = torch.empty_like(values)
+                carry = torch.zeros_like(values[..., 0])
+                for i in reversed(range(values.shape[-1])):
+                    upstream = carry + adjoint[..., i]
+                    gradient[..., i] = upstream * prefix[..., i - 1] if i else upstream
+                    carry = upstream * values[..., i]
+                result = gradient.movedim(-1, axis)
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]

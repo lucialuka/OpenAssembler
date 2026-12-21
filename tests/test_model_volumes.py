@@ -182,6 +182,17 @@ def test_voxel_arithmetic_keeps_signed_int64_semantics():
         assert torch.equal(actual[name], expected)
 
 
+@pytest.mark.parametrize("axis", [0, -1])
+def test_cumprod_reverse_scan_preserves_gradients_at_zero_factors(axis):
+    class Product(torch.nn.Module):
+        def forward(self, x):
+            return torch.cumprod(x, axis)
+
+    sample = torch.tensor([[0., 2., 0., -3.], [-1., 0., 2., 4.], [-2., 3., 4., 0.]], requires_grad=True)
+    plan = check_graph(Product(), (sample,))
+    assert any(step["kernel"] == "cumprod_backward" for step in plan["backward"]["steps"])
+
+
 @pytest.mark.parametrize("aliases", [False, True])
 def test_index_accumulations_on_disjoint_fresh_rows(aliases):
     class Rows(torch.nn.Module):

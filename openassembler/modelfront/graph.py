@@ -558,7 +558,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.chunk: "chunk", torch.split: "split", torch.unbind: "unbind",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
-        torch.sum: "sum", torch.mean: "mean", torch.argmax: "argmax", torch.argmin: "argmin",
+        torch.sum: "sum", torch.mean: "mean", torch.cumprod: "cumprod", torch.argmax: "argmax", torch.argmin: "argmin",
         torch.gather: "gather", torch.scatter_add: "scatter_add",
         torch.index_select: "index_select", index_sum: "index_sum", index_sum_like: "index_sum",
         torch.cdist: "cdist", functional.normalize: "normalize", functional.one_hot: "one_hot",
@@ -603,7 +603,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                   torch.nn.ConvTranspose1d, torch.nn.ConvTranspose2d,
                   torch.nn.MultiheadAttention,
                   *((torch.nn.RMSNorm,) if hasattr(torch.nn, "RMSNorm") else ()))
-    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "floor", "bitwise_xor", "remainder", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
+    methods = {"sub", "div", "neg", "square", "sqrt", "rsqrt", "floor", "bitwise_xor", "remainder", "chunk", "split", "unbind", "norm", "relu", "sigmoid", "sum", "mean", "cumprod", "add", "mul", "view", "reshape", "flatten", "transpose", "t", "permute", "contiguous", "clone", "size", "dim", "matmul", "bmm", "softmax",
                "tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "pow", "clamp", "clip", "clamp_min", "clamp_max", "inverse",
                "unsqueeze", "squeeze", "view_as", "reshape_as", "expand", "expand_as",
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
@@ -2095,6 +2095,17 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             values[node] = lower_index_select(node, tensor(get(0, "input"), node), tensor(get(2, "index"), node),
                                              resolve(get(1, "dim")), wrap_negative=False)
             continue
+        if op == "cumprod":
+            x = tensor(node.args[0] if node.args else node.kwargs.get("input"), node)
+            require_f32(x, node)
+            dims = shape(node)
+            axis = resolve(node.args[1] if len(node.args) > 1 else node.kwargs.get("dim"))
+            dtype = resolve(node.kwargs.get("dtype"))
+            if (type(axis) is not int or not -len(dims) <= axis < len(dims)
+                    or dtype not in (None, torch.float32) or node.kwargs.get("out") is not None):
+                fail(node, "cumprod requires a fixed axis and FP32 output")
+            values[node] = emit("cumprod", [x], buffer(node.name, dims), {"dim": axis % len(dims)})
+            continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
         if out_dtype_meta == "i64" and op in ("one_hot", "sub", "add", "mul", "xor", "abs", "remainder", "clamp"):
@@ -3157,6 +3168,8 @@ def _differentiate(plan, trainable):
         elif op == "scatter_add":
             accumulate(args[0], emit("gather", [dy, args[1]], shapes[0], {"dim": attrs["dim"]}))
             accumulate(args[2], dy)
+        elif op == "cumprod":
+            accumulate(args[0], emit("cumprod_backward", [dy, args[0], out], shapes[0], attrs))
         elif op == "index_select":
             from .kernels_indexing import index_select_mask_shape
 
