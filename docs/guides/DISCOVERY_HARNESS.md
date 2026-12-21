@@ -532,6 +532,9 @@ matrix-log check on a Modal A100-SXM4-40GB. The largest absolute error was
 `5.49e-6` at the default tolerances. The build took 85.1 seconds end to end,
 including 35.7 seconds of native assembly and 5.0 seconds to transfer 9.8 MiB.
 All 220 published artifact hashes matched. No hosted discovery call was made.
+The repository-scope build also emitted both standalone CUDA entries and
+published 225 checksummed artifacts in 78.2 seconds. Verifying that saved bundle
+with `run --verify` passed all 15 model output checks again on the A100.
 
 ### Full build with static scans and runtime randomness
 
