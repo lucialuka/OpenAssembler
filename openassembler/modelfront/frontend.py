@@ -462,6 +462,14 @@ def _validate_model_contract(root, model: dict, *, example_batch=None, progress=
         raise ModelError('example batch input fields disagree with the model')
     if example_batch is not None and list(example_batch.arguments) != values.get('input_args', []):
         raise ModelError('example batch trailing arguments disagree with the model')
+    if 'input_sequences' in model:
+        groups = model['input_sequences']
+        if (not isinstance(groups, dict) or not groups or model.get('input_fields')
+                or not valid_names(sorted(groups))
+                or any(type(length) is not int or not 1 <= length <= 64 for length in groups.values())
+                or sum(groups.values()) > len(shapes)):
+            raise ModelError('model.input_sequences must map positional parameter names to fixed positive list lengths')
+        values['input_sequences'] = dict(sorted(groups.items()))
     if 'record_constants' in model:
         from .record_inputs import validate_record_constants
         try:

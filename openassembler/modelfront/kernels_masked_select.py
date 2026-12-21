@@ -6,6 +6,29 @@ import hashlib
 from .kernels import KernelSpec, canonical, shape_of
 
 MASK_LENGTH_MISMATCH = 3
+BRANCH_CONDITION_MISMATCH = 5
+
+
+def emit_boolean_guard(inputs, output, attrs):
+    expected = (attrs or {}).get("expected")
+    if (len(inputs) != 1 or shape_of(inputs[0], dtypes=("bool",)) != ()
+            or shape_of(output, dtypes=("bool",)) != () or type(expected) is not bool
+            or set(attrs) != {"expected"}):
+        raise ValueError("Boolean branch guard requires one scalar Boolean and one fixed condition")
+    name = "oa_model_" + hashlib.sha256(canonical(["boolean_guard", expected])).hexdigest()[:20]
+    ptx = f"""
+.visible .entry {name}(.param .u64 a0,.param .u64 output,.param .u64 status) {{
+.reg .u32 %r<4>; .reg .u64 %d<4>; .reg .pred %p;
+mov.u32 %r0,%tid.x; setp.ne.u32 %p,%r0,0; @%p bra done;
+ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[output];
+ld.global.u8 %r1,[%d0]; st.global.u8 [%d1],%r1;
+setp.eq.u32 %p,%r1,{int(expected)}; @%p bra done;
+ld.param.u64 %d2,[status]; mov.u32 %r2,{BRANCH_CONDITION_MISMATCH};
+atom.global.cas.b32 %r3,[%d2],0,%r2;
+done: ret;
+}}
+"""
+    return KernelSpec(name, "boolean_guard", ((),), (), {"expected": expected}, (1, 1, 1), 32, ptx)
 
 
 def emit_mask_kernel(op, inputs, output, attrs):
@@ -47,7 +70,7 @@ def emit_mask_kernel(op, inputs, output, attrs):
             "selp.u32 %r4,%r4,%r5,%p2; setp.lt.u32 %p3,%r3,%r4; @%p3 bra search;",
             "cvt.u64.u32 %d9,%r3; bra write;",
             "wrong_size: setp.eq.u32 %p4,%r2,0; @%p4 ld.param.u64 %d10,[status];",
-            f"mov.u32 %r10,{MASK_LENGTH_MISMATCH}; @%p4 st.global.u32 [%d10],%r10; mov.u64 %d9,0;",
+            f"mov.u32 %r10,{MASK_LENGTH_MISMATCH}; @%p4 atom.global.cas.b32 %r11,[%d10],0,%r10; mov.u64 %d9,0;",
         ]
     else:
         lines += [

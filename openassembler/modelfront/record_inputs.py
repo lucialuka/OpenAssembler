@@ -63,3 +63,49 @@ def bind_record(model, fields, method="forward", *, constants=None, arguments=()
                     self.record_constants[name] = torch.tensor(values, dtype=torch.float32, device="cpu")
 
     return Wrapped()
+
+
+class SequenceForward:
+    def forward(self, *values):
+        args = [list(values[start:stop]) if grouped else values[start]
+                for start, stop, grouped in self.bindings]
+        if self.method == "forward":
+            return self.inner(*args)
+        return getattr(self.inner, self.method)(*args)
+
+
+def bind_sequences(model, groups, tensor_count, method="forward"):
+    """Bind consecutive ABI tensors to fixed-length lists in a positional signature."""
+    import torch
+
+    params = list(inspect.signature(getattr(model, method)).parameters.values())
+    bindings, names, used = [], [], set()
+    start = 0
+    for param in params:
+        if param.kind not in (param.POSITIONAL_ONLY, param.POSITIONAL_OR_KEYWORD) or start == tensor_count:
+            if param.default is param.empty:
+                raise ValueError("tensor input lists require a fully bound positional model signature")
+            continue
+        grouped = param.name in groups
+        stop = start + groups.get(param.name, 1)
+        if stop > tensor_count:
+            raise ValueError("tensor input lists exceed the supplied tensors")
+        bindings.append((start, stop, grouped))
+        if grouped:
+            names.extend(f"{param.name}_{i}" for i in range(stop - start))
+            used.add(param.name)
+        else:
+            names.append(param.name)
+        start = stop
+    if start != tensor_count or used != groups.keys() or len(set(names)) != len(names):
+        raise ValueError("tensor input list names or lengths disagree with the model signature")
+
+    class Wrapped(SequenceForward, torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inner = model
+            self.method = method
+            self.input_names = tuple(names)
+            self.bindings = tuple(bindings)
+
+    return Wrapped()

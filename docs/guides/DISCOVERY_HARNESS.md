@@ -174,8 +174,8 @@ does not compile the surrounding Python application or validate training.
 
 | Cases | Current result |
 |---|---|
-| 06 | Estimated 2.92 billion parameters exceed the default 150 million CPU preflight limit |
-| 07 | Required per-example point lists and dynamic scatter |
+| 06 | The original constructor has 3.486 billion parameters. FP32 weights alone require 13.0 GiB. The artifact limit is 1,280 MiB, and the model still requires data-dependent expert routing. |
+| 07 | [Full BEV fusion inference with two point-cloud lengths](#full-bev-fusion-with-fixed-point-list-lengths) and separately compiled CUDA source |
 | 08 | [Verified primary forward and separate native source](#discovering-a-fixed-inference-profile) |
 | 09 | [Verified primary forward method and separate native source](#selecting-an-observed-forward-method) |
 | 10 | [Verified dataset-derived inference step and separate native source](#discovering-inputs-from-a-fixed-dataset) |
@@ -294,6 +294,27 @@ operation. In a separate synthetic A100 model with two `[1, 4099]` draws and a
 scalar draw, all 16 output checks passed across four calls against the eager
 CPU model supplied with the same reference samples. The largest absolute
 difference was `2.21e-6`. Saved-bundle replay also passed all 16 checks.
+
+### Full BEV fusion with fixed point-list lengths
+
+The unchanged case 07 `BEVFusionNet` compiled for two frames with six 256×704
+cameras each, point clouds of 32,768 and 17,933 points, and the fixture's six
+decoder layers. The forward uses `prev_bev=None`. Two synthetic example batches
+supplied different images and point values. The model configuration binds the
+two point tensors as one positional list.
+
+The device checks the two LiDAR branch conditions and the three selection
+counts. In both batches, the model selects 483,808 camera frustum samples,
+32,599 points from the first cloud, and 17,764 points from the second. Stable
+sorting and ordered accumulation map those features into the BEV grid.
+Ordinary repository scope also compiled the separate CUDA file.
+
+The 1,631-step plan used 532 native kernels. The package build took 179.8
+seconds, including 71.4 seconds of assembly and 43.5 seconds to transfer
+54.5 MiB. All 376 artifact hashes matched. Saved-bundle replay passed 15/15
+output checks on a Modal A100-SXM4-80GB with a maximum absolute error of
+`3.06e-5`. The explicit configuration resolved the contract locally with
+zero provider calls.
 
 ### Discovering a fixed inference profile
 
@@ -727,11 +748,10 @@ python -m openassembler compile testcases/07_bev_fusion_autonomous \
 ```
 
 The default build includes standalone repository kernels. `--model-only` skips that step and
-records the scope in `model.json` and `model-build-report.json`. Source packing is unchanged.
-Use a dedicated output directory per component. The compiler still lowers every operation in
-the selected graph, including required custom operators. There is no fallback to another
-GPU compiler. For case 07 the default build rejected a separate CUDA file after the camera
-graph had assembled. The scoped run verified only the camera graph.
+records the scope in `model.json` and `model-build-report.json`. Use a dedicated output
+directory per component. The compiler lowers every operation in the selected graph,
+including required custom operators. The earlier case 07 camera run measured that
+component in isolation.
 
 The static pass follows a single direct local helper such as `train(yaml.safe_load(f))`
 to the observed parent constructor. When input shapes are supplied, an observed dictionary

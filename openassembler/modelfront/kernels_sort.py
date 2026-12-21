@@ -1,4 +1,4 @@
-"""Stable FP32 index ordering with one reusable kernel for bitonic passes."""
+"""Stable index ordering with one reusable kernel for bitonic passes."""
 from __future__ import annotations
 
 import hashlib
@@ -23,7 +23,7 @@ def emit_argsort_pass(inputs, output, attrs):
     attrs = dict(attrs or {})
     if len(inputs) != 3 or set(attrs) != {"dim", "descending"} or type(attrs.get("descending")) is not bool:
         raise ValueError("invalid argsort pass contract")
-    keys = shape_of(inputs[0])
+    keys = shape_of(inputs[0], dtypes=("f32", "i64"))
     indices = shape_of(inputs[1], dtypes=("i64",))
     stage = shape_of(inputs[2], dtypes=("i64",))
     out = shape_of(output, dtypes=("i64",))
@@ -31,9 +31,20 @@ def emit_argsort_pass(inputs, output, attrs):
     if indices != (rows, padded) or out != indices or stage != (2,) or padded < 2:
         raise ValueError("argsort pass indices or stage shape disagree with its input axis")
     attrs["dim"] = dim
-    name = "oa_model_" + hashlib.sha256(canonical(["argsort_pass", keys, out, attrs])).hexdigest()[:20]
+    integer = inputs[0].get("dtype", "f32") == "i64"
+    signature = ["argsort_pass", keys, out, attrs]
+    if integer:
+        signature.append("i64")
+    name = "oa_model_" + hashlib.sha256(canonical(signature)).hexdigest()[:20]
     compare = "gt" if attrs["descending"] else "lt"
-    padding_key = "0fff800000" if attrs["descending"] else "0f7f800000"
+    if integer:
+        data_type, size = "s64", 8
+        first, second = "%d14", "%d15"
+        padding_key = "0x8000000000000000" if attrs["descending"] else "0x7fffffffffffffff"
+    else:
+        data_type, size = "f32", 4
+        first, second = "%f0", "%f1"
+        padding_key = "0fff800000" if attrs["descending"] else "0f7f800000"
     count = rows * padded
     lines = [
         f".visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 a2,.param .u64 output,.param .u64 status) {{",
@@ -55,11 +66,12 @@ def emit_argsort_pass(inputs, output, attrs):
         f"setp.lt.u64 %p0,%d8,{width}; setp.lt.u64 %p1,%d9,{width};",
         "cvt.u32.u64 %r11,%d8; cvt.u32.u64 %r12,%d9;",
         f"mad.lo.u32 %r11,%r11,{inner},%r10; mad.lo.u32 %r12,%r12,{inner},%r10;",
-        "mul.wide.u32 %d10,%r11,4; add.u64 %d10,%d0,%d10;",
-        "mul.wide.u32 %d11,%r12,4; add.u64 %d11,%d0,%d11;",
-        f"mov.f32 %f0,{padding_key}; mov.f32 %f1,{padding_key};",
-        "@%p0 ld.global.f32 %f0,[%d10]; @%p1 ld.global.f32 %f1,[%d11];",
-        f"setp.{compare}.f32 %p3,%f0,%f1; setp.eq.f32 %p4,%f0,%f1; setp.lt.u64 %p5,%d8,%d9;",
+        f"mul.wide.u32 %d10,%r11,{size}; add.u64 %d10,%d0,%d10;",
+        f"mul.wide.u32 %d11,%r12,{size}; add.u64 %d11,%d0,%d11;",
+        f"mov.{data_type} {first},{padding_key}; mov.{data_type} {second},{padding_key};",
+        f"@%p0 ld.global.{data_type} {first},[%d10]; @%p1 ld.global.{data_type} {second},[%d11];",
+        f"setp.{compare}.{data_type} %p3,{first},{second}; setp.eq.{data_type} %p4,{first},{second};",
+        "setp.lt.u64 %p5,%d8,%d9;",
         "and.pred %p4,%p4,%p5; or.pred %p3,%p3,%p4;",
         "and.b32 %r13,%r6,%r3; and.b32 %r14,%r6,%r4;",
         "setp.ne.u32 %p6,%r13,0; setp.ne.u32 %p7,%r14,0; xor.pred %p8,%p6,%p7;",

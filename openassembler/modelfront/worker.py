@@ -138,11 +138,14 @@ def _model(root: Path, config: dict):
         from .record_inputs import bind_record
         model = bind_record(model, config['input_fields'], method, constants=config.get('record_constants'),
                             arguments=config.get('input_args', ()))
+    elif config.get('input_sequences'):
+        from .record_inputs import bind_sequences
+        model = bind_sequences(model, config['input_sequences'], len(config['input_shapes']), method)
     return model.train(config['mode'] == 'training')
 
 
 def _capture_method(config):
-    return 'forward' if config.get('input_fields') else config.get('forward_method', 'forward')
+    return 'forward' if config.get('input_fields') or config.get('input_sequences') else config.get('forward_method', 'forward')
 
 
 def _custom_op_checks(plan: dict, runtime, config: dict) -> list:

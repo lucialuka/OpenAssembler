@@ -26,7 +26,7 @@ from contextlib import contextmanager
 
 from .kernels import build_bundle, canonical, emit_kernel, prepare, recipe_record, shape_of, tensor_recipes
 from .kernels_inverse import SINGULAR_MATRIX
-from .kernels_masked_select import MASK_LENGTH_MISMATCH
+from .kernels_masked_select import BRANCH_CONDITION_MISMATCH, MASK_LENGTH_MISMATCH
 from .kernels_svd import SVD_DID_NOT_CONVERGE
 from .kernels_mse import mse_partial_spec
 from .kernels_selected_backward import SHORTLIST_SGD_OPS, emit_shortlist_sgd
@@ -843,6 +843,8 @@ class Runtime:
                 raise ValueError("matrix inverse has a singular pivot (checked on the device)")
             if status == MASK_LENGTH_MISMATCH:
                 raise ValueError("Boolean selection length differs from the compiled example shape (checked on the device)")
+            if status == BRANCH_CONDITION_MISMATCH:
+                raise ValueError("Boolean branch condition differs from the compiled example (checked on the device)")
             if status == SVD_DID_NOT_CONVERGE:
                 raise ValueError("Jacobi SVD did not converge within the fixed sweep budget (checked on the device)")
             raise ValueError("gather index, index_select index, indexed accumulation destination, sort index or stage, "

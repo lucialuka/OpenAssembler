@@ -113,6 +113,7 @@ build_backend = "modal"
 | `input_shapes` | required (unless discovered or supplied in an example batch) | Exact positive shapes, at most $2^{28}$ elements per input |
 | `input_fields` | omitted for positional inputs | Sorted runtime tensor fields of one statically matched record argument. Named `batch.FIELD` arrays infer this order. |
 | `input_args` | none | Sorted names of trailing positional tensors after the record. The bundle orders these after `input_fields` and the compiler binds them in the original method's parameter order. Use `arg.NAME` arrays in named example batches. |
+| `input_sequences` | none | Map positional parameter names to fixed list lengths. For `input_sequences = { points = 2 }`, two consecutive tensors in `input_shapes` and positional example batches bind to the `points` list. Each tensor can have a different shape. |
 | `record_constants` | none | Additional record fields fixed by a contract with a pinned entrypoint and known shapes. A field can hold a signed 32-bit integer, a list of 1–256 finite FP32 values, or `{dtype = "i64", values = [...]}` with 1–65,536 int64 values. |
 | `input_dtypes` | `f32` each | `f32`, `i64`, `bool`, or `c64` for FP32 inference |
 | `input_ranges` | `[0, 1]` each | Half-open range `[lo, hi)` (`-2^31 <= lo < hi <= 2^31`) for synthetic `i64` inputs. `EmbeddingBag` offsets follow the bag's token-count contract. |
@@ -179,14 +180,14 @@ with a limit of $2^{28}$ elements per tensor.
 | Reductions & normalization | Static-axis FP32 `sum`/`mean` up to rank 8, `F.normalize` (FP32, p=2, rank 1–4, positive epsilon), full-tensor or one-axis Euclidean `torch.norm`/`Tensor.norm`/`torch.linalg.norm`/`torch.linalg.vector_norm` (FP32 rank 1–4, zero gradient at zero length), last-axis softmax and affine LayerNorm of any width, `RMSNorm`, `GroupNorm`, `InstanceNorm` with input statistics, and `BatchNorm1d/2d/3d` with running state in training and evaluation (module and functional forms). |
 | Products | FP32 `torch.cumprod` and `torch.prod` and their tensor methods on a fixed axis. The kernel multiplies in index order, and backward propagates through zero factors by a reverse recurrence. |
 | Pairwise distances | `torch.cdist` with p=2 on FP32 rank 2/3 tensors, including a broadcast batch dimension. The default uses matrix multiplication above 25 points in either input. Both explicit compute modes work. Matrix-based distance requires FP32 matrix math. Direct differences have a 2^28 element limit. |
-| Integer features | Broadcast int64 addition and subtraction with unit scale, multiplication and bitwise XOR. Int64 `abs`, remainder by a positive constant power of two, `clamp` with two fixed integer bounds, and device-checked `F.one_hot` with a fixed positive class count. Invalid labels fail verification. |
+| Integer features | Broadcast int64 addition, subtraction, multiplication, bitwise XOR, and signed comparisons. Int64 `abs`, remainder by a positive constant power of two, `clamp` with two fixed integer bounds, and device-checked `F.one_hot` with a fixed positive class count. `Tensor.int()` can narrow indices before converting them back with `long()`. |
 | Index reductions | `torch.argmax`, `torch.argmin`, and tensor methods on contiguous FP32 tensors (full tensor or static axis, `keepdim`), returning int64 indices (ties pick first index; first NaN wins). |
-| Index ordering | Finite FP32 `torch.argsort` and `Tensor.argsort` on a fixed axis of up to $2^{20}$ elements. Ascending and descending order return int64 indices and preserve the original order of ties. [PyTorch argsort contract](https://docs.pytorch.org/docs/stable/generated/torch.argsort.html) |
+| Index ordering | Finite FP32 or int64 `torch.argsort` and `Tensor.argsort` on a fixed axis of up to $2^{20}$ elements. Ascending and descending order return int64 indices and preserve the original order of ties. [PyTorch argsort contract](https://docs.pytorch.org/docs/stable/generated/torch.argsort.html) |
 | Shape, layout & padding | reshape/view/flatten/unsqueeze/squeeze/`view_as`, expand/`expand_as`/`broadcast_to`, permute/transpose (rank 2–5), matrix `t()` and `.T`, `cat`/`concat` (rank 1–5, `f32`/`i64`/`bool`), `torch.stack` (output rank up to 8), `repeat` (rank 1–5), `repeat_interleave`, static chunk/split and FP32 `unbind` (rank 1–5, up to 256 outputs), basic indexing/slicing (incl. `bool`/`i64` tensors/buffers), `F.pad` (constant mode, nonnegative, FP32 rank 1–5); `Dropout` (eval, `p=0`, `dropout = "eval"`, or training `dropout = "rng"` Philox-4x32-10 RNG). |
 | Embeddings | `Embedding` with int64 indices (device-checked; supports `torch.arange` positions and registered `i64` buffers); `EmbeddingBag` sum/mean with 1-D int64 indices and offsets, empty bags allowed (host-checked). |
 | Gather & index selection | `torch.gather`/`Tensor.gather` and `torch.index_select`/`Tensor.index_select` support `f32`, `i64`, and `bool` with deterministic index-order FP32 backward. Bracket indexing accepts a literal integer list or vector with negative positions, matching constant vectors on adjacent axes, or a constant mask over one complete axis. Includes fused `Linear` shortlists and [example-guarded first-axis masks](#example-guarded-boolean-selection) in inference. |
 | Indexed accumulation | FP32 `scatter_add` with int64 indices and a matching contribution shape, including repeated `scatter_add_` calls into fresh zero scratch with `allow_inplace = true`. The kernel accumulates each output in input order and checks the index bounds. Backward gathers the contribution gradients. |
-| Indexed accumulation | With `--allow-inplace`, a single positional `index_add_(dim, ids, source)` into fresh FP32 `torch.zeros` allocated in `forward`, or one per distinct fixed leading row of a fresh zero tensor. The index must be a nonnegative 1-D int64 vector. Every output accumulates duplicates in source order. |
+| Indexed accumulation | With `--allow-inplace`, a single positional `index_add_(dim, ids, source)` into fresh FP32 `torch.zeros` allocated in `forward`, or one per distinct fixed leading row of a fresh zero tensor. The index must be a nonnegative 1-D int64 vector. Large leading-axis sums use sorted key ranges while retaining each destination's original addition order. |
 | Indexed assignment | With `--allow-inplace`, write each slice along one fixed axis of a fresh FP32 `torch.zeros_like` tensor exactly once before its first read. Up to 256 assignments lower to a stack in index order. Fresh FP32 `torch.zeros` also accepts ordered rectangular tensor writes with fixed integer indices and unit-stride slices. A following scalar assignment fills its selected region. Tensor sources must match the selected slice shape and dtype. |
 | Diagonal embedding | `torch.diag_embed` with a fixed integer offset and two fixed axes. FP32 training extracts the diagonal for the input gradient. Complex64 inference embeds both components. |
 | Grid sampling | Finite FP32 `F.grid_sample` in bilinear mode with zero or border padding, NCHW or NCDHW input and either `align_corners` setting. Three spatial dimensions use trilinear weights. Border clipping gives zero coordinate gradient at and beyond each edge. |
@@ -204,13 +205,17 @@ parameter groups, and general AMP/autocast.
 
 ### Example-guarded Boolean selection
 
-For an inference graph that uses `x[mask]` with a one-dimensional Boolean mask over
-the complete first axis, supply explicit `--example-batch` archives. Every example must
-select the same positive number of rows at each occurrence. The compiler observes the
+For an inference graph that uses `x[mask]` with a Boolean mask covering complete
+leading axes, supply explicit `--example-batch` archives. Every example must
+select the same positive number of elements at each occurrence. The compiler observes the
 lengths during CPU capture and keeps the masks and selected rows as runtime values.
 The device recomputes each count and reports a shape error on synchronization if the
 length changes. Several arrays selected by the same mask can share one ordered index
 vector.
+
+Scalar Boolean branches such as `if bool(mask.any())` can use the same examples.
+All examples must take the same branch at each occurrence. Replay checks the condition
+on the device and reports a contract error if it selects a different branch.
 
 ### Verifying singular value decomposition
 
@@ -226,6 +231,10 @@ orders and input layouts are supported. The padding mask path uses dense
 tensors. The encoder can use `enable_nested_tensor=False` to select that path.
 An A100 check covered per-head attention masks and FP32 additive padding masks.
 [PyTorch TransformerEncoder documentation](https://docs.pytorch.org/docs/2.16/generated/torch.nn.TransformerEncoder.html)
+
+`nn.TransformerDecoder` and `nn.TransformerDecoderLayer` lower self-attention,
+cross-attention, feedforward layers, and normalization through the same native
+operator families.
 
 Each captured `torch.randn` site receives its own Philox counter stream.
 Native forward calls advance the invocation counter. The same bundle, model

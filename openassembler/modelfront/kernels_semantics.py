@@ -4,16 +4,16 @@ import math
 
 from .model_rng import NORMAL_OP, RNG_OPS
 
-INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_xor", "i64_remainder", "i64_abs", "i64_clamp", "one_hot"})
-SEMANTIC_OPS=INTEGER_OPS | RNG_OPS | frozenset({'broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
+INTEGER_OPS = frozenset({"i64_add", "i64_sub", "i64_mul", "i64_xor", "i64_remainder", "i64_abs", "i64_clamp", "i64_narrow", "one_hot"})
+SEMANTIC_OPS=INTEGER_OPS | RNG_OPS | frozenset({'i64_compare','broadcast_add','broadcast_mul','broadcast_to','sum_to','embedding','embedding_grad','broadcast_affine','broadcast_center_affine',
                        'masked_softmax','ce_rows','ce_grad','mean','ce_mean','inv_valid',
                        'grad_norm_sq','clip_grad_coef','clip_grad_scale',
                        'adam_m','adam_v','adam_update','adam_fused',
                        'sgd_buffer_init','sgd_buffer','sgd_update','adam_max'})
 AUX_DTYPES=('f32','i64','bool')
 # Checked indexing and guarded commits take a trailing ``status`` pointer.
-STATUS_OPS=frozenset({'one_hot','index_sum','scatter_add','embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked',
-                      'matrix_inverse','argsort_pass','masked_indices','jacobi_svd'})
+STATUS_OPS=frozenset({'one_hot','index_sum','index_sum_sorted','scatter_add','embedding','gather','linear_gather','index_select','ce_rows','state_commit_checked',
+                      'matrix_inverse','argsort_pass','masked_indices','jacobi_svd','boolean_guard'})
 
 
 def checked_index(lines,value,bound):
@@ -44,11 +44,14 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
     valid=False
     if op in ("i64_add", "i64_sub", "i64_mul", "i64_xor"):
         valid = types == ["i64", "i64"] and broadcast_shape(*shapes) == out and not attrs
+    elif op == "i64_compare":
+        valid = (types == ["i64", "i64"] and broadcast_shape(*shapes) == out and set(attrs) == {"relation"}
+                 and attrs["relation"] in ("lt", "le", "gt", "ge", "eq", "ne"))
     elif op == "i64_remainder":
         divisor = attrs.get("divisor")
         valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"divisor"}
                  and type(divisor) is int and 1 <= divisor < 2**63 and not divisor & (divisor - 1))
-    elif op == "i64_abs":
+    elif op in ("i64_abs", "i64_narrow"):
         valid = types == ["i64"] and shapes[0] == out and not attrs
     elif op == "i64_clamp":
         valid = (types == ["i64"] and shapes[0] == out and set(attrs) == {"min", "max"}
@@ -365,6 +368,9 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
             elif op == "i64_abs":
                 load(0, "%r2", "%d12", 8, "u64")
                 lines.append("setp.lt.s64 %p1,%d12,0; @%p1 sub.u64 %d12,0,%d12;")
+            elif op == "i64_narrow":
+                load(0, "%r2", "%d12", 8, "s64")
+                lines.append("cvt.s32.s64 %r4,%d12; cvt.s64.s32 %d12,%r4;")
             else:
                 for i, operand in enumerate(shapes):
                     index("%r2", out, operand, "%r3")
@@ -372,6 +378,12 @@ def emit_semantic_kernel(op,inputs,output,attrs=None):
                 instr = {"i64_mul": "mul.lo.u64", "i64_xor": "xor.b64"}.get(op, op[4:] + ".u64")
                 lines.append(f"{instr} %d12,%d12,%d13;")
             lines += ["mul.wide.u32 %d10,%r2,8; add.u64 %d11,%d4,%d10; st.global.u64 [%d11],%d12;"]
+        elif op == "i64_compare":
+            for i, operand in enumerate(shapes):
+                index("%r2", out, operand, "%r3")
+                load(i, "%r3", f"%d{12+i}", 8, "s64")
+            lines += [f"setp.{attrs['relation']}.s64 %p1,%d12,%d13;",
+                      "selp.f32 %f0,0f3f800000,0f00000000,%p1;"]
         elif op=='broadcast_to':
             index('%r2',out,shapes[0],'%r3')
             if out_dtype=='f32':load(0,'%r3','%f0')

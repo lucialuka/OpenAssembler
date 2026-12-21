@@ -17,7 +17,7 @@ from pathlib import Path
 from .fx_scratch import (
     capture_scratch, collect_scratch_writes, index_sum, index_sum_like, scratch_zeros, slice_replace, stack_slice_writes,
 )
-from .fx_modules import encoder_forward, encoder_layer_forward, gru_cell_forward
+from .fx_modules import decoder_forward, decoder_layer_forward, encoder_forward, encoder_layer_forward, gru_cell_forward
 from .model_rng import NORMAL_OP, capture_normal, shape_propagation_normal
 from .spectral import ComplexValue, transform
 from .precision import BF16_MATH, MATRIX_OPERANDS, MODEL_MATH_MODES, TF32X3_MATH
@@ -160,11 +160,13 @@ def _build_concrete_args(method, num_inputs):
     return concrete or None
 
 
-def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False, mask_lengths=None):
+def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=False, shape_profile=None):
     from openassembler.ops import CustomOp
 
     module_forwards = {torch.nn.TransformerEncoder: encoder_forward,
                        torch.nn.TransformerEncoderLayer: encoder_layer_forward,
+                       torch.nn.TransformerDecoder: decoder_forward,
+                       torch.nn.TransformerDecoderLayer: decoder_layer_forward,
                        torch.nn.GRUCell: gru_cell_forward}
 
     class _OAMetaProxy(torch.fx.Proxy):
@@ -240,7 +242,7 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
             self.record_stack_traces = True
             self.proxy_buffer_attributes = True
             self.scratch_results = {}
-            self.saw_dynamic_mask = False
+            self.needs_shape_profile = False
             self._example_inputs = example_inputs
             self._state = None if root_module.training else {
                 **dict(root_module.named_parameters(remove_duplicate=False)),
@@ -296,7 +298,7 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
             return value
 
         def create_args_for_root(self, root_fn, is_module, concrete_args=None):
-            from .record_inputs import RecordForward
+            from .record_inputs import RecordForward, SequenceForward
             if is_module and self.traced_func_name == "forward":
                 root_fn = module_forwards.get(type(self.root), root_fn)
             if is_module and isinstance(self.root, RecordForward):
@@ -305,6 +307,12 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                 if concrete_args or len(fields) + len(arguments) != len(self._example_inputs):
                     raise ModelGraphError("record input count does not match the example batch")
                 names = [*("batch_" + name for name in fields), *("arg_" + name for name in arguments)]
+                inputs = [self.create_proxy("placeholder", name, (), {}) for name in names]
+                return root_fn, [self.root, *inputs]
+            if is_module and isinstance(self.root, SequenceForward):
+                names = self.root.input_names
+                if concrete_args or len(names) != len(self._example_inputs):
+                    raise ModelGraphError("tensor input list count does not match the example batch")
                 inputs = [self.create_proxy("placeholder", name, (), {}) for name in names]
                 return root_fn, [self.root, *inputs]
             return super().create_args_for_root(root_fn, is_module, concrete_args)
@@ -355,24 +363,44 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                     return torch.empty(obj.shape, dtype=obj.dtype, device="meta")
             return obj
 
+        def to_bool(self, obj):
+            meta = obj._oa_meta if isinstance(obj, _OAMetaProxy) else None
+            if isinstance(meta, torch.Tensor) and meta.dtype == torch.bool and meta.ndim == 0:
+                self.needs_shape_profile = True
+                if shape_profile is not None:
+                    from .fx_shapes import guard_boolean, operation_location
+
+                    try:
+                        expected = shape_profile.branch_value(operation_location())
+                    except ValueError as error:
+                        raise ModelGraphError(_node_error(obj.node, str(error))) from None
+                    self.create_proxy("call_function", guard_boolean, (obj, expected), {})
+                    return expected
+            return super().to_bool(obj)
+
         def create_proxy(self, kind, target, args, kwargs, name=None, type_expr=None, proxy_factory_fn=None):
+            if kind == "call_method" and target == "__getitem__":
+                kind, target = "call_function", operator.getitem
+            if (kind == "call_function" and target is operator.getitem
+                    and isinstance(args[1], tuple) and len(args[1]) == 1 and isinstance(args[1][0], _OAMetaProxy)):
+                args = args[0], args[1][0]
             proxy = super().create_proxy(kind, target, args, kwargs, name=name, type_expr=type_expr, proxy_factory_fn=proxy_factory_fn)
             if kind == "call_function" and target is operator.getitem and isinstance(args[1], _OAMetaProxy):
                 mask = args[1]._oa_meta
-                if isinstance(mask, torch.Tensor) and mask.dtype == torch.bool and mask.ndim == 1:
-                    self.saw_dynamic_mask = True
-                    if mask_lengths is not None:
-                        from .fx_shapes import mask_location
+                if isinstance(mask, torch.Tensor) and mask.dtype == torch.bool and mask.ndim > 0:
+                    self.needs_shape_profile = True
+                    if shape_profile is not None:
+                        from .fx_shapes import operation_location
 
                         source = self._unwrap_meta(args[0])
-                        if not isinstance(source, torch.Tensor) or not source.ndim or source.shape[0] != mask.shape[0]:
-                            raise ModelGraphError("Boolean selection needs a mask for the complete first axis")
+                        if not isinstance(source, torch.Tensor) or source.shape[:mask.ndim] != mask.shape:
+                            raise ModelGraphError("Boolean selection needs a mask for complete leading axes")
                         try:
-                            length = mask_lengths.select(mask_location(), source.shape)
+                            length = shape_profile.selection_length(operation_location(), source.shape, mask.shape)
                         except ValueError as error:
                             raise ModelGraphError(_node_error(proxy.node, str(error))) from None
                         proxy.node.meta["oa_mask_length"] = length
-                        proxy._oa_meta = torch.empty((length, *source.shape[1:]), dtype=source.dtype, device="meta")
+                        proxy._oa_meta = torch.empty((length, *source.shape[mask.ndim:]), dtype=source.dtype, device="meta")
                         return proxy
             meta = None
             try:
@@ -409,6 +437,13 @@ def _make_oa_tracer(torch, example_inputs, root_module, *, cpu_device_branches=F
                 elif kind == "call_method":
                     ma = self._unwrap_meta(args)
                     mk = self._unwrap_meta(kwargs)
+                    if target == "to":
+                        device = mk.get("device", ma[1] if len(ma) > 1 else None)
+                        if isinstance(device, (str, torch.device)) and str(device) == "cpu":
+                            if "device" in mk:
+                                mk["device"] = torch.device("meta")
+                            else:
+                                ma = (ma[0], torch.device("meta"), *ma[2:])
                     with torch.no_grad():
                         res = getattr(ma[0], target)(*ma[1:], **mk)
                     if isinstance(res, torch.Tensor) or (isinstance(res, (tuple, list)) and any(isinstance(r, torch.Tensor) for r in res)):
@@ -542,24 +577,24 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         finally:
             torch.autograd.Function.apply = raw_apply if original_apply is None else classmethod(original_apply)
 
-    can_observe_masks = not model.training and mask_examples is not None
+    can_profile = not model.training and mask_examples is not None
     try:
         # Never execute shape propagation against the caller's mutable state.
         tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches)
         try:
             traced = trace_module(tracer, captured)
         except Exception:
-            if not (can_observe_masks and tracer.saw_dynamic_mask):
+            if not (can_profile and tracer.needs_shape_profile):
                 raise
-        if can_observe_masks and tracer.saw_dynamic_mask:
+        if can_profile and tracer.needs_shape_profile:
             from itertools import chain
-            from .fx_shapes import observe_mask_lengths
+            from .fx_shapes import observe_example_shapes
 
-            profile = observe_mask_lengths(torch, model, forward_method, chain((example_inputs,), mask_examples))
+            profile = observe_example_shapes(torch, model, forward_method, chain((example_inputs,), mask_examples))
             captured = copy.deepcopy(model)
             autograd_functions.clear()
             tracer = _make_oa_tracer(torch, example_inputs, captured, cpu_device_branches=cpu_device_branches,
-                                     mask_lengths=profile)
+                                     shape_profile=profile)
             traced = trace_module(tracer, captured)
     except Exception as exc:
         import traceback
@@ -586,6 +621,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                     continue
             raise ModelGraphError(f"{node.name}: capture requires finite FP32 values outside direct additive SDPA masks")
     slice_writes = collect_scratch_writes(torch, traced.graph, allow_inplace)
+    from .fx_shapes import guard_boolean
+
     function_ops = {
         operator.add: "add", torch.add: "add", operator.mul: "mul", torch.mul: "mul",
         operator.iadd: "add", operator.isub: "sub", operator.imul: "mul", operator.itruediv: "divide",
@@ -596,7 +633,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         torch.chunk: "chunk", torch.split: "split", torch.unbind: "unbind",
         torch.relu: "relu", functional.relu: "relu", functional.linear: "linear",
         torch.sigmoid: "sigmoid", functional.sigmoid: "sigmoid",
-        torch.sum: "sum", torch.mean: "mean", torch.prod: "prod", torch.cumprod: "cumprod",
+        torch.sum: "sum", torch.mean: "mean", torch.prod: "prod", torch.cumprod: "cumprod", torch.any: "any",
+        guard_boolean: "boolean_guard",
         torch.argmax: "argmax", torch.argmin: "argmin",
         torch.argsort: "argsort",
         torch.gather: "gather", torch.scatter_add: "scatter_add",
@@ -649,7 +687,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                "lt", "le", "gt", "ge", "eq", "ne", "masked_fill", "where", "logical_not", "logical_and",
                "logical_or", "sin", "cos", "float", "long", "bool", "to", "type_as",
                "tril", "triu", "diag_embed", "repeat", "repeat_interleave", "gather", "scatter_add",
-               "index_select", "argsort", "argmax", "argmin", "prod", "conj"}
+               "index_select", "argsort", "argmax", "argmin", "prod", "conj", "any", "int", "detach"}
     real_fft = {torch.fft.rfftn: (False, None), torch.fft.irfftn: (True, None),
                 torch.fft.rfft2: (False, (-2, -1)), torch.fft.irfft2: (True, (-2, -1))}
     spectral_functions = set(real_fft) | {torch.view_as_real, torch.view_as_complex, torch.complex, torch.linalg.svd,
@@ -713,6 +751,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         plan["inference_scalar_reads"] = {node.name: value for node, value in tracer._scalar_reads.items()}
     values, constants, aliases = {}, {}, {}
     mask_indices = {}
+    sort_orders, sorted_indices = {}, set()
     owned_buffers = dict(model.named_buffers(remove_duplicate=False))
     state_versions = {}
     trainable = set()
@@ -723,11 +762,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     def fail(node, reason):
         raise ModelGraphError(_node_error(node, f"{reason}; native model node {node.format_node()}"))
 
-    def shape(node, *, complex_ok=False):
+    def shape(node, *, complex_ok=False, int32_ok=False):
         meta = node.meta.get("tensor_meta")
         dtypes = (torch.float32, torch.int64, torch.bool)
         if complex_ok:
             dtypes += (torch.complex64,)
+        if int32_ok:
+            dtypes += (torch.int32,)
         if meta is None or not hasattr(meta, "shape") or meta.dtype not in dtypes:
             fail(node, "expected one tensor value with a supported dtype")
         result = list(meta.shape)
@@ -816,7 +857,16 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 fail(node, f"captured constant {target!r} is not owned by the input model")
             if complex_inference and constant.dtype == torch.complex64:
                 constant = torch.view_as_real(constant.resolve_conj()).reshape(-1, 2)
-            return _register_constant(constant, CONSTANT_PREFIX + target, node)
+            key = CONSTANT_PREFIX + target
+            if constant.numel() > MAX_CONSTANT_ELEMENTS and any(stride == 0 for stride in constant.stride()):
+                if key not in aliases:
+                    compact = constant[tuple(slice(0, 1) if stride == 0 else slice(None)
+                                             for stride in constant.stride())]
+                    base = _register_constant(compact, key + ":base", node)
+                    aliases[key] = emit("broadcast_to", [base],
+                                        fresh("expanded_constant", constant.shape, plan["buffers"][base]["dtype"]))
+                return aliases[key]
+            return _register_constant(constant, key, node)
         is_param = isinstance(tensor, torch.nn.Parameter)
         allowed = (torch.float32,) if is_param else (torch.float32, torch.int64, torch.bool)
         if complex_inference:
@@ -855,6 +905,16 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if not isinstance(value, str) or value not in plan["buffers"]:
             fail(node, "expected a captured tensor operand")
         return value
+
+    def integer_operand(arg, node):
+        value = resolve(arg)
+        if type(value) is int and -(1 << 63) <= value < 1 << 63:
+            return _register_constant(torch.tensor(value, dtype=torch.int64),
+                                      CONSTANT_PREFIX + f"int_{value}", node)
+        name = tensor(arg, node)
+        if plan["buffers"][name]["dtype"] != "i64":
+            fail(node, "integer operation requires int64 tensors or fixed integer scalars")
+        return name
 
     def scalar(value, node):
         value = resolve(value)
@@ -915,6 +975,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
         if value is None:
             return {"const": None}
         if isinstance(value, torch.fx.Node):
+            if getattr(value.meta.get("tensor_meta"), "dtype", None) == torch.int32:
+                fail(value, "int32 intermediates must be converted to a supported output dtype")
             resolved = resolve(value)
             if resolved is None:
                 return {"const": None}
@@ -970,8 +1032,13 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
     def lower_mask(op, node, dims, name):
         get = lambda index, key: node.args[index] if len(node.args) > index else node.kwargs.get(key)  # noqa: E731
         if op in ("lt", "le", "gt", "ge", "eq", "ne"):
-            emit(op, [as_operand(get(0, "input"), dims, "compare_left", node),
-                      as_operand(get(1, "other"), dims, "compare_right", node)], name)
+            lhs, rhs = get(0, "input"), get(1, "other")
+            if any(isinstance(value, str) and plan["buffers"].get(value, {}).get("dtype") == "i64"
+                   for value in (resolve(lhs), resolve(rhs))):
+                emit("i64_compare", [integer_operand(lhs, node), integer_operand(rhs, node)], name, {"relation": op})
+            else:
+                emit(op, [as_operand(lhs, dims, "compare_left", node),
+                          as_operand(rhs, dims, "compare_right", node)], name)
         elif op == "where":
             if node.op == "call_method":                 # x.where(condition, other)
                 condition, chosen, other = get(0, "condition"), node.args[0], get(1, "other")
@@ -1452,11 +1519,44 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             return any(_has_tensor_ref(v) for v in obj.values())
         return False
 
+    def sort_indices(node, keys, dim, descending, name):
+        from .kernels_sort import sort_geometry
+
+        dims = plan["buffers"][keys]["shape"]
+        try:
+            axis, width, padded, rows, _ = sort_geometry(dims, dim)
+        except ValueError as error:
+            fail(node, str(error))
+        if padded > MAX_CONSTANT_ELEMENTS:
+            fail(node, "argsort axis exceeds the index seed size limit")
+        seed = _register_constant(torch.arange(padded, dtype=torch.int64),
+                                  CONSTANT_PREFIX + f"argsort_seed_{padded}", node)
+        index_shape = [rows, padded]
+        order = fresh("sort_seed", index_shape, "i64")
+        if rows == 1:
+            view([seed], order)
+        else:
+            emit("broadcast_to", [seed], order)
+        attrs = {"dim": axis, "descending": descending}
+        for level in range(1, padded.bit_length()):
+            span = 1 << level
+            for shift in reversed(range(level)):
+                stride = 1 << shift
+                stage = _register_constant(torch.tensor([span, stride], dtype=torch.int64),
+                                           CONSTANT_PREFIX + f"argsort_stage_{span}_{stride}", node)
+                order = emit("argsort_pass", [keys, order, stage], fresh("sort_indices", index_shape, "i64"), attrs)
+        if axis == len(dims) - 1 and padded == width:
+            view([order], name)
+        else:
+            emit("argsort_layout", [order], name, {"dim": axis})
+        sort_orders[name] = keys, axis, descending
+        return name
+
     def lower_index_select(node, source, index, axis, *, wrap_negative):
         from .kernels_indexing import index_select_axis
 
         src, ids = plan["buffers"][source], plan["buffers"][index]
-        if wrap_negative and ids["dtype"] == "bool" and index in plan.get("constants", {}):
+        if wrap_negative and ids["dtype"] == "bool" and len(ids["shape"]) == 1 and index in plan.get("constants", {}):
             import base64
 
             if not 0 <= axis < len(src["shape"]) or ids["shape"] != [src["shape"][axis]]:
@@ -1470,14 +1570,23 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             ids, wrap_negative = plan["buffers"][index], False
         elif wrap_negative and "oa_mask_length" in node.meta:
             length = node.meta["oa_mask_length"]
-            if (axis != 0 or ids["shape"] != src["shape"][:1] or shape(node)[0] != length
+            prefix_shape = ids["shape"]
+            rank = len(prefix_shape)
+            size = math.prod(prefix_shape)
+            if (axis != 0 or prefix_shape != src["shape"][:rank] or shape(node)[0] != length
                     or ids["dtype"] not in ("bool", "f32")):
                 fail(node, "Boolean selection shape differs from its example profile")
+            if rank > 1:
+                flat_shape = [size, *src["shape"][rank:]]
+                source = view([source], fresh("flattened_selection", flat_shape, src["dtype"]))
+                src = plan["buffers"][source]
             key = index, length
             if key not in mask_indices:
-                dims = ids["shape"]
+                dims = [size]
                 mask = (index if ids["dtype"] == "bool" else
-                        emit("cast", [index], fresh("normalized_mask", dims, "bool")))
+                        emit("cast", [index], fresh("normalized_mask", prefix_shape, "bool")))
+                if rank > 1:
+                    mask = view([mask], fresh("flattened_mask", dims, "bool"))
                 prefix = emit("cast", [mask], fresh("mask_counts", dims, "i64"))
                 stride = 1
                 while stride < dims[0]:
@@ -1493,7 +1602,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             axis = index_select_axis(src["shape"], ids["shape"], axis)
         except ValueError as exc:
             fail(node, str(exc))
-        dims = shape(node)
+        dims = shape(node, int32_ok=True)
         expected = [*src["shape"][:axis], *ids["shape"], *src["shape"][axis + 1:]]
         if dims != expected:
             fail(node, "index_select output shape differs from shape propagation")
@@ -1502,8 +1611,11 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             domain = {"name": index, "lower": -width if wrap_negative else 0, "upper": width}
             if domain not in plan.setdefault("index_domains", []):
                 plan["index_domains"].append(domain)
-        return emit("index_select", [source, index], buffer(node.name, dims, dtype=src["dtype"]),
-                    {"dim": axis, "wrap_negative": wrap_negative})
+        result = emit("index_select", [source, index], buffer(node.name, dims, dtype=src["dtype"]),
+                      {"dim": axis, "wrap_negative": wrap_negative})
+        if src["dtype"] == "i64" and len(src["shape"]) == 1 and sort_orders.get(index) == (source, 0, False):
+            sorted_indices.add(result)
+        return result
 
     def lower_static_index_pair(node, source, row_ids, col_ids, axis):
         import base64
@@ -2257,11 +2369,22 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 fail(node, str(error))
             if plan["buffers"][messages]["shape"] != [*dims[:axis], *ids["shape"], *dims[axis + 1:]]:
                 fail(node, "indexed accumulation source shape mismatch")
-            if index in {v["name"] for v in plan["inputs"]}:
+            external = index in {v["name"] for v in plan["inputs"]}
+            if external:
                 domain = {"name": index, "lower": 0, "upper": dims[axis]}
                 if domain not in plan.setdefault("index_domains", []):
                     plan["index_domains"].append(domain)
-            values[node] = emit("index_sum", [messages, index], buffer(node.name, dims), {"dim": axis})
+            kernel = "index_sum"
+            if (not external and axis == 0 and len(dims) == 2 and dims[0] * ids["shape"][0] >= 1 << 20
+                    and ids["shape"][0] <= MAX_CONSTANT_ELEMENTS):
+                if index not in sorted_indices:
+                    order = sort_indices(node, index, 0, False, fresh("index_sum_order", ids["shape"], "i64"))
+                    attrs = {"dim": 0, "wrap_negative": False}
+                    index = emit("index_select", [index, order], fresh("ordered_ids", ids["shape"], "i64"), attrs)
+                    messages = emit("index_select", [messages, order],
+                                    fresh("ordered_messages", plan["buffers"][messages]["shape"]), attrs)
+                kernel = "index_sum_sorted"
+            values[node] = emit(kernel, [messages, index], buffer(node.name, dims), {"dim": axis})
             continue
         if op == "scatter_add":
             from .kernels_indexing import gather_axis
@@ -2309,44 +2432,52 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
                 terminal = select_slice(scan, tuple(-1 if i == axis else slice(None) for i in range(len(dims))))
                 values[node] = view([terminal], buffer(node.name, shape(node)))
             continue
+        if op == "any":
+            arg = node.args[0] if node.args else node.kwargs.get("input")
+            if set(node.kwargs) - {"input", "dim", "keepdim", "out"} or node.kwargs.get("out") is not None:
+                fail(node, "any requires static dimensions and no out= mutation")
+            name = tensor(arg, node)
+            before = plan["buffers"][name]
+            dims = shape(node)
+            _, kept = reduction_geometry(node, before["shape"], dims)
+            mask = (name if before["dtype"] == "bool" else
+                    emit("cast", [name], fresh("any_mask", before["shape"], "bool")))
+            truth = emit("from_bool", [mask], fresh("any_truth", before["shape"]))
+            count = emit("sum_to", [truth], fresh("any_count", kept))
+            if kept != dims:
+                count = view([count], fresh("any_result", dims))
+            values[node] = emit("cast", [count], buffer(node.name, dims, "bool"))
+            continue
+        if op == "boolean_guard":
+            name = tensor(node.args[0], node)
+            expected = resolve(node.args[1])
+            if shape(node) or plan["buffers"][name]["dtype"] != "bool" or type(expected) is not bool:
+                fail(node, "a Boolean branch guard requires a scalar mask and an observed truth value")
+            values[node] = emit("boolean_guard", [name], buffer(node.name, [], "bool"), {"expected": expected})
+            continue
+        if op == "int":
+            x = tensor(node.args[0], node)
+            if len(node.args) != 1 or node.kwargs:
+                fail(node, "Tensor.int requires the default memory format")
+            kernel = "i64_narrow" if plan["buffers"][x]["dtype"] == "i64" else "cast"
+            values[node] = emit(kernel, [x], buffer(node.name, shape(node, int32_ok=True), "i64"))
+            continue
+        if op == "detach":
+            x = tensor(node.args[0], node)
+            spec = plan["buffers"][x]
+            values[node] = emit("detach", [x], buffer(node.name, spec["shape"], spec["dtype"]))
+            continue
         if op == "argsort":
-            from .kernels_sort import sort_geometry
-
             get = lambda i, key, default=None: node.args[i] if i < len(node.args) else node.kwargs.get(key, default)
             keys = tensor(get(0, "input"), node)
-            require_f32(keys, node)
+            if plan["buffers"][keys]["dtype"] not in ("f32", "i64"):
+                fail(node, "argsort requires FP32 or int64 keys")
             dims = plan["buffers"][keys]["shape"]
             descending, stable = resolve(get(2, "descending", False)), resolve(get(3, "stable", False))
             if type(descending) is not bool or type(stable) is not bool or node.kwargs.get("out") is not None:
                 fail(node, "argsort requires fixed Boolean options and an implicit output")
-            try:
-                axis, width, padded, rows, _ = sort_geometry(dims, resolve(get(1, "dim", -1)))
-            except ValueError as error:
-                fail(node, str(error))
-            if padded > MAX_CONSTANT_ELEMENTS:
-                fail(node, "argsort axis exceeds the index seed size limit")
-            seed = _register_constant(torch.arange(padded, dtype=torch.int64),
-                                      CONSTANT_PREFIX + f"argsort_seed_{padded}", node)
-            index_shape = [rows, padded]
-            order = fresh("sort_seed", index_shape, "i64")
-            if rows == 1:
-                view([seed], order)
-            else:
-                emit("broadcast_to", [seed], order)
-            attrs = {"dim": axis, "descending": descending}
-            for level in range(1, padded.bit_length()):
-                span = 1 << level
-                for shift in reversed(range(level)):
-                    stride = 1 << shift
-                    stage = _register_constant(torch.tensor([span, stride], dtype=torch.int64),
-                                               CONSTANT_PREFIX + f"argsort_stage_{span}_{stride}", node)
-                    order = emit("argsort_pass", [keys, order, stage], fresh("sort_indices", index_shape, "i64"), attrs)
             name = buffer(node.name, dims, "i64")
-            if axis == len(dims) - 1 and padded == width:
-                view([order], name)
-            else:
-                emit("argsort_layout", [order], name, {"dim": axis})
-            values[node] = name
+            values[node] = sort_indices(node, keys, resolve(get(1, "dim", -1)), descending, name)
             continue
         dims = shape(node)
         out_dtype_meta = {torch.float32: "f32", torch.int64: "i64", torch.bool: "bool"}[node.meta["tensor_meta"].dtype]
@@ -2354,15 +2485,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             get = lambda i, k, default=None: node.args[i] if len(node.args) > i else node.kwargs.get(k, default)
             if node.kwargs.get("out") is not None or node.kwargs.get("alpha", 1) != 1:
                 fail(node, "integer operations require default alpha without out= mutation")
-            def integer_operand(arg):
-                v = resolve(arg)
-                if type(v) is int and -(1 << 63) <= v < 1 << 63:
-                    return _register_constant(torch.tensor(v, dtype=torch.int64), CONSTANT_PREFIX + f"int_{v}", node)
-                value = tensor(arg, node)
-                if plan["buffers"][value]["dtype"] != "i64":
-                    fail(node, "integer arithmetic requires int64 tensors or fixed integer scalars")
-                return value
-            x = integer_operand(get(0, "input"))
+            x = integer_operand(get(0, "input"), node)
             name = buffer(node.name, dims, "i64")
             if op == "one_hot":
                 classes = resolve(get(1, "num_classes"))
@@ -2386,7 +2509,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             elif op == "abs":
                 emit("i64_abs", [x], name)
             else:
-                emit("i64_" + op, [x, integer_operand(get(1, "other"))], name)
+                emit("i64_" + op, [x, integer_operand(get(1, "other"), node)], name)
             values[node] = name
             continue
         if op in ("to", "float", "long", "bool", "type_as", "gather", "argmax", "argmin"):
@@ -3162,6 +3285,8 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
             if in_dtype == out_dtype_meta:
                 emit("copy", [x], name)
                 plan["steps"][-1]["view"] = True
+                if x in sorted_indices:
+                    sorted_indices.add(name)
             else:
                 emit("cast", [x], name)
         else:
@@ -3216,7 +3341,7 @@ def capture_model(model, example_inputs, *, math_mode="fp32", source_root=None,
 
 _MASK_OPS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "where", "masked_fill", "logical_not", "logical_and",
                        "logical_or", "sin", "cos", "zeros_like", "ones_like", "full_like"})
-_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "logical_not", "from_bool", "cast",
+_NO_GRADIENT = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "i64_compare", "i64_narrow", "logical_not", "from_bool", "cast", "detach",
                           "batch_norm_running"})
 
 UNARY_LOWERINGS = frozenset({"tanh", "exp", "log", "log1p", "log10", "cosh", "sinh", "acosh", "abs", "floor", "pow", "clamp", "clamp_min", "clamp_max", "hardtanh",
@@ -3362,7 +3487,7 @@ def _differentiate(plan, trainable):
             from .kernels_indexing import gather_backward_policy
             policy = gather_backward_policy(shapes[0], shapes[1], attrs["dim"])
             accumulate(args[0], emit("gather_backward", [dy, args[1]], shapes[0], {**attrs, **policy}))
-        elif op == "index_sum":
+        elif op in ("index_sum", "index_sum_sorted"):
             accumulate(args[0], emit("index_select", [dy, args[1]], shapes[0],
                                      {"dim": attrs["dim"], "wrap_negative": False}))
         elif op == "scatter_add":

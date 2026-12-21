@@ -26,6 +26,17 @@ def test_checked_device_sum_duplicate_and_invalid_indices():
             emit_kernel("index_sum", inputs, {"shape": [3, 2]}, {"dim": 0, **flags})
 
 
+def test_sorted_index_sum_retains_addition_order_and_checks_the_tail():
+    inputs = [{"shape": [5, 2]}, {"shape": [5], "dtype": "i64"}]
+    kernel = emit_kernel("index_sum_sorted", inputs, {"shape": [3, 2]}, {"dim": 0})
+    vals = struct.pack("<10f", 1e20, 1, -1e20, 2, 3, 4, 5, 6, 7, 8)
+    data, status = _emulate(kernel, [vals, struct.pack("<5q", 0, 0, 0, 2, 2)], 24, status=True)
+    assert status == 0 and struct.unpack("<6f", data) == (3, 7, 0, 0, 12, 14)
+    for bad in ([-1, 0, 0, 2, 2], [0, 1, 2, 2, 1], [0, 0, 0, 2, 1 << 32]):
+        _, status = _emulate(kernel, [vals, struct.pack("<5q", *bad)], 24, status=True)
+        assert status == 1
+
+
 def test_ordered_scatter_add_preserves_base_and_checks_indices():
     base = {"shape": [3, 4]}
     kernel = emit_kernel("scatter_add", [{"shape": [2, 3]}, {"shape": [2, 3], "dtype": "i64"}, base],

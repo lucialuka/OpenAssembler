@@ -8,7 +8,7 @@ from .kernels import KernelSpec, canonical, shape_of
 from .kernels_semantics import AUX_DTYPES, checked_index
 
 
-INDEXING_OPS = frozenset({"index_sum", "scatter_add", "gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
+INDEXING_OPS = frozenset({"index_sum", "index_sum_sorted", "scatter_add", "gather", "gather_backward", "index_select", "index_select_backward", "index_select_mask",
                           "shortlist_grad"})
 _STORAGE = {"f32": (4, "f32", "%f0"), "i64": (8, "u64", "%d5"), "bool": (1, "u8", "%r9")}
 COLUMN_TILES = (8, 16, 32)
@@ -405,8 +405,56 @@ def _gather_backward_columns(name, indices, source, attrs):
                       (math.prod(source[:axis]) * groups, 1, 1), 128, "\n".join(lines) + "\n")
 
 
+def _emit_sorted_index_sum(inputs, output, attrs):
+    if len(inputs) != 2 or attrs != {"dim": 0}:
+        raise ValueError("sorted accumulation requires values and one index vector on axis zero")
+    messages = shape_of(inputs[0])
+    indices = shape_of(inputs[1], dtypes=("i64",))
+    out = shape_of(output)
+    if len(out) != 2 or len(indices) != 1 or messages != (indices[0], out[1]):
+        raise ValueError("sorted accumulation expects [points, channels] and [points] to [cells, channels]")
+    length, (rows, cols) = indices[0], out
+    size = rows * cols
+    op = "index_sum_sorted"
+    name = "oa_model_" + hashlib.sha256(canonical([op, messages, indices, out])).hexdigest()[:20]
+    lines = [
+        f".visible .entry {name}(.param .u64 a0,.param .u64 a1,.param .u64 output,.param .u64 status) {{",
+        ".reg .b32 %r<12>; .reg .b64 %d<8>; .reg .pred %p<3>; .reg .f32 %f<3>;",
+        "ld.param.u64 %d0,[a0]; ld.param.u64 %d1,[a1]; ld.param.u64 %d2,[output];",
+        "mov.u32 %r0,%tid.x; mov.u32 %r1,%ctaid.x; mad.lo.u32 %r2,%r1,128,%r0;",
+        # Validate every sorted key, including keys beyond the final output row.
+        f"setp.ge.u32 %p0,%r2,{length}; @%p0 bra sum_begin;",
+        "mul.wide.u32 %d4,%r2,8; add.u64 %d4,%d1,%d4; ld.global.u64 %d5,[%d4];",
+        f"setp.ge.u64 %p0,%d5,{rows}; @%p0 bra invalid;",
+        "setp.eq.u32 %p0,%r2,0; @%p0 bra sum_begin;",
+        "sub.u64 %d4,%d4,8; ld.global.u64 %d6,[%d4]; setp.le.u64 %p0,%d6,%d5; @%p0 bra sum_begin;",
+        "invalid: ld.param.u64 %d3,[status]; atom.global.cas.b32 %r9,[%d3],0,1;",
+        f"sum_begin: setp.ge.u32 %p0,%r2,{size}; @%p0 bra done;",
+        f"div.u32 %r3,%r2,{cols}; rem.u32 %r4,%r2,{cols}; cvt.u64.u32 %d7,%r3;",
+        f"mov.u32 %r5,0; mov.u32 %r6,{length};",
+        "search: add.u32 %r7,%r5,%r6; shr.u32 %r7,%r7,1;",
+        "mul.wide.u32 %d4,%r7,8; add.u64 %d4,%d1,%d4; ld.global.s64 %d5,[%d4];",
+        "setp.lt.s64 %p0,%d5,%d7; add.u32 %r8,%r7,1;",
+        "selp.u32 %r5,%r8,%r5,%p0; selp.u32 %r6,%r6,%r7,%p0;",
+        "setp.lt.u32 %p0,%r5,%r6; @%p0 bra search;",
+        "mov.f32 %f0,0f00000000;",
+        f"accumulate: setp.ge.u32 %p0,%r5,{length}; @%p0 bra store;",
+        "mul.wide.u32 %d4,%r5,8; add.u64 %d4,%d1,%d4; ld.global.u64 %d5,[%d4];",
+        "setp.ne.u64 %p0,%d5,%d7; @%p0 bra store;",
+        f"mad.lo.u32 %r8,%r5,{cols},%r4; mul.wide.u32 %d4,%r8,4;",
+        "add.u64 %d4,%d0,%d4; ld.global.f32 %f1,[%d4]; add.rn.f32 %f0,%f0,%f1;",
+        "add.u32 %r5,%r5,1; bra accumulate;",
+        "store: mul.wide.u32 %d4,%r2,4; add.u64 %d4,%d2,%d4; st.global.f32 [%d4],%f0;",
+        "done: ret;", "}",
+    ]
+    return KernelSpec(name, op, (messages, indices), out, attrs,
+                      ((max(size, length) + 127)//128, 1, 1), 128, "\n".join(lines) + "\n")
+
+
 def emit_indexing_kernel(op, inputs, output, attrs=None):
     attrs = dict(attrs or {})
+    if op == "index_sum_sorted":
+        return _emit_sorted_index_sum(inputs, output, attrs)
     if op == "index_select_mask":
         return _emit_index_select_mask(inputs, output, attrs)
     if op == "shortlist_grad":

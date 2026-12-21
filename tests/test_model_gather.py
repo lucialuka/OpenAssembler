@@ -185,6 +185,62 @@ def test_mask_prefix_and_exact_count_guard_write_bounded_indices():
         assert flag == status
 
 
+def test_boolean_branch_and_leading_axes_are_guarded_together():
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import ModelGraphError, capture_model
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class Filter(torch.nn.Module):
+        def forward(self, x, score):
+            mask = score > 0.
+            if bool(mask.any()):
+                return x[mask].sum(dim=0)
+            return x.sum(dim=(0, 1)) * 0
+
+    model = Filter().eval()
+    x = torch.arange(12, dtype=torch.float32).reshape(2, 3, 2)
+    a = torch.tensor([[1., -1., -2.], [2., 3., -3.]])
+    b = torch.tensor([[-1., 1., 2.], [-2., 3., -3.]])
+    bad = -torch.ones_like(a)
+    plan = capture_model(model, (x, a), mask_examples=[(x, b)])
+    _, prepared, _ = prepare(plan)
+    assert any(step["kernel"] == "boolean_guard" for step in prepared)
+    oracle = CPUReference(plan, {})
+    for score in (a, b):
+        torch.testing.assert_close(oracle.forward((x, score))[plan["outputs"][0]], model(x, score))
+    with pytest.raises(ValueError, match="Boolean branch condition differs from the compiled example"):
+        oracle.forward((x, bad))
+    with pytest.raises(ModelGraphError, match="Boolean branch condition differs across the example batches"):
+        capture_model(model, (x, a), mask_examples=[(x, bad)])
+    for expected, value, status in [(True, 1, 0), (False, 1, 5)]:
+        scalar = {"shape": [], "dtype": "bool"}
+        guard = emit_kernel("boolean_guard", [scalar], scalar, {"expected": expected})
+        got, flag = _emulate(guard, [bytes([value])], 1, status=True)
+        assert got == bytes([value]) and flag == status
+
+
+def test_int64_order_uses_full_values_and_respects_int32_narrowing():
+    torch = pytest.importorskip("torch")
+    from openassembler.modelfront.graph import capture_model, extract_weights
+    from openassembler.modelfront.kernels import prepare
+    from openassembler.modelfront.reference import CPUReference
+
+    class Order(torch.nn.Module):
+        def forward(self, keys, mask):
+            picked = keys[(mask,)]
+            return picked.argsort(stable=True), picked.int().long()
+
+    keys = torch.tensor([[1 << 40, -(1 << 63), 0], [(1 << 63) - 1, 1 << 40, -(1 << 40)]])
+    mask = torch.tensor([[True, True, False], [True, True, True]])
+    model = Order().eval()
+    plan = capture_model(model, (keys, mask), mask_examples=[])
+    prepare(plan)
+    actual = CPUReference(plan, extract_weights(model, plan)).forward((keys, mask))
+    for name, expected in zip(plan["outputs"], model(keys, mask), strict=True):
+        torch.testing.assert_close(actual[name], expected, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("width", [516, 517])
 def test_gather_wide_fibers_preserve_order_and_zero_each_row(width):
     index_shape = [2, 1, 7]

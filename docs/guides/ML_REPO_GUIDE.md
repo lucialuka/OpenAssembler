@@ -208,8 +208,12 @@ Use the same `--example-batch named.npz` flag for compile and run. You can inclu
 
 - The first batch establishes exact fixed shapes and dtypes (`f32`, `i64`, `bool`). Repeat
   `--example-batch` with matching shapes to cycle multiple batches over `steps`.
-- For inference with first-axis Boolean indexing, replay inputs must keep the selection
-  counts observed in the supplied examples. The selected values and row positions can vary.
+- For inference with [guarded Boolean indexing and branches](../reference/MODELS.md#example-guarded-boolean-selection),
+  replay inputs must keep the observed selection counts and branch choices. The selected values and
+  positions can vary.
+- For a method with a list of tensors such as `forward(images, points, intrinsics)`,
+  set `input_sequences = { points = 2 }` in an explicit model configuration. In this example the
+  positional arrays contain the images, the two point clouds, and the intrinsics in that order.
 - Batch files are sent to workers per invocation and remain outside the saved deployment bundle.
 - For feeding live PyTorch data loaders into longer training loops, use the Python API in
   [MODELS.md](../reference/MODELS.md#python-api).

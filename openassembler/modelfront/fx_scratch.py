@@ -194,7 +194,9 @@ def capture_scratch(torch, tracer):
             if (func is torch.Tensor.index_add_ and len(args) == 4 and not kwargs
                     and self.fresh.get(id(args[0])) is args[0] and args[0].dtype == torch.float32
                     and type(args[1]) is int
-                    and isinstance(args[2], (torch.fx.Proxy, torch.Tensor)) and isinstance(args[3], torch.fx.Proxy)):
+                    and isinstance(args[2], (torch.fx.Proxy, torch.Tensor))
+                    and isinstance(args[3], (torch.fx.Proxy, torch.Tensor))
+                    and any(isinstance(value, torch.fx.Proxy) for value in args[2:])):
                 dest, axis, index, messages = args
                 self.fresh.pop(id(dest))
                 result = tracer.create_proxy("call_function", index_sum,

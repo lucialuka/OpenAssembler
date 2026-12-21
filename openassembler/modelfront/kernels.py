@@ -18,7 +18,7 @@ from .precision import BF16_MATH, FP16_MATH, MODEL_MATH_MODES, TF32X3_MATH
 
 MAX_ELEMENTS = 1 << 28  # 1 GiB of FP32; element indices stay 32-bit, byte offsets 64-bit
 OPS = frozenset({"linear", "linear_dx", "linear_dw", "bias_grad", "relu",
-                 "relu_backward", "add", "mul", "copy", "transpose2d", "fill",
+                 "relu_backward", "add", "mul", "copy", "detach", "transpose2d", "fill",
                  "sgd", "mse", "mse_grad", "softmax", "softmax_backward", "gelu", "gelu_backward"})
 
 
@@ -88,6 +88,9 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op in ("mask_prefix_step", "masked_indices"):
         from .kernels_masked_select import emit_mask_kernel
         return emit_mask_kernel(op, inputs, output, attrs)
+    if op == "boolean_guard":
+        from .kernels_masked_select import emit_boolean_guard
+        return emit_boolean_guard(inputs, output, attrs)
     if op in ("argsort_pass", "argsort_layout"):
         from .kernels_sort import emit_argsort_layout, emit_argsort_pass
         builder = emit_argsort_pass if op == "argsort_pass" else emit_argsort_layout
@@ -155,7 +158,7 @@ def emit_kernel(op, inputs, output, attrs=None):
         return emit_conv_kernel(op, inputs, output, attrs)
     if op not in OPS:
         raise ValueError(f"unsupported native model operator: {op}")
-    if op == "copy":
+    if op in ("copy", "detach"):
         in_dtype = inputs[0].get("dtype", "f32") if inputs else "f32"
         out_dtype = output.get("dtype", "f32")
         if in_dtype not in ("f32", "i64", "bool") or out_dtype != in_dtype:
@@ -183,7 +186,7 @@ def emit_kernel(op, inputs, output, attrs=None):
     count = math.prod(out)
     arity = {"linear": (2, 3), "linear_dx": (2,), "linear_dw": (2,),
              "bias_grad": (1,), "relu": (1,), "relu_backward": (2,),
-             "add": (1, 2), "mul": (1, 2), "copy": (1,), "transpose2d": (1,),
+             "add": (1, 2), "mul": (1, 2), "copy": (1,), "detach": (1,), "transpose2d": (1,),
              "fill": (0,), "sgd": (2,), "mse": (2,), "mse_grad": (2, 3)}[op]
     if len(shapes) not in arity:
         raise ValueError(f"{op} expects {arity} inputs")
@@ -192,7 +195,7 @@ def emit_kernel(op, inputs, output, attrs=None):
     if op in ("add", "mul", "relu", "relu_backward", "sgd"):
         if any(x != out for x in shapes):
             raise ValueError(f"{op} requires identical tensor shapes (broadcasting unsupported)")
-    if op == "copy" and math.prod(shapes[0]) != count:
+    if op in ("copy", "detach") and math.prod(shapes[0]) != count:
         raise ValueError("copy/reshape must preserve the element count")
     if op == "transpose2d" and (len(shapes[0]) != 2 or out != shapes[0][::-1]):
         raise ValueError("transpose2d requires reversed rank-two shape")
@@ -236,7 +239,7 @@ def emit_kernel(op, inputs, output, attrs=None):
         if key in attrs and not (key == "value" and attrs[key] in _INFINITE_FILLS):
             _float(attrs[key])
     signature = {"op": op, "inputs": shapes, "output": out, "attrs": attrs}
-    if op == "copy" and in_dtype != "f32":
+    if op in ("copy", "detach") and in_dtype != "f32":
         signature["dtype"] = in_dtype
     if op in ("linear", "linear_dx", "linear_dw", "bias_grad", "mse"):
         # Matrix products and reductions use the shape-general kernels; the
@@ -267,11 +270,11 @@ def emit_kernel(op, inputs, output, attrs=None):
         rows, cols = out
         lines += [f"div.u32 %r3,%r2,{cols}; rem.u32 %r4,%r2,{cols}; mad.lo.u32 %r7,%r4,{rows},%r3;"]
         load(0, "%r7", 0)
-    elif op == "copy" and in_dtype == "i64":
+    elif op in ("copy", "detach") and in_dtype == "i64":
         lines += ["mul.wide.u32 %d8,%r2,8; add.u64 %d9,%d0,%d8; ld.global.u64 %d10,[%d9];",
                   "add.u64 %d9,%d3,%d8; st.global.u64 [%d9],%d10;", "done:", "ret;", "}"]
         return KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
-    elif op == "copy" and in_dtype == "bool":
+    elif op in ("copy", "detach") and in_dtype == "bool":
         lines += ["cvt.u64.u32 %d8,%r2; add.u64 %d9,%d0,%d8; ld.global.u8 %r3,[%d9];",
                   "add.u64 %d9,%d3,%d8; st.global.u8 [%d9],%r3;", "done:", "ret;", "}"]
         return KernelSpec(name, op, shapes, out, attrs, grid, threads, "\n".join(lines)+"\n")
@@ -377,12 +380,12 @@ def prepare(plan):
     external_inputs={s['name'] for s in plan.get('inputs',[])}
     for step in plan.get('steps',[]):
         op = step.get('kernel')
-        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum','scatter_add','one_hot'):
+        if op in ('embedding','embedding_bag','gather','linear_gather','index_select','index_sum','index_sum_sorted','scatter_add','one_hot'):
             lower = 0
-            if op in ('gather', 'index_select', 'index_sum', 'scatter_add'):
+            if op in ('gather', 'index_select', 'index_sum', 'index_sum_sorted', 'scatter_add'):
                 from .kernels_indexing import gather_axis, index_select_axis
                 source, index = step['inputs'][:2]
-                if op in ('index_sum', 'scatter_add'):
+                if op in ('index_sum', 'index_sum_sorted', 'scatter_add'):
                     source = step['output']
                 axis_for = gather_axis if op in ('gather', 'scatter_add') else index_select_axis
                 axis = axis_for(specs[source]['shape'], specs[index]['shape'], step['attrs'].get('dim'))

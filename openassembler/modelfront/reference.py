@@ -354,7 +354,9 @@ class CPUReference:
                 seeds = seeds.reshape(dims)
                 dense = seeds.new_zeros((dims[0], width)).index_add_(1, index, seeds)
                 result = dense.index_select(1, index)
-            elif op == "index_sum":
+            elif op in ("index_sum", "index_sum_sorted"):
+                if op == "index_sum_sorted" and bool((xs[1][1:] < xs[1][:-1]).any()):
+                    raise ValueError("indexed accumulation requires ascending indices")
                 result = xs[0].new_zeros(dims).index_add_(attrs["dim"], xs[1], xs[0])
             elif op == "scatter_add":
                 result = xs[2].scatter_add(attrs["dim"], xs[1], xs[0])
@@ -377,7 +379,11 @@ class CPUReference:
                 keys = keys.reshape(order.shape[0], width)
                 slots = torch.arange(order.shape[1])
                 peer = order.index_select(1, slots ^ stride)
-                pad = float("-inf" if attrs["descending"] else "inf")
+                if keys.dtype == torch.int64:
+                    limits = torch.iinfo(keys.dtype)
+                    pad = limits.min if attrs["descending"] else limits.max
+                else:
+                    pad = float("-inf" if attrs["descending"] else "inf")
                 first = torch.where(order < width, keys.gather(1, order.clamp(max=width - 1)), pad)
                 second = torch.where(peer < width, keys.gather(1, peer.clamp(max=width - 1)), pad)
                 earlier = first > second if attrs["descending"] else first < second
@@ -395,6 +401,9 @@ class CPUReference:
                 if int(xs[0][-1]) != dims[0]:
                     raise ValueError("Boolean selection length differs from the compiled example shape")
                 result = torch.searchsorted(xs[0], torch.arange(dims[0], dtype=torch.int64), right=True)
+            elif op == "boolean_guard":
+                from .fx_shapes import guard_boolean
+                result = guard_boolean(xs[0], attrs["expected"])
             elif op in ("index_select", "index_select_backward"):
                 axis = attrs["dim"]
                 index = xs[1]
@@ -417,6 +426,10 @@ class CPUReference:
                 result = xs[0] * xs[1]
             elif op == "i64_xor":
                 result = xs[0] ^ xs[1]
+            elif op == "i64_compare":
+                result = getattr(torch, attrs["relation"])(xs[0], xs[1]).float()
+            elif op == "i64_narrow":
+                result = xs[0].to(torch.int32).to(torch.int64)
             elif op == "i64_remainder":
                 result = xs[0].remainder(attrs["divisor"])
             elif op == "i64_abs":
@@ -453,7 +466,7 @@ class CPUReference:
                 else:
                     result = torch.zeros(dims, dtype=torch.float32)
                     result[index] = xs[0]
-            elif op == "copy":
+            elif op in ("copy", "detach"):
                 result = xs[0].reshape(dims).contiguous().clone()
             elif op == "batch_norm_counter":
                 result = xs[0] + 1

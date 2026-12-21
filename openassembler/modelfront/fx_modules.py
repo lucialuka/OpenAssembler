@@ -42,6 +42,43 @@ def encoder_layer_forward(module, src, src_mask=None, src_key_padding_mask=None,
     return result if module.norm_first else module.norm2(result)
 
 
+def decoder_forward(module, tgt, memory, tgt_mask=None, memory_mask=None, tgt_key_padding_mask=None,
+                    memory_key_padding_mask=None, tgt_is_causal=None, memory_is_causal=False):
+    from .graph import ModelGraphError
+
+    _check_capture(module)
+    if ((tgt_is_causal is not None and type(tgt_is_causal) is not bool)
+            or type(memory_is_causal) is not bool):
+        raise ModelGraphError("TransformerDecoder requires fixed causal hints")
+    value = tgt
+    for layer in module.layers:
+        value = layer(value, memory, tgt_mask=tgt_mask, memory_mask=memory_mask,
+                      tgt_key_padding_mask=tgt_key_padding_mask, memory_key_padding_mask=memory_key_padding_mask,
+                      tgt_is_causal=tgt_is_causal is True, memory_is_causal=memory_is_causal)
+    return module.norm(value) if module.norm is not None else value
+
+
+def decoder_layer_forward(module, tgt, memory, tgt_mask=None, memory_mask=None, tgt_key_padding_mask=None,
+                          memory_key_padding_mask=None, tgt_is_causal=False, memory_is_causal=False):
+    _check_capture(module)
+    self_input = module.norm1(tgt) if module.norm_first else tgt
+    recurrent, _ = module.self_attn(self_input, self_input, self_input, attn_mask=tgt_mask,
+                                    key_padding_mask=tgt_key_padding_mask, need_weights=False,
+                                    is_causal=tgt_is_causal)
+    value = tgt + module.dropout1(recurrent)
+    value = value if module.norm_first else module.norm1(value)
+    cross_input = module.norm2(value) if module.norm_first else value
+    cross, _ = module.multihead_attn(cross_input, memory, memory, attn_mask=memory_mask,
+                                     key_padding_mask=memory_key_padding_mask, need_weights=False,
+                                     is_causal=memory_is_causal)
+    value = value + module.dropout2(cross)
+    value = value if module.norm_first else module.norm2(value)
+    ff_input = module.norm3(value) if module.norm_first else value
+    feedforward = module.linear2(module.dropout(module.activation(module.linear1(ff_input))))
+    result = value + module.dropout3(feedforward)
+    return result if module.norm_first else module.norm3(result)
+
+
 def gru_cell_forward(module, input, hx=None):
     import torch
     from torch.nn.functional import linear
