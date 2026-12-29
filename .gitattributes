@@ -1,2 +1,9 @@
 # Preserve original experiment console output, including tool-emitted whitespace.
 compiler_exp/**/*.log -whitespace
+
+# GitHub tag/release archives are the Homebrew source tarball. Keep the compiler,
+# encoder corpus, tests and docs; omit research workspaces and demo media that
+# the package build, Encoder('sm_80') and packaging tests do not need.
+/exp export-ignore
+/compiler_exp export-ignore
+/visualizations export-ignore

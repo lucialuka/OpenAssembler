@@ -30,9 +30,18 @@ def test_formula_declares_runtime_and_complete_source_layout():
     assert "sm80-encoder-data" not in formula
     assert "731ec36620f5451797ddbcc6d48fa9934c87f1bf" not in formula
     assert (ROOT / "corpus/sm_80/pairs.jsonl").is_file()
-    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "corpus/sm_80/pairs.jsonl"],
-                             cwd=ROOT, capture_output=True, text=True, check=True)
-    assert tracked.stdout.strip() == "corpus/sm_80/pairs.jsonl"
+    if (ROOT / ".git").exists():
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "corpus/sm_80/pairs.jsonl"],
+                                 cwd=ROOT, capture_output=True, text=True, check=True)
+        assert tracked.stdout.strip() == "corpus/sm_80/pairs.jsonl"
+        archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"],
+                                 cwd=ROOT, capture_output=True, check=True)
+        listing = subprocess.run(["tar", "-t"], input=archive.stdout, capture_output=True, check=True)
+        names = listing.stdout.decode().splitlines()
+        assert "corpus/sm_80/pairs.jsonl" in names
+        assert not any(name == "exp" or name.startswith("exp/") for name in names)
+        assert not any(name == "compiler_exp" or name.startswith("compiler_exp/") for name in names)
+        assert not any(name == "visualizations" or name.startswith("visualizations/") for name in names)
     # brew test may install helper wrappers, but must not download NVIDIA CUDA.
     test_block = formula.split("test do", 1)[1]
     assert "fetch_cuda" not in test_block

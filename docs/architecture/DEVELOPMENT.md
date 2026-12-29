@@ -123,8 +123,9 @@ git commit -m "Homebrew formula: publish" -- Formula && git push
 Bump `__version__` in `openassembler/__init__.py` and `pyproject.toml` for a
 user-visible release. Keep those two files, `openassembler --version`, and the
 git tag in agreement. The source archive must include `corpus/sm_80/pairs.jsonl`
-so Homebrew can build without fetching older commits. The formula excludes
-`exp/`, `testcases/`, and NVIDIA binaries.
+so Homebrew can build without fetching older commits. GitHub tag archives omit
+`exp/`, `compiler_exp/` and `visualizations/` via `.gitattributes` `export-ignore`.
+The formula excludes `exp/`, `testcases/`, and NVIDIA binaries.
 
 ## Glossary
 
