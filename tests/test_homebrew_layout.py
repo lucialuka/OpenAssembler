@@ -27,8 +27,31 @@ def test_formula_declares_runtime_and_complete_source_layout():
     assert re.search(r'archive/[0-9a-f]{40}\.tar\.gz', formula)
     assert re.search(r'sha256 "[0-9a-f]{64}"', formula)
     assert f'version "{__version__}"' in formula
+    assert "sm80-encoder-data" not in formula
+    assert "731ec36620f5451797ddbcc6d48fa9934c87f1bf" not in formula
+    assert (ROOT / "corpus/sm_80/pairs.jsonl").is_file()
+    if (ROOT / ".git").exists():
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "corpus/sm_80/pairs.jsonl"],
+                                 cwd=ROOT, capture_output=True, text=True, check=True)
+        assert tracked.stdout.strip() == "corpus/sm_80/pairs.jsonl"
+        archive = subprocess.run(["git", "archive", "--format=tar", "HEAD"],
+                                 cwd=ROOT, capture_output=True, check=True)
+        listing = subprocess.run(["tar", "-t"], input=archive.stdout, capture_output=True, check=True)
+        names = listing.stdout.decode().splitlines()
+        assert "corpus/sm_80/pairs.jsonl" in names
+        assert not any(name == "exp" or name.startswith("exp/") for name in names)
+        assert not any(name == "compiler_exp" or name.startswith("compiler_exp/") for name in names)
+        assert not any(name == "visualizations" or name.startswith("visualizations/") for name in names)
+    # brew test may install helper wrappers, but must not download NVIDIA CUDA.
+    test_block = formula.split("test do", 1)[1]
+    assert "fetch_cuda" not in test_block
+    assert "openassembler-fetch-cuda" in test_block  # path existence only
     import tomllib
-    assert tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']['version'] == __version__
+    pyproject = tomllib.loads((ROOT / 'pyproject.toml').read_text())
+    assert pyproject['project']['version'] == __version__
+    for target in ('wheel', 'sdist'):
+        for source in pyproject['tool']['hatch']['build']['targets'][target]['force-include']:
+            assert (ROOT / source).exists(), source
     assert 'def post_install' not in formula and '"welcome"' not in formula
     if shutil.which("ruby"):
         assert subprocess.run(["ruby", "-c", str(FORMULA)], capture_output=True,

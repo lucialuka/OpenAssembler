@@ -29,8 +29,9 @@ openassembler update --check   # check whether a newer version is available
 openassembler update           # install it
 ```
 
-Every commit on `main` is published to Homebrew automatically, so this always
-reaches the latest version. The same command updates a source Git checkout.
+`openassembler update` upgrades the Homebrew formula that is actually installed
+(`openassembler` from homebrew-core, or `lucialuka/openassembler/openassembler`
+from the custom tap). The same command updates a source Git checkout.
 
 ## Choose where work runs
 

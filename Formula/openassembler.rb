@@ -3,8 +3,7 @@ class Openassembler < Formula
   homepage "https://github.com/lucialuka/OpenAssembler"
   url "https://github.com/lucialuka/OpenAssembler/archive/da890c34ac5738c83a7acd5a2ca3125c75ce2847.tar.gz"
   sha256 "e93f098a2a341ebd9e60dd07bd46aab39cc7718bf2b7d8ae46028ffd6c98b2c0"
-  version "1.0.0"
-  revision 81
+  version "1.0.1"
   license "Apache-2.0"
 
   # OpenAssembler's compiler and emulator use only the Python standard library.
@@ -12,13 +11,6 @@ class Openassembler < Formula
   # after `brew install`; its own formula manages its Python runtime.
   depends_on "modal"
   depends_on "python@3.12"
-
-  # This compiler input was removed from later source archives as generated
-  # data. Fetch its identical, validated bytes from the retained source commit.
-  resource "sm80-encoder-data" do
-    url "https://raw.githubusercontent.com/lucialuka/OpenAssembler/731ec36620f5451797ddbcc6d48fa9934c87f1bf/corpus/sm_80/pairs.jsonl"
-    sha256 "c619303020b016b27eb8b93eb68652563f11c7a7a78bf7eaba4eca5d172bb491"
-  end
 
   # Modal detects macOS system proxies, but its Homebrew package omits the
   # optional CONNECT/SOCKS transport. This pure-Python helper is imported by
@@ -39,10 +31,6 @@ class Openassembler < Formula
     # used by the encoder, oracle, research tools and remote-build transport.
     libexec.install "openassembler", "tools", "specs", "corpus", "examples", "docs", "env", "third_party",
                     "README.md", "NOTICE", "LICENSE", "pyproject.toml"
-
-    resource("sm80-encoder-data").stage do
-      (libexec / "corpus/sm_80").install "pairs.jsonl"
-    end
 
     resource("python-socks").stage do
       libexec.install "python_socks"
@@ -130,8 +118,11 @@ class Openassembler < Formula
            "from openassembler.isa.encode import Encoder; assert Encoder('sm_80').encode('NOP')"
     system Formula["modal"].opt_libexec / "bin/python", "-c",
            "from python_socks.async_.asyncio import Proxy; from aiohttp_socks import ProxyConnector"
+    assert_path_exists libexec / "corpus/sm_80/pairs.jsonl"
     assert_path_exists libexec / "env/cuda.sh"
     assert_path_exists bin / "openassembler-cuda"
     assert_path_exists bin / "openassembler-fetch-cuda"
+    # CUDA toolkit fetch is a user-invoked helper; brew test must not download
+    # proprietary NVIDIA binaries.
   end
 end

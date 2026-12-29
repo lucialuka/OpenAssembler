@@ -1,3 +1,7 @@
+# OpenAssembler `v1.0.1` Release Notes
+
+`v1.0.1` is a packaging release: the git tag, `pyproject.toml`, `openassembler --version`, and Homebrew metadata all report `1.0.1`. The SM80 encoder corpus ships in the source archive, and `openassembler update` upgrades whichever Homebrew formula is installed (`openassembler` or the custom tap). Compiler behavior is unchanged from `v1.0.0`.
+
 # OpenAssembler `v1.0.0` Release Notes
 
 **Target Architecture:** NVIDIA A100 (`SM80`) — every launched GPU kernel is OpenAssembler-generated SASS with zero Triton, Inductor, `ptxas`, or cuBLAS fallback in the production route (`docs/STATUS.md`).
