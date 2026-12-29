@@ -119,16 +119,41 @@ def homebrew_root(tmp_path):
 
 def test_homebrew_upgrade_only_when_outdated(tmp_path):
     root, brew = homebrew_root(tmp_path)
-    up, run, out = updater(root, {(brew, "outdated"): (0, "")})
+    listed = {(brew, "list", "--formula", "--full-name"): (0, update.TAP_FORMULA + "\n")}
+    up, run, out = updater(root, {**listed, (brew, "outdated"): (0, "")})
     assert up.update() == 0 and out == ["OpenAssembler is up to date."]
     assert [brew, "update", "--quiet"] in run.calls
     assert not any(call[1:2] == ["upgrade"] for call in run.calls)
 
-    up, run, out = updater(root, {(brew, "outdated"): (0, "openassembler\n")})
+    up, run, out = updater(root, {**listed, (brew, "outdated"): (0, "openassembler\n")})
     assert up.update(check=True) == 0 and "update is available" in out[0]
+    assert update.TAP_FORMULA in out[0]
     assert not any(call[1:2] == ["upgrade"] for call in run.calls)
     assert up.update() == 0
-    assert [brew, "upgrade", update.FORMULA] in run.calls
+    assert [brew, "upgrade", update.TAP_FORMULA] in run.calls
+
+
+def test_homebrew_core_upgrade_uses_unqualified_formula(tmp_path):
+    root, brew = homebrew_root(tmp_path)
+    up, run, out = updater(root, {
+        (brew, "list", "--formula", "--full-name"): (0, "openassembler\n"),
+        (brew, "outdated"): (0, "openassembler\n"),
+    })
+    assert up.update() == 0
+    assert [brew, "upgrade", update.CORE_FORMULA] in run.calls
+    assert [brew, "upgrade", update.TAP_FORMULA] not in run.calls
+
+
+def test_homebrew_formula_falls_back_to_info_json(tmp_path):
+    root, brew = homebrew_root(tmp_path)
+    payload = '{"formulae":[{"tap":"homebrew/core","full_name":"openassembler"}]}'
+    up, run, out = updater(root, {
+        (brew, "list", "--formula", "--full-name"): (0, ""),
+        (brew, "info", "--json=v2", "--installed", "openassembler"): (0, payload),
+        (brew, "outdated"): (0, "openassembler\n"),
+    })
+    assert up.update() == 0
+    assert [brew, "upgrade", "openassembler"] in run.calls
 
 
 def test_unmanaged_install_prints_instructions(tmp_path):

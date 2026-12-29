@@ -844,7 +844,7 @@ How it updates depends on how OpenAssembler was installed:
 
 | Installation | What `update` does |
 |---|---|
-| Homebrew | `brew update`, then `brew upgrade lucialuka/openassembler/openassembler` if the formula is newer |
+| Homebrew | `brew update`, then `brew upgrade` of the installed formula (`openassembler` from homebrew-core, or `lucialuka/openassembler/openassembler` from the custom tap) if it is newer |
 | Git checkout (development) | `git fetch`; if the upstream branch has new commits, `git pull --ff-only`, and reinstall the editable package only when `pyproject.toml` changed. Refuses with uncommitted changes or a diverged branch. |
 | Anything else | Prints the `pip install --upgrade` command to run |
 

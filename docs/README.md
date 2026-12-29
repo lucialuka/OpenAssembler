@@ -11,7 +11,7 @@ OpenAssembler compiles PyTorch model graphs and bounded GPU kernels (typed Pytho
 | Page | Purpose |
 |---|---|
 | [STATUS.md](STATUS.md) | Live headline table (`openassembler status`), test/sanitizer gates, and `G01`–`G59` gap register |
-| [RELEASE_NOTES.md](RELEASE_NOTES.md) | `v1.0.0` release highlights, new operators/discovery UX, and verification summary |
+| [RELEASE_NOTES.md](RELEASE_NOTES.md) | `v1.0.1` packaging release and `v1.0.0` compiler highlights |
 | [GETTING_STARTED.md](guides/GETTING_STARTED.md) | Install (Homebrew / `update`), backends (`modal`, SSH, `local`, Colima), first kernel & model, troubleshooting |
 
 ### ML scientists & model engineers

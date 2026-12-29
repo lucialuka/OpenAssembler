@@ -88,7 +88,7 @@ lives inside `docs/`:
 | `README.md` (root) | High-level overview, quick install, demo, top-level navigation |
 | `docs/README.md` | Documentation portal, audience reading paths, two-route Mermaid map, verification matrix |
 | `docs/STATUS.md` | Headline table (`openassembler status`), test/sanitizer gates, `G01`–`G59` gaps, acceptance criteria |
-| `docs/RELEASE_NOTES.md` | Current release highlights (`v1.0.0` / December 2026) |
+| `docs/RELEASE_NOTES.md` | Current release highlights (`v1.0.1` packaging / `v1.0.0` compiler, December 2026) |
 | `docs/guides/GETTING_STARTED.md` | Install, backends (`modal`, SSH, `local`, Colima), first builds, troubleshooting |
 | `docs/guides/ML_REPO_GUIDE.md` | Engineer playbook: preflight, overrides, `--example-batch`, `@kernel`/`custom_op`, troubleshooting |
 | `docs/guides/ML_REPO_AGENT_PROMPT.md` | Copy-paste prompts for AI coding agents adapting ML repositories |
@@ -121,7 +121,10 @@ git commit -m "Homebrew formula: publish" -- Formula && git push
 ```
 
 Bump `__version__` in `openassembler/__init__.py` and `pyproject.toml` for a
-user-visible release. The formula excludes `exp/`, `testcases/`, and NVIDIA binaries.
+user-visible release. Keep those two files, `openassembler --version`, and the
+git tag in agreement. The source archive must include `corpus/sm_80/pairs.jsonl`
+so Homebrew can build without fetching older commits. The formula excludes
+`exp/`, `testcases/`, and NVIDIA binaries.
 
 ## Glossary
 

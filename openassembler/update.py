@@ -2,16 +2,16 @@
 
 Three installation kinds are recognized from where the package lives:
 
-* Homebrew (``.../Cellar/openassembler/...``): refresh the tap, then upgrade the
-  formula. The formula in this repository is re-pointed at every new ``main``
-  commit by ``tools/bump_formula.py`` (run automatically on GitHub), so a push to
-  ``main`` becomes an available Homebrew upgrade.
+* Homebrew (``.../Cellar/openassembler/...``): refresh Homebrew, then upgrade the
+  formula that is actually installed. That may be ``homebrew/core``
+  (``openassembler``) or a custom tap (``lucialuka/openassembler/openassembler``).
 * A Git checkout (developers): fast-forward the current branch from its upstream,
   and reinstall the editable package only when ``pyproject.toml`` changed.
 * Anything else (for example a plain ``pip install``): print the command to run.
 """
 from __future__ import annotations
 
+import json
 import shlex
 import shutil
 import subprocess
@@ -19,7 +19,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMULA = "lucialuka/openassembler/openassembler"
+FORMULA_NAME = "openassembler"
+CORE_FORMULA = "openassembler"
+TAP_FORMULA = "lucialuka/openassembler/openassembler"
+# Kept for callers that still refer to the historical tap formula name.
+FORMULA = TAP_FORMULA
 REPOSITORY = "https://github.com/lucialuka/OpenAssembler"
 
 
@@ -39,6 +43,37 @@ def _brew(root: Path) -> str | None:
     return str(candidate) if candidate.is_file() else shutil.which("brew")
 
 
+def formula_from_full_names(names: list[str]) -> str | None:
+    """Pick the installed Homebrew formula name for OpenAssembler, if listed."""
+    matches = [name for name in names if name == FORMULA_NAME or name.endswith("/" + FORMULA_NAME)]
+    if CORE_FORMULA in matches:
+        return CORE_FORMULA
+    if TAP_FORMULA in matches:
+        return TAP_FORMULA
+    return matches[0] if matches else None
+
+
+def formula_from_info_json(payload: str) -> str | None:
+    """Read the installed formula name from ``brew info --json=v2`` output."""
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    formulae = data.get("formulae") if isinstance(data, dict) else None
+    if not formulae:
+        return None
+    info = formulae[0] if isinstance(formulae[0], dict) else {}
+    tap = str(info.get("tap") or "")
+    full_name = str(info.get("full_name") or "")
+    if tap in ("", "homebrew/core") or full_name == CORE_FORMULA:
+        return CORE_FORMULA
+    if full_name:
+        return full_name
+    if tap:
+        return f"{tap}/{FORMULA_NAME}"
+    return None
+
+
 class Updater:
     def __init__(self, root: Path = ROOT, *, dry_run: bool = False, run=subprocess.run, out=print):
         self.root, self.dry_run, self._run, self.out = root, dry_run, run, out
@@ -51,6 +86,23 @@ class Updater:
         return self._run(argv, cwd=self.root, text=True,
                          capture_output=capture, check=False)
 
+    def installed_homebrew_formula(self, brew: str) -> str:
+        """Return the Homebrew formula name for this installation.
+
+        Prefer the fully-qualified name reported by ``brew list`` so a
+        homebrew-core install upgrades ``openassembler`` and a tap install
+        upgrades ``lucialuka/openassembler/openassembler``. Fall back to
+        ``brew info`` and finally to the core formula name.
+        """
+        listed = self.call([brew, "list", "--formula", "--full-name"], capture=True, mutating=False)
+        detected = formula_from_full_names(listed.stdout.splitlines())
+        if detected:
+            return detected
+        info = self.call([brew, "info", "--json=v2", "--installed", FORMULA_NAME],
+                         capture=True, mutating=False)
+        detected = formula_from_info_json(info.stdout)
+        return detected or CORE_FORMULA
+
     # -- Homebrew -----------------------------------------------------------
     def homebrew(self, check: bool) -> int:
         brew = _brew(self.root)
@@ -61,14 +113,15 @@ class Updater:
         if self.call([brew, "update", "--quiet"], mutating=False).returncode:
             self.out("error: `brew update` failed; check your network and try again")
             return 1
-        outdated = self.call([brew, "outdated", "--quiet", FORMULA], capture=True, mutating=False)
+        formula = self.installed_homebrew_formula(brew)
+        outdated = self.call([brew, "outdated", "--quiet", formula], capture=True, mutating=False)
         if not outdated.stdout.strip():
             self.out("OpenAssembler is up to date.")
             return 0
         if check:
-            self.out(f"An update is available. Run `openassembler update` (or `brew upgrade {FORMULA}`).")
+            self.out(f"An update is available. Run `openassembler update` (or `brew upgrade {formula}`).")
             return 0
-        result = self.call([brew, "upgrade", FORMULA])
+        result = self.call([brew, "upgrade", formula])
         if result.returncode == 0 and not self.dry_run:
             self.out("Updated. Restart `openassembler` to use the new version.")
         return result.returncode

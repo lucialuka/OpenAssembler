@@ -1,6 +1,6 @@
 [project]
 name = "openassembler"
-version = "1.0.0"
+version = "1.0.1"
 description = "A native SM80 compiler for supported Python models and kernels, CUDA C/C++ and PTX, producing OA-owned SASS/cubin with local, SSH and Modal execution"
 readme = "README.md"
 license = "Apache-2.0"
@@ -47,7 +47,28 @@ markers = [
 "env/fetch_cuda.sh" = "env/fetch_cuda.sh"
 "corpus/sm_80/machine_model.json" = "corpus/sm_80/machine_model.json"
 "specs/sm_80" = "specs/sm_80"
-"specs/fastmm" = "specs/fastmm"
+"openassembler/kernels/sm80_gemm_dispatch.json" = "openassembler/kernels/sm80_gemm_dispatch.json"
+"openassembler/kernels/sm80_rowwise_dispatch.json" = "openassembler/kernels/sm80_rowwise_dispatch.json"
+"openassembler/modelfront/discovery_policy.json" = "openassembler/modelfront/discovery_policy.json"
+"third_party/alphatensor" = "third_party/alphatensor"
+"examples" = "examples"
+"docs" = "docs"
+"README.md" = "README.md"
+"NOTICE" = "NOTICE"
+"LICENSE" = "LICENSE"
+
+# GitHub tag archives and sdists must carry the same compiler data as the wheel
+# so a homebrew-core formula can build from the release tarball alone.
+[tool.hatch.build.targets.sdist.force-include]
+"corpus/sm_80/pairs.jsonl" = "corpus/sm_80/pairs.jsonl"
+"specs/sm_80/synth_templates.json" = "specs/sm_80/synth_templates.json"
+"specs/sm_80/synth_fieldmaps.json" = "specs/sm_80/synth_fieldmaps.json"
+"specs/sm_80/arithmetic_templates.json" = "specs/sm_80/arithmetic_templates.json"
+"tools" = "tools"
+"env/cuda.sh" = "env/cuda.sh"
+"env/fetch_cuda.sh" = "env/fetch_cuda.sh"
+"corpus/sm_80/machine_model.json" = "corpus/sm_80/machine_model.json"
+"specs/sm_80" = "specs/sm_80"
 "openassembler/kernels/sm80_gemm_dispatch.json" = "openassembler/kernels/sm80_gemm_dispatch.json"
 "openassembler/kernels/sm80_rowwise_dispatch.json" = "openassembler/kernels/sm80_rowwise_dispatch.json"
 "openassembler/modelfront/discovery_policy.json" = "openassembler/modelfront/discovery_policy.json"
